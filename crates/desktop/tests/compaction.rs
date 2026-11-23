@@ -43,6 +43,13 @@ impl ExecutionAdapter for Agent {
         request: ExecutionRequest,
         events: mpsc::UnboundedSender<ExecutionEvent>,
     ) -> Result<(), ExecutionError> {
+        if request.binding.is_none() {
+            let _ = events.send(ExecutionEvent::BindingEstablished(ExecutionBinding {
+                adapter_key: request.settings.provider.key().into(),
+                native_session_id: "turn-native".into(),
+                instructions_fingerprint: None,
+            }));
+        }
         self.turns.send(request.prompt).unwrap();
         let _ = events.send(ExecutionEvent::TextDelta("Follow-up".into()));
         Ok(())
@@ -238,6 +245,48 @@ async fn compaction_rejects_stale_binding_archived_and_unsent_chats() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn chat_created_this_run_reloads_the_binding_its_first_turn_stored() {
+    // The desktop keeps the `Chat` it created (binding: None) and gates `/compact` on its
+    // binding, so after a turn finishes it must be able to read the stored binding back.
+    let mut s = setup().await;
+    let chats = ChatService::new(s.db.clone(), s.db.clone());
+    let chat = chats.create_empty_chat().await.unwrap();
+    assert!(chat.binding.is_none());
+    s.queue
+        .enqueue(EnqueueInput {
+            chat_id: chat.id,
+            draft: Draft {
+                text: "first message".into(),
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+    event(
+        &mut s,
+        |e| matches!(e, QueueEvent::Finished(id, Ok(())) if *id == chat.id),
+    )
+    .await;
+    let binding = chats
+        .find_chat(chat.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .binding
+        .expect("the finished turn stored a binding");
+    assert_eq!(
+        binding.adapter_key,
+        ChatPreferences::default().execution.provider.key()
+    );
+    assert_eq!(binding.native_session_id, "turn-native");
+    s.queue.compact(chat.id).await.unwrap();
+    let (request, finish) = s.compactions.recv().await.unwrap();
+    assert_eq!(request.binding, binding);
+    finish.send(Ok(CompactionOutcome::Compacted)).unwrap();
+    assert!(chats.find_chat(Uuid::new_v4()).await.unwrap().is_none());
 }
 
 #[tokio::test]

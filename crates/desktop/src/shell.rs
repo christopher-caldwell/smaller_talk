@@ -201,6 +201,7 @@ enum UiEvent {
     StorageError(String),
     SettingsResult(Uuid, ChatPreferences, Result<(), String>),
     ExecutionPreferences(Uuid, ChatPreferences),
+    BindingReloaded(Uuid, Option<ExecutionBinding>),
 }
 
 pub struct ChatsView {
@@ -1125,6 +1126,10 @@ impl ChatsView {
                         if let Ok(prefs) = services.workspace.preferences(id).await {
                             let _ = notices.send(UiEvent::ExecutionPreferences(id, prefs));
                         }
+                        // A turn may have stored a new provider binding; `/compact` checks it.
+                        if let Ok(Some(chat)) = services.chats.find_chat(id).await {
+                            let _ = notices.send(UiEvent::BindingReloaded(id, chat.binding));
+                        }
                     });
                 }
                 QueueEvent::Error(id, error) => {
@@ -1414,6 +1419,9 @@ impl ChatsView {
                     metadata.binding_workspace = prefs.binding_workspace;
                     metadata.new_session = prefs.new_session;
                 }
+            }
+            UiEvent::BindingReloaded(id, binding) => {
+                commands::refresh_binding(&mut self.chats, id, binding);
             }
             UiEvent::Finished(id, result) => {
                 self.activity_indicators.retain(|(chat, _), _| *chat != id);

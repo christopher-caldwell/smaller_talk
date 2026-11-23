@@ -327,7 +327,7 @@ impl ChatsView {
             return;
         }
         if self.management.is_some() && self.popup.is_none() && key == "escape" {
-            self.management = None;
+            self.set_management(None, cx);
             self.focus_composer = true;
             window.prevent_default();
             cx.stop_propagation();

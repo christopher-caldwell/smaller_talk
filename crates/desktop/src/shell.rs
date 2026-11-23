@@ -988,6 +988,7 @@ impl ChatsView {
                         if archived {
                             self.close_tab(id, cx);
                         } else {
+                            // Restored: keep the loaded transcript for the tab it becomes.
                             self.management = None;
                             self.open_chat(id, None, cx);
                         }
@@ -1143,6 +1144,15 @@ impl ChatsView {
                             .insert(id, display_title("Untitled", Some(&message.body)));
                     }
                     self.metadata.insert(id, loaded.preferences.clone());
+                    // The archived view was left before its transcript arrived.
+                    if self
+                        .chats
+                        .iter()
+                        .any(|c| c.id == id && c.archived_at.is_some())
+                        && self.management != Some(ManagementView::Archive(Some(id)))
+                    {
+                        return;
+                    }
                     let Some(state) = self.states.get_mut(&id) else {
                         return;
                     };
@@ -1662,7 +1672,7 @@ impl ChatsView {
     }
 
     pub(crate) fn open_chat(&mut self, id: Uuid, message: Option<Uuid>, cx: &mut Context<Self>) {
-        self.management = None;
+        self.set_management(None, cx);
         if self
             .chats
             .iter()
@@ -1741,6 +1751,15 @@ impl ChatsView {
             self.panes.show(next);
         }
         self.session.active_tab = self.active().map(|id| id.to_string());
+        self.release_transcript(id, cx);
+        self.popup = None;
+        self.save_session();
+        cx.notify();
+    }
+
+    /// Drop an idle chat's loaded transcript and display state; it reloads when shown again.
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    fn release_transcript(&mut self, id: Uuid, cx: &mut Context<Self>) {
         if self.states.get(&id).is_some_and(|s| s.activity.is_none()) {
             self.release_response_display(id);
         }
@@ -1762,9 +1781,6 @@ impl ChatsView {
             state.horizontal.clear();
             state.loaded = false;
         }
-        self.popup = None;
-        self.save_session();
-        cx.notify();
         #[cfg(target_os = "macos")]
         if reclaim_memory {
             cx.spawn(async move |this, cx| {
@@ -2410,7 +2426,8 @@ impl Render for ChatsView {
             }))
             .on_action(cx.listener(|this, _: &crate::NewChat, _, cx| this.new_chat(cx)))
             .on_action(cx.listener(|this, _: &crate::CloseTab, window, cx| {
-                if this.management.take().is_some() {
+                if this.management.is_some() {
+                    this.set_management(None, cx);
                     this.focus_composer = true;
                     cx.notify();
                     return;

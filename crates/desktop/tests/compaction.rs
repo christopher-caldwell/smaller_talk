@@ -195,6 +195,49 @@ async fn failed_compaction_holds_queued_input_for_review() {
     assert!(s.db.list_messages(s.chat).await.unwrap().is_empty());
 }
 #[tokio::test]
+async fn failed_compaction_reports_typed_provider_error_with_source() {
+    let mut s = setup().await;
+    s.queue.compact(s.chat).await.unwrap();
+    let (_, finish) = s.compactions.recv().await.unwrap();
+    finish.send(Err("Native compaction failed".into())).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let QueueEvent::CompactionFinished(_, Err(error)) = s.events.recv().await.unwrap() {
+                return error;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(matches!(error, CompactConversationError::Provider(_)));
+    assert_eq!(
+        std::error::Error::source(&error).map(ToString::to_string),
+        Some("Native compaction failed".into())
+    );
+    assert_eq!(
+        s.db.queue(s.chat).await.unwrap().paused.as_deref(),
+        Some("Native compaction failed")
+    );
+}
+#[tokio::test]
+async fn compaction_queue_read_failure_keeps_persistence_source() {
+    let s = setup().await;
+    sqlx::query("DROP TABLE message_queue")
+        .execute(s.db.pool())
+        .await
+        .unwrap();
+    let error = s.queue.compact(s.chat).await.unwrap_err();
+    assert!(matches!(error, CompactError::Storage(_)));
+    let persistence = std::error::Error::source(&error).unwrap();
+    let driver = std::error::Error::source(persistence).unwrap();
+    assert!(driver.to_string().contains("no such table"), "{driver}");
+    assert!(
+        error
+            .to_string()
+            .starts_with("Could not check the message queue: ")
+    );
+}
+#[tokio::test]
 async fn compaction_rejects_stale_binding_archived_and_unsent_chats() {
     let s = setup().await;
     let prefs = ChatPreferences {

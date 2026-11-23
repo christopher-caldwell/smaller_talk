@@ -121,7 +121,7 @@ impl ChatsView {
         let queue = self.services.queue.clone();
         let sender = self.sender.clone();
         self.services.runtime.spawn(async move {
-            let result = queue.compact(id).await;
+            let result = queue.compact(id).await.map_err(|e| e.to_string());
             let _ = sender.send(UiEvent::CompactionAccepted(id, draft, result));
         });
         cx.notify();

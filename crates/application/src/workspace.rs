@@ -47,6 +47,9 @@ pub trait WorkspaceWrites: Send + Sync {
         chat_id: Uuid,
         preferences: &ChatPreferences,
     ) -> Result<bool, PersistenceError>;
+    /// Turn off Plan mode without rewriting any other stored preference, such as the
+    /// session flags a running turn updates.
+    async fn leave_plan_mode(&self, chat_id: Uuid) -> Result<bool, PersistenceError>;
     async fn save_draft(&self, chat_id: Uuid, draft: &Draft) -> Result<(), PersistenceError>;
     async fn save_session(&self, session: &SessionState) -> Result<(), PersistenceError>;
     async fn save_message_attachments(
@@ -190,6 +193,15 @@ impl WorkspaceService {
             preferences.new_session = true;
         }
         if self.writes.save_preferences(chat_id, &preferences).await? {
+            Ok(())
+        } else {
+            Err(SaveChatPreferencesError::NotFound)
+        }
+    }
+    /// Approving a request to leave Plan mode happens during a turn, after the turn may have
+    /// recorded its new native session, so only the Plan-mode setting is written.
+    pub async fn leave_plan_mode(&self, chat_id: Uuid) -> Result<(), SaveChatPreferencesError> {
+        if self.writes.leave_plan_mode(chat_id).await? {
             Ok(())
         } else {
             Err(SaveChatPreferencesError::NotFound)

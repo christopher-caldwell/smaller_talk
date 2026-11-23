@@ -1041,20 +1041,12 @@ impl ConversationService {
                         .await;
                     match saved {
                         Ok(true) => {
-                            if let Some((queries, writes)) = &self.workspace_data {
-                                // Reload so a concurrent draft/settings save cannot be overwritten.
-                                match queries.preferences(chat_id).await {
-                                    Ok(mut current) => {
-                                        current.binding_workspace = Some(workspace.clone());
-                                        current.new_session = false;
-                                        if let Err(e) =
-                                            writes.save_preferences(chat_id, &current).await
-                                        {
-                                            storage_error = Some(SendMessageError::Storage(e));
-                                        }
-                                    }
-                                    Err(e) => storage_error = Some(SendMessageError::Storage(e)),
-                                }
+                            // A narrow write, so a concurrent settings save cannot be overwritten.
+                            if let Some((_, writes)) = &self.workspace_data
+                                && let Err(e) =
+                                    writes.record_session_workspace(chat_id, &workspace).await
+                            {
+                                storage_error = Some(SendMessageError::Storage(e));
                             }
                         }
                         Ok(false) => storage_error = Some(SendMessageError::ChatNotFound),
@@ -1246,15 +1238,10 @@ impl ConversationService {
         .into();
         turn.error = result.as_ref().err().map(ToString::to_string);
         if result.is_err()
-            && let Some((queries, writes)) = &self.workspace_data
+            && let Some((_, writes)) = &self.workspace_data
         {
-            let mut current = queries
-                .preferences(chat_id)
-                .await
-                .map_err(SendMessageError::Storage)?;
-            current.new_session = true;
             writes
-                .save_preferences(chat_id, &current)
+                .require_new_session(chat_id)
                 .await
                 .map_err(SendMessageError::Storage)?;
         }

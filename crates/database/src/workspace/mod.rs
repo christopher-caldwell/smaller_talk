@@ -362,6 +362,47 @@ impl WorkspaceWrites for SqliteChatStore {
         .rows_affected()
             > 0)
     }
+    async fn record_session_workspace(
+        &self,
+        chat_id: Uuid,
+        workspace: &std::path::Path,
+    ) -> Result<bool, PersistenceError> {
+        let id = chat_id.to_string();
+        // Used only when the chat has no settings row yet.
+        let initial = encode(&ChatPreferences {
+            binding_workspace: Some(workspace.to_path_buf()),
+            new_session: false,
+            ..Default::default()
+        })?;
+        let workspace = encode(&workspace)?;
+        Ok(sqlx::query_file!(
+            "src/workspace/sql/record_session_workspace.sql",
+            id,
+            initial,
+            workspace
+        )
+        .execute(self.pool())
+        .await
+        .map_err(PersistenceError::new)?
+        .rows_affected()
+            > 0)
+    }
+    async fn require_new_session(&self, chat_id: Uuid) -> Result<bool, PersistenceError> {
+        let id = chat_id.to_string();
+        // Used only when the chat has no settings row yet.
+        let initial = encode(&ChatPreferences {
+            new_session: true,
+            ..Default::default()
+        })?;
+        Ok(
+            sqlx::query_file!("src/workspace/sql/require_new_session.sql", id, initial)
+                .execute(self.pool())
+                .await
+                .map_err(PersistenceError::new)?
+                .rows_affected()
+                > 0,
+        )
+    }
     async fn save_draft(&self, chat_id: Uuid, draft: &Draft) -> Result<(), PersistenceError> {
         let id = chat_id.to_string();
         let payload = encode(draft)?;

@@ -357,6 +357,12 @@ pub enum ListChatsError {
 }
 
 #[derive(Debug, Error)]
+pub enum FindChatError {
+    #[error("chat storage failed: {0}")]
+    Storage(#[source] PersistenceError),
+}
+
+#[derive(Debug, Error)]
 pub enum CreateChatError {
     #[error("chat storage failed: {0}")]
     Storage(#[source] PersistenceError),
@@ -1358,6 +1364,14 @@ impl ChatService {
             .list_chats()
             .await
             .map_err(ListChatsError::Storage)
+    }
+
+    /// Read one chat as stored, including the provider binding its latest turn saved.
+    pub async fn find_chat(&self, id: Uuid) -> Result<Option<Chat>, FindChatError> {
+        self.queries
+            .find_chat(id)
+            .await
+            .map_err(FindChatError::Storage)
     }
 
     pub async fn create_empty_chat(&self) -> Result<Chat, CreateChatError> {

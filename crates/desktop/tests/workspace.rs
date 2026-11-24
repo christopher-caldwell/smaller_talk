@@ -673,3 +673,172 @@ async fn leaving_plan_mode_mid_turn_keeps_the_new_native_session() {
     );
     assert!(requests[1].prior_context.is_none());
 }
+
+/// Applies a "Leave Plan mode" save from another writer (the desktop) once armed. It
+/// lands right after the next preferences read, which is inside any reload-then-save
+/// window the service opens while recording its session flags.
+struct LeavePlanDuringTurn {
+    db: Arc<SqliteChatStore>,
+    armed: Arc<std::sync::atomic::AtomicBool>,
+}
+impl LeavePlanDuringTurn {
+    async fn leave_plan_if_armed(&self, chat_id: Uuid) {
+        if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let mut current = self.db.preferences(chat_id).await.unwrap();
+            current.execution.plan_mode = false;
+            assert!(self.db.save_preferences(chat_id, &current).await.unwrap());
+        }
+    }
+}
+#[async_trait]
+impl WorkspaceQueries for LeavePlanDuringTurn {
+    async fn project_activity(
+        &self,
+    ) -> Result<std::collections::BTreeMap<Uuid, chrono::DateTime<chrono::Utc>>, PersistenceError>
+    {
+        self.db.project_activity().await
+    }
+    async fn search_scoped(
+        &self,
+        input: &SearchChatsInput,
+    ) -> Result<Vec<SearchHit>, PersistenceError> {
+        self.db.search_scoped(input).await
+    }
+    async fn chat_previews(&self) -> Result<Vec<(Uuid, String)>, PersistenceError> {
+        self.db.chat_previews().await
+    }
+    async fn last_turn(&self, chat_id: Uuid) -> Result<Option<TurnSummary>, PersistenceError> {
+        self.db.last_turn(chat_id).await
+    }
+    async fn accepted_turn_inputs(
+        &self,
+        chat_id: Uuid,
+        original_message_id: Uuid,
+    ) -> Result<Vec<Uuid>, PersistenceError> {
+        self.db
+            .accepted_turn_inputs(chat_id, original_message_id)
+            .await
+    }
+    async fn list_projects(&self) -> Result<Vec<Project>, PersistenceError> {
+        self.db.list_projects().await
+    }
+    async fn preferences(&self, chat_id: Uuid) -> Result<ChatPreferences, PersistenceError> {
+        let snapshot = self.db.preferences(chat_id).await?;
+        self.leave_plan_if_armed(chat_id).await;
+        Ok(snapshot)
+    }
+    async fn draft(&self, chat_id: Uuid) -> Result<Draft, PersistenceError> {
+        self.db.draft(chat_id).await
+    }
+    async fn session(&self) -> Result<SessionState, PersistenceError> {
+        self.db.session().await
+    }
+    async fn search(&self, query: &str) -> Result<Vec<SearchHit>, PersistenceError> {
+        self.db.search(query).await
+    }
+    async fn message_attachments(
+        &self,
+        chat_id: Uuid,
+    ) -> Result<Vec<(Uuid, Attachment)>, PersistenceError> {
+        self.db.message_attachments(chat_id).await
+    }
+    async fn attachment_references(&self) -> Result<Vec<PathBuf>, PersistenceError> {
+        self.db.attachment_references().await
+    }
+}
+
+/// Arms the concurrent save once the turn is running, then either establishes a
+/// session and answers, or fails before any session exists.
+struct ArmingAgent {
+    armed: Arc<std::sync::atomic::AtomicBool>,
+    fail: bool,
+    workspace: Mutex<Option<PathBuf>>,
+}
+#[async_trait]
+impl ExecutionAdapter for ArmingAgent {
+    async fn capabilities(
+        &self,
+        provider: Provider,
+    ) -> Result<ProviderCapabilities, ExecutionError> {
+        RecordingAgent::default().capabilities(provider).await
+    }
+    async fn execute(
+        &self,
+        request: ExecutionRequest,
+        events: mpsc::UnboundedSender<ExecutionEvent>,
+    ) -> Result<(), ExecutionError> {
+        *self.workspace.lock().unwrap() = Some(request.workspace.clone());
+        self.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+        if self.fail {
+            return Err(ExecutionError::new("Connection lost"));
+        }
+        let _ = events.send(ExecutionEvent::BindingEstablished(ExecutionBinding {
+            instructions_fingerprint: None,
+            adapter_key: request.settings.provider.key().into(),
+            native_session_id: Uuid::new_v4().to_string(),
+        }));
+        let _ = events.send(ExecutionEvent::TextDelta("Planned".into()));
+        Ok(())
+    }
+}
+
+/// Runs one turn in Plan mode while the desktop saves "Leave Plan mode" during it, and
+/// returns the stored preferences and the workspace the turn ran in.
+async fn turn_with_concurrent_leave_plan(fail: bool) -> (ChatPreferences, PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let db = store(&temp.path().join("chats.sqlite3")).await;
+    let id = ChatService::new(db.clone(), db.clone())
+        .create_empty_chat()
+        .await
+        .unwrap()
+        .id;
+    let mut prefs = db.preferences(id).await.unwrap();
+    prefs.execution.plan_mode = true;
+    prefs.new_session = false;
+    assert!(db.save_preferences(id, &prefs).await.unwrap());
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let queries = Arc::new(LeavePlanDuringTurn {
+        db: db.clone(),
+        armed: armed.clone(),
+    });
+    let agent = Arc::new(ArmingAgent {
+        armed,
+        fail,
+        workspace: Mutex::new(None),
+    });
+    let service = ConversationService::new(
+        db.clone(),
+        db.clone(),
+        db.clone(),
+        db.clone(),
+        agent.clone(),
+        temp.path().into(),
+    )
+    .with_workspace(queries.clone(), db.clone());
+    assert_eq!(send(&service, id, "Plan it", None).await.is_err(), fail);
+    // Without a read inside the service's write, the desktop's save lands just after it.
+    queries.leave_plan_if_armed(id).await;
+    let workspace = agent.workspace.lock().unwrap().clone().unwrap();
+    (db.preferences(id).await.unwrap(), workspace)
+}
+
+#[tokio::test]
+async fn recording_the_session_keeps_a_concurrent_leave_plan_save() {
+    let (prefs, workspace) = turn_with_concurrent_leave_plan(false).await;
+    assert!(
+        !prefs.execution.plan_mode,
+        "the Leave Plan save was overwritten"
+    );
+    assert_eq!(prefs.binding_workspace, Some(workspace));
+    assert!(!prefs.new_session);
+}
+
+#[tokio::test]
+async fn a_failed_turn_keeps_a_concurrent_leave_plan_save() {
+    let (prefs, _) = turn_with_concurrent_leave_plan(true).await;
+    assert!(
+        !prefs.execution.plan_mode,
+        "the Leave Plan save was overwritten"
+    );
+    assert!(prefs.new_session);
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_settings (chat_id, project_id, payload) SELECT id, NULL, ?2 FROM chats WHERE id = ?1\nON CONFLICT(chat_id) DO UPDATE SET payload = json_set(chat_settings.payload, '$.new_session', json('true'));\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "2ef445d07869499fd8cb1769b0ed160ec09a557d3f5c83a07a7169ee760fcc67"
+}

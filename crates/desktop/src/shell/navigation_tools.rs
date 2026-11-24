@@ -6,7 +6,29 @@ pub(super) enum ManagementView {
     Archive(Option<Uuid>),
 }
 
+/// The archived chat whose read-only transcript stops being shown when the
+/// management view changes from `before` to `after`.
+pub(super) fn archived_transcript_left(
+    before: Option<ManagementView>,
+    after: Option<ManagementView>,
+) -> Option<Uuid> {
+    match before {
+        Some(ManagementView::Archive(Some(id))) if after != before => Some(id),
+        _ => None,
+    }
+}
+
 impl ChatsView {
+    /// Change the management view, releasing an archived chat's transcript once
+    /// it is no longer shown. Archived chats are never tabs, so `close_tab`
+    /// cannot release them.
+    pub(super) fn set_management(&mut self, view: Option<ManagementView>, cx: &mut Context<Self>) {
+        let left = archived_transcript_left(self.management, view);
+        self.management = view;
+        if let Some(id) = left.filter(|id| !self.session.open_tabs.contains(&id.to_string())) {
+            self.release_transcript(id, cx);
+        }
+    }
     pub(super) fn refresh_project_activity(&mut self) {
         self.activity_generation += 1;
         let generation = self.activity_generation;
@@ -30,7 +52,7 @@ impl ChatsView {
     ) {
         self.popup = None;
         self.settings_open = false;
-        self.management = Some(view);
+        self.set_management(Some(view), cx);
         self.management_query.clear();
         self.management_search
             .update(cx, |e, cx| e.set_content(String::new(), window, cx));
@@ -124,7 +146,7 @@ impl ChatsView {
                 .child(
                     button("management-back", "‹  Back to chat").on_click(cx.listener(
                         |this, _, _, cx| {
-                            this.management = None;
+                            this.set_management(None, cx);
                             this.focus_composer = true;
                             cx.notify();
                         },
@@ -139,7 +161,7 @@ impl ChatsView {
                     row()
                         .child(button("archive-list-back", "‹  Archived chats").on_click(
                             cx.listener(|this, _, _, cx| {
-                                this.management = Some(ManagementView::Archive(None));
+                                this.set_management(Some(ManagementView::Archive(None)), cx);
                                 cx.notify();
                             }),
                         ))
@@ -289,7 +311,7 @@ impl ChatsView {
                         .child(div().child(self.display_title(&chat)))
                         .child(muted(project))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.management = Some(ManagementView::Archive(Some(id)));
+                            this.set_management(Some(ManagementView::Archive(Some(id))), cx);
                             this.load_chat(id, cx);
                             cx.notify();
                         })),
@@ -297,5 +319,40 @@ impl ChatsView {
             }
         }
         content.child(list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaving_an_archived_transcript_releases_only_that_chat() {
+        let (shown, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let viewing = Some(ManagementView::Archive(Some(shown)));
+        // Back to chat, Escape, settings, new chat, opening a tab.
+        assert_eq!(archived_transcript_left(viewing, None), Some(shown));
+        // Back to the archived list.
+        assert_eq!(
+            archived_transcript_left(viewing, Some(ManagementView::Archive(None))),
+            Some(shown)
+        );
+        assert_eq!(
+            archived_transcript_left(viewing, Some(ManagementView::Projects)),
+            Some(shown)
+        );
+        assert_eq!(
+            archived_transcript_left(viewing, Some(ManagementView::Archive(Some(other)))),
+            Some(shown)
+        );
+        assert_eq!(archived_transcript_left(viewing, viewing), None);
+        for before in [
+            None,
+            Some(ManagementView::Projects),
+            Some(ManagementView::Archive(None)),
+        ] {
+            assert_eq!(archived_transcript_left(before, None), None);
+            assert_eq!(archived_transcript_left(before, viewing), None);
+        }
     }
 }

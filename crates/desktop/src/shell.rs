@@ -144,6 +144,8 @@ enum Persist {
     Draft(Uuid, Draft),
     Session(Box<SessionState>),
     Preferences(Uuid, ChatPreferences),
+    /// Stores only `plan_mode = false`; the preferences are the expected copy for the result.
+    LeavePlanMode(Uuid, ChatPreferences),
     StartChat(StartChatInput),
     GlobalSettings(AppSettings),
     DeleteChat(Uuid),
@@ -355,6 +357,14 @@ impl ChatsView {
                             let result = storage
                                 .workspace
                                 .save_preferences(id, prefs.clone())
+                                .await
+                                .map_err(|e| e.to_string());
+                            let _ = notices.send(UiEvent::SettingsResult(id, prefs, result));
+                        }
+                        Persist::LeavePlanMode(id, prefs) => {
+                            let result = storage
+                                .workspace
+                                .leave_plan_mode(id)
                                 .await
                                 .map_err(|e| e.to_string());
                             let _ = notices.send(UiEvent::SettingsResult(id, prefs, result));
@@ -2104,9 +2114,11 @@ impl ChatsView {
         if matches!(pending.request.kind, InteractionKind::LeavePlan { .. }) && approved {
             state.preferences.execution.plan_mode = false;
             self.metadata.insert(id, state.preferences.clone());
+            // This copy predates the turn, which may have since recorded its new native session;
+            // saving it whole would restore `new_session` and drop that session on the next send.
             let _ = self
                 .persist
-                .send(Persist::Preferences(id, state.preferences.clone()));
+                .send(Persist::LeavePlanMode(id, state.preferences.clone()));
         }
         {
             let _ = self.persist.send(Persist::Respond(

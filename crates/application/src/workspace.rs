@@ -50,6 +50,15 @@ pub trait WorkspaceWrites: Send + Sync {
     /// Turn off Plan mode without rewriting any other stored preference, such as the
     /// session flags a running turn updates.
     async fn leave_plan_mode(&self, chat_id: Uuid) -> Result<bool, PersistenceError>;
+    /// Record that the chat's provider session runs in `workspace`. Changes only
+    /// `binding_workspace` and `new_session`, so a concurrent preferences save is kept.
+    async fn record_session_workspace(
+        &self,
+        chat_id: Uuid,
+        workspace: &std::path::Path,
+    ) -> Result<bool, PersistenceError>;
+    /// Require the next turn to start a new provider session. Changes only `new_session`.
+    async fn require_new_session(&self, chat_id: Uuid) -> Result<bool, PersistenceError>;
     async fn save_draft(&self, chat_id: Uuid, draft: &Draft) -> Result<(), PersistenceError>;
     async fn save_session(&self, session: &SessionState) -> Result<(), PersistenceError>;
     async fn save_message_attachments(

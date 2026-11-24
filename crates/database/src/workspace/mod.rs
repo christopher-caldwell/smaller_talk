@@ -362,6 +362,17 @@ impl WorkspaceWrites for SqliteChatStore {
         .rows_affected()
             > 0)
     }
+    async fn leave_plan_mode(&self, chat_id: Uuid) -> Result<bool, PersistenceError> {
+        let id = chat_id.to_string();
+        Ok(
+            sqlx::query_file!("src/workspace/sql/leave_plan_mode.sql", id)
+                .execute(self.pool())
+                .await
+                .map_err(PersistenceError::new)?
+                .rows_affected()
+                > 0,
+        )
+    }
     async fn save_draft(&self, chat_id: Uuid, draft: &Draft) -> Result<(), PersistenceError> {
         let id = chat_id.to_string();
         let payload = encode(draft)?;

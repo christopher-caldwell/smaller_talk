@@ -536,3 +536,140 @@ async fn delayed_draft_save_after_chat_deletion_is_ignored() {
     assert_eq!(db.draft(deleted.id).await.unwrap(), Draft::default());
     assert_eq!(db.draft(retained.id).await.unwrap(), draft);
 }
+
+/// Claude in Plan mode: establishes a session, then asks to leave Plan mode and waits.
+#[derive(Default)]
+struct PlanningClaude {
+    requests: Mutex<Vec<ExecutionRequest>>,
+}
+#[async_trait]
+impl ExecutionAdapter for PlanningClaude {
+    async fn capabilities(
+        &self,
+        provider: Provider,
+    ) -> Result<ProviderCapabilities, ExecutionError> {
+        RecordingAgent::default().capabilities(provider).await
+    }
+    async fn execute_interactive(
+        &self,
+        request: ExecutionRequest,
+        events: mpsc::UnboundedSender<ExecutionEvent>,
+        mut responses: mpsc::UnboundedReceiver<InteractionResponse>,
+    ) -> Result<(), ExecutionError> {
+        let run = {
+            let mut requests = self.requests.lock().unwrap();
+            requests.push(request.clone());
+            requests.len()
+        };
+        let _ = events.send(ExecutionEvent::BindingEstablished(ExecutionBinding {
+            instructions_fingerprint: None,
+            adapter_key: "claude".into(),
+            native_session_id: request
+                .binding
+                .as_ref()
+                .map(|b| b.native_session_id.clone())
+                .unwrap_or_else(|| format!("native-{run}")),
+        }));
+        if request.settings.plan_mode {
+            let _ = events.send(ExecutionEvent::Interaction(Interaction {
+                id: "plan".into(),
+                title: "Leave Plan mode".into(),
+                kind: InteractionKind::LeavePlan {
+                    detail: "Use blue".into(),
+                },
+            }));
+            responses
+                .recv()
+                .await
+                .ok_or_else(|| ExecutionError::new("No answer to the plan"))?;
+        }
+        let _ = events.send(ExecutionEvent::TextDelta("Done".into()));
+        Ok(())
+    }
+    async fn execute(
+        &self,
+        _: ExecutionRequest,
+        _: mpsc::UnboundedSender<ExecutionEvent>,
+    ) -> Result<(), ExecutionError> {
+        unreachable!("turns use execute_interactive")
+    }
+}
+
+#[tokio::test]
+async fn leaving_plan_mode_mid_turn_keeps_the_new_native_session() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = store(&temp.path().join("chats.sqlite3")).await;
+    let agent = Arc::new(PlanningClaude::default());
+    let service = Arc::new(conversation(&db, agent.clone(), temp.path().into()));
+    let workspace = WorkspaceService::new(db.clone(), db.clone());
+    let id = ChatService::new(db.clone(), db.clone())
+        .create_empty_chat()
+        .await
+        .unwrap()
+        .id;
+    // A provider change before the first send marks the chat for a fresh session.
+    let mut prefs = db.preferences(id).await.unwrap();
+    prefs.execution.provider = Provider::Claude;
+    prefs.execution.plan_mode = true;
+    workspace.save_preferences(id, prefs).await.unwrap();
+    assert!(db.preferences(id).await.unwrap().new_session);
+
+    let (output, mut events) = mpsc::unbounded_channel();
+    let (answers, responses) = mpsc::unbounded_channel();
+    let first = tokio::spawn({
+        let service = service.clone();
+        async move {
+            service
+                .send_turn(
+                    SendTurnInput {
+                        skills: Vec::new(),
+                        chat_id: id,
+                        prompt: "Plan it".into(),
+                        attachments: vec![],
+                        retry_of: None,
+                    },
+                    output,
+                    responses,
+                )
+                .await
+        }
+    });
+    let mut approved = false;
+    while let Some(event) = events.recv().await {
+        if let ConversationEvent::Interaction { interaction, .. } = event {
+            // The turn recorded its new session before showing the request.
+            assert!(!db.preferences(id).await.unwrap().new_session);
+            // What the desktop's "Leave Plan mode" approval stores.
+            workspace.leave_plan_mode(id).await.unwrap();
+            answers
+                .send(InteractionResponse {
+                    id: interaction.id,
+                    approved: true,
+                    answers: Default::default(),
+                })
+                .unwrap();
+            approved = true;
+        }
+    }
+    first.await.unwrap().unwrap();
+    assert!(approved);
+    let stored = db.preferences(id).await.unwrap();
+    assert!(!stored.execution.plan_mode);
+    assert!(!stored.new_session);
+    assert_eq!(stored.execution.provider, Provider::Claude);
+    assert!(stored.binding_workspace.is_some());
+
+    send(&service, id, "Go ahead", None).await.unwrap();
+    let requests = agent.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(!requests[1].settings.plan_mode);
+    assert_eq!(
+        requests[1]
+            .binding
+            .as_ref()
+            .map(|b| b.native_session_id.as_str()),
+        Some("native-1"),
+        "the follow-up resumes the session the planning turn created"
+    );
+    assert!(requests[1].prior_context.is_none());
+}

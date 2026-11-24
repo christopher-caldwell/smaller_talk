@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat_settings SET payload = json_set(payload, '$.execution.plan_mode', json('false')) WHERE chat_id = ?;\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "f0ca22984b45c7b86e22700bc8a01ff2046f162e481cca7c04a84780b697a46f"
+}

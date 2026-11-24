@@ -31,8 +31,22 @@ pub enum CompactConversationError {
     Storage(#[from] PersistenceError),
     #[error("{0}")]
     Unavailable(String),
+    #[error(transparent)]
+    Instructions(#[from] ResolveInstructionsError),
     #[error("{0}")]
     Provider(#[from] ExecutionError),
+}
+
+/// Why the coordinator did not accept a compaction request. Accepted requests report their
+/// outcome later through `QueueEvent::CompactionFinished`.
+#[derive(Debug, Error)]
+pub enum CompactError {
+    #[error("Wait until this chat is idle and its queue is empty before compacting.")]
+    Busy,
+    #[error("Could not check the message queue: {0}")]
+    Storage(#[from] PersistenceError),
+    #[error("The message coordinator is unavailable.")]
+    Unavailable,
 }
 
 impl ConversationService {
@@ -99,10 +113,7 @@ impl ConversationService {
                 .project_id
                 .as_deref()
                 .and_then(|s| Uuid::parse_str(s).ok());
-            service
-                .resolve(project)
-                .await
-                .map_err(|e| CompactConversationError::Unavailable(e.to_string()))?
+            service.resolve(project).await?
         } else {
             InstructionSnapshot::default()
         };

@@ -1094,7 +1094,7 @@ impl ChatsView {
                             Ok(CompactionOutcome::NothingToCompact(reason)) => {
                                 self.command_notices.insert(id, reason);
                             }
-                            Err(e) => state.error = Some(e),
+                            Err(e) => state.error = Some(e.to_string()),
                         }
                     }
                 }

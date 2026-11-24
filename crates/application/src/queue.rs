@@ -134,7 +134,10 @@ pub enum SteerOutcome {
 
 pub enum QueueEvent {
     CompactionStarted(Uuid),
-    CompactionFinished(Uuid, Result<crate::CompactionOutcome, String>),
+    CompactionFinished(
+        Uuid,
+        Result<crate::CompactionOutcome, crate::CompactConversationError>,
+    ),
     Snapshot(Uuid, MessageQueue),
     Started(Uuid),
     Conversation(ConversationEvent),
@@ -152,8 +155,11 @@ enum Command {
         bool,
         oneshot::Sender<Result<smaller_talk_domain::Chat, crate::ArchiveChatError>>,
     ),
-    Compact(Uuid, oneshot::Sender<Result<(), String>>),
-    Compacted(Uuid, Result<crate::CompactionOutcome, String>),
+    Compact(Uuid, oneshot::Sender<Result<(), crate::CompactError>>),
+    Compacted(
+        Uuid,
+        Result<crate::CompactionOutcome, crate::CompactConversationError>,
+    ),
     Edit(Uuid, Uuid, oneshot::Sender<Result<Draft, QueueError>>),
     Enqueue(Uuid, Draft, oneshot::Sender<Result<(), EnqueueError>>),
     Refresh(Uuid),
@@ -243,13 +249,12 @@ impl QueueCoordinator {
             .map_err(|_| crate::ArchiveChatError::Busy)?;
         rx.await.map_err(|_| crate::ArchiveChatError::Busy)?
     }
-    pub async fn compact(&self, chat: Uuid) -> Result<(), String> {
+    pub async fn compact(&self, chat: Uuid) -> Result<(), crate::CompactError> {
         let (tx, rx) = oneshot::channel();
         self.commands
             .send(Command::Compact(chat, tx))
-            .map_err(|_| "The message coordinator is unavailable.".to_owned())?;
-        rx.await
-            .map_err(|_| "The message coordinator is unavailable.".to_owned())?
+            .map_err(|_| crate::CompactError::Unavailable)?;
+        rx.await.map_err(|_| crate::CompactError::Unavailable)?
     }
     pub fn refresh(&self, chat: Uuid) {
         let _ = self.commands.send(Command::Refresh(chat));
@@ -448,8 +453,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 let queue = match self.queries.queue(chat).await {
                     Ok(queue) => queue,
                     Err(error) => {
-                        let _ =
-                            reply.send(Err(format!("Could not check the message queue: {error}")));
+                        let _ = reply.send(Err(crate::CompactError::Storage(error)));
                         return Ok(());
                     }
                 };
@@ -457,20 +461,14 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                     || self.compacting.contains(&chat)
                     || !queue.entries.is_empty()
                 {
-                    let _ = reply.send(Err(
-                        "Wait until this chat is idle and its queue is empty before compacting."
-                            .into(),
-                    ));
+                    let _ = reply.send(Err(crate::CompactError::Busy));
                 } else {
                     self.compacting.insert(chat);
                     let _ = self.output.send(QueueEvent::CompactionStarted(chat));
                     let service = self.service.clone();
                     let sender = self.sender.clone();
                     tokio::spawn(async move {
-                        let result = service
-                            .compact_conversation(chat)
-                            .await
-                            .map_err(|e| e.to_string());
+                        let result = service.compact_conversation(chat).await;
                         let _ = sender.send(Command::Compacted(chat, result));
                     });
                     let _ = reply.send(Ok(()));
@@ -478,9 +476,9 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
             }
             Command::Compacted(chat, result) => {
                 self.compacting.remove(&chat);
-                if let Err(reason) = &result {
+                if let Err(error) = &result {
                     self.writes
-                        .pause_queue(chat, Some(reason))
+                        .pause_queue(chat, Some(&error.to_string()))
                         .await
                         .map_err(QueueError::from_source)?;
                 }

@@ -31,7 +31,7 @@ impl ChatsView {
     }
 
     pub(super) fn new_chat(&mut self, cx: &mut Context<Self>) {
-        self.management = None;
+        self.set_management(None, cx);
         if self.session.new_chat.is_none() {
             self.session.new_chat = Some(NewChatDraft {
                 id: Uuid::new_v4().to_string(),

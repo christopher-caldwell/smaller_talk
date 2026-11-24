@@ -225,7 +225,7 @@ impl ChatsView {
             })
     }
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.management = None;
+        self.set_management(None, cx);
         let return_focus = self
             .popup_return_focus
             .take()

@@ -1,5 +1,24 @@
 use super::*;
 
+/// Whether the desktop's copy of chat `id` has no stored session for `provider`.
+fn lacks_provider_session(chats: &[Chat], id: Uuid, provider: Provider) -> bool {
+    chats.iter().find(|c| c.id == id).is_none_or(|c| {
+        c.binding
+            .as_ref()
+            .is_none_or(|b| b.adapter_key != provider.key())
+    })
+}
+
+/// Copy the binding a finished turn stored into the desktop's chat list.
+///
+/// Only the binding is replaced: title and archive state have their own events,
+/// and this reload may race with them.
+pub(super) fn refresh_binding(chats: &mut [Chat], id: Uuid, binding: Option<ExecutionBinding>) {
+    if let Some(chat) = chats.iter_mut().find(|c| c.id == id) {
+        chat.binding = binding;
+    }
+}
+
 impl ChatsView {
     pub(super) fn compaction_unavailable(&self, id: Uuid) -> Option<&'static str> {
         let Some(state) = self.states.get(&id) else {
@@ -7,11 +26,7 @@ impl ChatsView {
         };
         if self.is_new_chat(id)
             || state.preferences.new_session
-            || self.chats.iter().find(|c| c.id == id).is_none_or(|c| {
-                c.binding
-                    .as_ref()
-                    .is_none_or(|b| b.adapter_key != state.preferences.execution.provider.key())
-            })
+            || lacks_provider_session(&self.chats, id, state.preferences.execution.provider)
         {
             return Some("Send a normal message first to establish the current provider session");
         }
@@ -95,11 +110,11 @@ impl ChatsView {
             ComposerCommand::Compact
                 if self.is_new_chat(id)
                     || state.preferences.new_session
-                    || self.chats.iter().find(|c| c.id == id).is_none_or(|c| {
-                        c.binding.as_ref().is_none_or(|b| {
-                            b.adapter_key != state.preferences.execution.provider.key()
-                        })
-                    }) =>
+                    || lacks_provider_session(
+                        &self.chats,
+                        id,
+                        state.preferences.execution.provider,
+                    ) =>
             {
                 Some(
                     "Send a normal message first to establish the current provider session.".into(),
@@ -126,5 +141,66 @@ impl ChatsView {
         });
         cx.notify();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn started_chat() -> Chat {
+        // The value `ChatService::start_chat` returns and `started_chat` inserts.
+        Chat {
+            id: Uuid::new_v4(),
+            title: "First message".into(),
+            created_at: chrono::Utc::now(),
+            binding: None,
+            archived_at: None,
+        }
+    }
+
+    fn binding(provider: Provider) -> ExecutionBinding {
+        ExecutionBinding {
+            adapter_key: provider.key().into(),
+            native_session_id: "native".into(),
+            instructions_fingerprint: None,
+        }
+    }
+
+    #[test]
+    fn chat_started_this_run_allows_compact_once_its_turn_binding_is_reloaded() {
+        let mut chats = vec![started_chat()];
+        let id = chats[0].id;
+        assert!(lacks_provider_session(&chats, id, Provider::Codex));
+
+        refresh_binding(&mut chats, id, Some(binding(Provider::Codex)));
+
+        assert!(!lacks_provider_session(&chats, id, Provider::Codex));
+        assert_eq!(chats[0].title, "First message");
+    }
+
+    #[test]
+    fn provider_switch_is_allowed_after_the_new_providers_turn_is_reloaded() {
+        let mut chats = vec![started_chat()];
+        let id = chats[0].id;
+        refresh_binding(&mut chats, id, Some(binding(Provider::Codex)));
+        assert!(lacks_provider_session(&chats, id, Provider::Claude));
+
+        refresh_binding(&mut chats, id, Some(binding(Provider::Claude)));
+
+        assert!(!lacks_provider_session(&chats, id, Provider::Claude));
+        assert!(lacks_provider_session(&chats, id, Provider::Codex));
+    }
+
+    #[test]
+    fn reload_for_an_unlisted_chat_changes_nothing() {
+        let mut chats = vec![started_chat()];
+        refresh_binding(&mut chats, Uuid::new_v4(), Some(binding(Provider::Codex)));
+        assert!(chats[0].binding.is_none());
+        assert!(lacks_provider_session(
+            &chats,
+            Uuid::new_v4(),
+            Provider::Codex
+        ));
     }
 }

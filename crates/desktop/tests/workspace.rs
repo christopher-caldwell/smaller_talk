@@ -577,6 +577,7 @@ impl ExecutionAdapter for PlanningClaude {
                 kind: InteractionKind::LeavePlan {
                     detail: "Use blue".into(),
                 },
+                deferred: false,
             }));
             responses
                 .recv()

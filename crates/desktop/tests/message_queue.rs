@@ -611,6 +611,7 @@ async fn pending_approval_blocks_steering_and_dispatch() {
             kind: InteractionKind::LeavePlan {
                 detail: "Implement?".into(),
             },
+            deferred: false,
         }))
         .unwrap();
     event(&mut s, |e| {
@@ -645,6 +646,72 @@ async fn pending_approval_blocks_steering_and_dispatch() {
     });
     assert!(!run.responses.recv().await.unwrap().approved);
     finish(run, Ok(()));
+}
+
+#[tokio::test]
+async fn deferred_question_leaves_steering_open() {
+    let mut s = setup().await;
+    let chat = s.chats.create_empty_chat().await.unwrap().id;
+    s.queue
+        .enqueue(EnqueueInput {
+            chat_id: chat,
+            draft: draft("look around"),
+        })
+        .await
+        .unwrap();
+    let mut run = next_run(&mut s).await;
+    run.events
+        .send(ExecutionEvent::SteeringAvailable(true))
+        .unwrap();
+    run.events
+        .send(ExecutionEvent::Interaction(Interaction {
+            id: "call_question".into(),
+            title: "A question from Codex".into(),
+            kind: InteractionKind::Questions(vec![Question {
+                id: "next".into(),
+                prompt: "What next?".into(),
+                options: vec!["Create a file".into(), "Stop".into()],
+                multiple: false,
+                secret: false,
+            }]),
+            deferred: true,
+        }))
+        .unwrap();
+    event(&mut s, |e| {
+        matches!(
+            e,
+            QueueEvent::Conversation(ConversationEvent::Interaction { .. })
+        )
+    })
+    .await;
+    s.queue
+        .enqueue(EnqueueInput {
+            chat_id: chat,
+            draft: draft("Create a file"),
+        })
+        .await
+        .unwrap();
+    event(&mut s, |e| matches!(e, QueueEvent::Snapshot(_, q) if q.steer_available && q.entries.iter().any(|e| e.draft.text == "Create a file"))).await;
+    let id = s.db.queue(chat).await.unwrap().entries.last().unwrap().id;
+    s.queue.steer(SteerQueueInput {
+        chat_id: chat,
+        entry_id: id,
+    });
+    let command = tokio::time::timeout(Duration::from_secs(5), run.controls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    run.events
+        .send(ExecutionEvent::InputAccepted(command.input))
+        .unwrap();
+    command.result.send(SteerOutcome::Accepted).unwrap();
+    assert!(run.responses.try_recv().is_err());
+    finish(run, Ok(()));
+    event(
+        &mut s,
+        |e| matches!(e, QueueEvent::Finished(c, Ok(())) if *c == chat),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1469,6 +1536,7 @@ async fn stop_preserves_partial_output_and_pauses_only_the_target_queue() {
             id: "question".into(),
             title: "A question".into(),
             kind: InteractionKind::Questions(vec![]),
+            deferred: false,
         }))
         .unwrap();
     event(&mut s, |e| matches!(e,

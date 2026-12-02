@@ -1,17 +1,57 @@
 use gpui::{
-    AnyElement, Context, Entity, HighlightStyle, IntoElement, ScrollHandle, Styled, Window, div,
-    list, prelude::*, px, rgb,
+    AnyElement, ClipboardItem, Context, DispatchPhase, Entity, HighlightStyle, IntoElement,
+    MouseMoveEvent, MouseUpEvent, ScrollHandle, Styled, Window, canvas, div, list, prelude::*, px,
+    rgb,
 };
 use smaller_talk_domain::{Message, MessageRole};
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 use uuid::Uuid;
 
 use crate::{
     markdown::{MarkdownBlock, MarkdownBlockKind},
-    rich_text::RichText,
+    rich_text::{RichText, SharedBlock},
+    selection::{self, SharedSelection},
     shell::{ChatsView, element_id},
     theme::*,
 };
+
+/// Tracks transcript drags at the window level, so a selection keeps following the pointer
+/// after it leaves the block where it started. Painted before the transcript's blocks, it also
+/// starts the frame's block registry that those blocks fill as they paint.
+fn selection_tracker(group: SharedSelection) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            group.borrow_mut().begin_frame();
+            let moved = group.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                let mut group = moved.borrow_mut();
+                let changed = if event.dragging() {
+                    group.drag_to(event.position)
+                } else {
+                    // The button was released where no up event reached the transcript.
+                    group.end_drag()
+                };
+                if changed {
+                    window.refresh();
+                }
+            });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, _| {
+                if phase == DispatchPhase::Bubble
+                    && event.button == gpui::MouseButton::Left
+                    && group.borrow_mut().end_drag()
+                {
+                    window.refresh();
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+}
 
 impl ChatsView {
     pub(crate) fn render_transcript(
@@ -51,6 +91,7 @@ impl ChatsView {
                 .into_any_element();
         }
         let list_state = state.list.clone();
+        let tracker = selection_tracker(state.selection.clone());
         let weak = cx.entity().downgrade();
         let conversation = list(list_state, move |index, window, cx| {
             weak.update(cx, |this, cx| this.render_message(id, index, window, cx))
@@ -68,6 +109,7 @@ impl ChatsView {
             .relative()
             .flex()
             .flex_col()
+            .child(tracker)
             .child(conversation)
             .when(!state.follow, |view| {
                 view.child(
@@ -100,10 +142,42 @@ impl ChatsView {
             .into_any_element()
     }
 
+    /// Selectable text with its own selection, outside the transcript's messages.
     pub(super) fn text_view(
         &mut self,
         chat: Uuid,
         key: (Uuid, String),
+        text: String,
+        highlights: Vec<(Range<usize>, HighlightStyle)>,
+        links: Vec<(Range<usize>, String)>,
+        cx: &mut Context<Self>,
+    ) -> Entity<RichText> {
+        self.rich_view(chat, key, None, text, highlights, links, cx)
+    }
+
+    /// A message's selectable block number `block`, sharing one selection with its siblings.
+    #[allow(clippy::too_many_arguments)]
+    fn block_view(
+        &mut self,
+        chat: Uuid,
+        key: (Uuid, String),
+        block: &mut usize,
+        text: String,
+        highlights: Vec<(Range<usize>, HighlightStyle)>,
+        links: Vec<(Range<usize>, String)>,
+        cx: &mut Context<Self>,
+    ) -> Entity<RichText> {
+        let number = *block;
+        *block += 1;
+        self.rich_view(chat, key, Some(number), text, highlights, links, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rich_view(
+        &mut self,
+        chat: Uuid,
+        key: (Uuid, String),
+        block: Option<usize>,
         text: String,
         highlights: Vec<(Range<usize>, HighlightStyle)>,
         links: Vec<(Range<usize>, String)>,
@@ -116,6 +190,11 @@ impl ChatsView {
         }
         let owner_key = key.1.clone();
         let message_id = key.0;
+        let shared = block.map(|block| SharedBlock {
+            group: state.selection.clone(),
+            message: message_id,
+            block,
+        });
         let entity = state
             .rich
             .entry(key)
@@ -125,8 +204,59 @@ impl ChatsView {
         entity.update(cx, |view, _| {
             view.set(text, highlights, links);
             view.coordinate_selection(weak, chat, message_id, owner_key);
+            view.share_selection(shared);
         });
         entity
+    }
+
+    /// The parsed blocks of a message as the transcript currently displays it.
+    fn transcript_blocks(&mut self, chat: Uuid, message: Uuid) -> Option<Arc<[MarkdownBlock]>> {
+        let mut shown = self
+            .states
+            .get(&chat)?
+            .messages
+            .iter()
+            .find(|m| m.id == message)?
+            .clone();
+        shown.body = self.displayed_response_body(&shown);
+        Some(
+            self.states
+                .get_mut(&chat)?
+                .markdown
+                .get_or_parse(message, &shown.body),
+        )
+    }
+
+    pub(crate) fn copy_transcript_selection(&mut self, chat: Uuid, cx: &mut Context<Self>) {
+        let Some(selected) = self
+            .states
+            .get(&chat)
+            .and_then(|state| state.selection.borrow().selection)
+        else {
+            return;
+        };
+        let Some(blocks) = self.transcript_blocks(chat, selected.message) else {
+            return;
+        };
+        let text = selection::selected_text(&blocks, &selected);
+        if !text.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    pub(crate) fn select_transcript_message(
+        &mut self,
+        chat: Uuid,
+        message: Uuid,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(blocks) = self.transcript_blocks(chat, message) else {
+            return;
+        };
+        if let Some(state) = self.states.get(&chat) {
+            state.selection.borrow_mut().selection = selection::whole_message(message, &blocks);
+            cx.notify();
+        }
     }
 
     fn render_message(
@@ -310,6 +440,8 @@ impl ChatsView {
             .markdown
             .get_or_parse(message.id, &message.body);
         let mut content = div().w_full().min_w(px(0.)).flex().flex_col();
+        // Numbers selectable blocks in the order `selection::segments` lists them.
+        let mut selectable = 0;
         for (index, block) in blocks.iter().enumerate() {
             let previous = index.checked_sub(1).map(|i| &blocks[i].kind);
             let gap = match (previous, &block.kind) {
@@ -320,22 +452,20 @@ impl ChatsView {
                 (Some(MarkdownBlockKind::Quote), MarkdownBlockKind::Quote) => 4.,
                 _ => 10.,
             };
-            content = content.child(
-                div()
-                    .w_full()
-                    .min_w(px(0.))
-                    .mt(px(gap))
-                    .child(self.render_block(chat, message.id, index, block, window, cx)),
-            );
+            content = content.child(div().w_full().min_w(px(0.)).mt(px(gap)).child(
+                self.render_block(chat, message.id, index, &mut selectable, block, window, cx),
+            ));
         }
         content
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_block(
         &mut self,
         chat: Uuid,
         message: Uuid,
         index: usize,
+        selectable: &mut usize,
         block: &MarkdownBlock,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -378,9 +508,10 @@ impl ChatsView {
                             r.bg(rgb(PANEL)).font_weight(gpui::FontWeight::SEMIBOLD)
                         });
                     for (column, cell) in cells.iter().enumerate() {
-                        let text = self.text_view(
+                        let text = self.block_view(
                             chat,
                             (message, format!("table-{index}-{row_index}-{column}")),
+                            selectable,
                             cell.text.clone(),
                             cell.highlights
                                 .iter()
@@ -446,9 +577,10 @@ impl ChatsView {
                         )
                     })
                     .collect();
-                let text = self.text_view(
+                let text = self.block_view(
                     chat,
                     (message, format!("code-{index}")),
+                    selectable,
                     block.text.clone(),
                     highlights,
                     vec![],
@@ -559,9 +691,10 @@ impl ChatsView {
                     .into_any_element()
             }
             kind => {
-                let text = self.text_view(
+                let text = self.block_view(
                     chat,
                     (message, format!("block-{index}")),
+                    selectable,
                     block.text.clone(),
                     block
                         .highlights
@@ -604,5 +737,103 @@ impl ChatsView {
                 view.into_any_element()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{markdown::parse_markdown, selection::SelectionPoint};
+    use gpui::{Bounds, Modifiers, MouseButton, Pixels, Render, point};
+
+    struct Blocks {
+        group: SharedSelection,
+        texts: Vec<Entity<RichText>>,
+    }
+
+    impl Render for Blocks {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .w(px(400.))
+                .p(px(20.))
+                .child(selection_tracker(self.group.clone()))
+                .children(
+                    self.texts
+                        .iter()
+                        .map(|text| div().mt(px(12.)).child(text.clone())),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn dragging_selects_across_blocks_after_leaving_the_first(cx: &mut gpui::TestAppContext) {
+        let message = Uuid::from_u128(7);
+        let markdown = parse_markdown("First paragraph\n\n- second item\n- third item");
+        let group = SharedSelection::default();
+        let (_, cx) = cx.add_window_view(|_, cx| Blocks {
+            group: group.clone(),
+            texts: markdown
+                .iter()
+                .enumerate()
+                .map(|(block, parsed)| {
+                    let text = cx.new(RichText::new);
+                    text.update(cx, |text, _| {
+                        text.set(parsed.text.clone(), vec![], vec![]);
+                        text.share_selection(Some(SharedBlock {
+                            group: group.clone(),
+                            message,
+                            block,
+                        }));
+                    });
+                    text
+                })
+                .collect(),
+        });
+        cx.run_until_parked();
+        let bounds: Vec<Bounds<Pixels>> = {
+            let painted = group.borrow().painted_bounds();
+            assert_eq!(
+                painted.iter().map(|(block, _)| *block).collect::<Vec<_>>(),
+                [0, 1, 2],
+                "every block registers its layout once per frame"
+            );
+            painted.into_iter().map(|(_, bounds)| bounds).collect()
+        };
+        let none = Modifiers::none();
+        let start = point(bounds[0].left(), bounds[0].center().y);
+
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        // Between the second and third blocks, outside every block's hitbox.
+        let gap = point(bounds[1].center().x, bounds[1].bottom() + px(6.));
+        cx.simulate_mouse_move(gap, MouseButton::Left, none);
+        let head = |group: &SharedSelection| group.borrow().selection.unwrap().head;
+        assert_eq!(
+            head(&group),
+            SelectionPoint {
+                block: 1,
+                byte: markdown[1].text.len()
+            }
+        );
+
+        let below = point(bounds[2].right() + px(40.), bounds[2].bottom() + px(200.));
+        cx.simulate_mouse_move(below, MouseButton::Left, none);
+        cx.simulate_mouse_up(below, MouseButton::Left, none);
+        let selected = group.borrow().selection.unwrap();
+        assert!(!selected.dragging);
+        assert_eq!(selected.anchor, SelectionPoint::default());
+        assert_eq!(
+            selection::selected_text(&markdown, &selected),
+            "First paragraph\n\n•  second item\n•  third item"
+        );
+
+        // A click without a drag leaves nothing selected.
+        let click = point(bounds[1].left() + px(5.), bounds[1].center().y);
+        cx.simulate_mouse_down(click, MouseButton::Left, none);
+        cx.simulate_mouse_up(click, MouseButton::Left, none);
+        assert!(!group.borrow().has_selection());
+        assert_eq!(group.borrow().selection.unwrap().anchor.block, 1);
     }
 }

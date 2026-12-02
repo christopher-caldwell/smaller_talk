@@ -180,6 +180,7 @@ impl ChatsView {
                         s.follow
                             && s.activity.is_none()
                             && s.messages.last().is_some_and(|m| m.id == message)
+                            && !s.selection.borrow().has_selection()
                             && !s.rich.values().any(|view| view.read(cx).has_selection())
                     });
                 if safe {

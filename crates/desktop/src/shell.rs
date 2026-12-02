@@ -37,6 +37,7 @@ use crate::{
     composer::{self, Composer},
     markdown::MarkdownCache,
     rich_text::RichText,
+    selection::SharedSelection,
     theme::*,
 };
 
@@ -83,6 +84,8 @@ pub(crate) struct ChatViewState {
     pub settings_error: bool,
     pub markdown: MarkdownCache,
     pub rich: HashMap<(Uuid, String), Entity<RichText>>,
+    /// Text selected across the Markdown blocks of one message.
+    pub selection: SharedSelection,
     pub horizontal: HashMap<(Uuid, usize), ScrollHandle>,
     pub interaction_scroll: ScrollHandle,
     pub importing: bool,
@@ -876,6 +879,7 @@ impl ChatsView {
                     settings_error: false,
                     markdown: MarkdownCache::default(),
                     rich: HashMap::new(),
+                    selection: SharedSelection::default(),
                     horizontal: HashMap::new(),
                     interaction_scroll: ScrollHandle::new(),
                     importing: false,
@@ -1491,6 +1495,7 @@ impl ChatsView {
                         state.list.reset(0);
                         state.files.clear();
                         state.rich.clear();
+                        state.selection.borrow_mut().clear();
                         state.horizontal.clear();
                         state.markdown = MarkdownCache::default();
                         state.loaded = false;
@@ -1794,6 +1799,7 @@ impl ChatsView {
             state.messages.clear();
             state.list.reset(0);
             state.rich.clear();
+            state.selection.borrow_mut().clear();
             state.files.clear();
             state.markdown = MarkdownCache::default();
             state.horizontal.clear();

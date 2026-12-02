@@ -6,15 +6,18 @@ use std::{
 
 use gpui::{
     App, ClipboardItem, Context, FocusHandle, Focusable, HighlightStyle, IntoElement, KeyBinding,
-    MouseButton, PromptButton, PromptLevel, Render, StyledText, WeakEntity, Window, actions, div,
-    prelude::*, px, rgba,
+    MouseButton, PromptButton, PromptLevel, Render, StyledText, WeakEntity, Window, actions,
+    canvas, div, prelude::*, px, rgba,
 };
 use smaller_talk_application::effective_workspace;
 use unicode_segmentation::UnicodeSegmentation;
 use url::Url;
 use uuid::Uuid;
 
-use crate::shell::ChatsView;
+use crate::{
+    selection::{self, MessageSelection, SelectionPoint, SharedSelection},
+    shell::ChatsView,
+};
 
 actions!(rich_text, [Copy, SelectAll]);
 
@@ -45,15 +48,14 @@ impl TextSelection {
     fn range(&self) -> Range<usize> {
         self.anchor.min(self.caret)..self.anchor.max(self.caret)
     }
+}
 
-    fn boundary(text: &str, byte: usize) -> usize {
-        text.grapheme_indices(true)
-            .map(|(i, _)| i)
-            .chain(std::iter::once(text.len()))
-            .take_while(|i| *i <= byte)
-            .last()
-            .unwrap_or(0)
-    }
+/// A transcript block whose selection is shared with the other blocks of its message.
+#[derive(Clone)]
+pub struct SharedBlock {
+    pub group: SharedSelection,
+    pub message: Uuid,
+    pub block: usize,
 }
 
 pub fn bind_keys(cx: &mut App) {
@@ -70,6 +72,10 @@ pub struct RichText {
     focus: FocusHandle,
     selection: TextSelection,
     selection_owner: Option<(WeakEntity<ChatsView>, Uuid, Uuid, String)>,
+    /// Set for transcript blocks; standalone text keeps its own `selection`.
+    shared: Option<SharedBlock>,
+    /// The left button went down in this text and has not been released.
+    pressed: bool,
 }
 
 impl RichText {
@@ -81,7 +87,12 @@ impl RichText {
             focus: cx.focus_handle(),
             selection: TextSelection::default(),
             selection_owner: None,
+            shared: None,
+            pressed: false,
         }
+    }
+    pub fn share_selection(&mut self, shared: Option<SharedBlock>) {
+        self.shared = shared;
     }
     pub fn coordinate_selection(
         &mut self,
@@ -99,8 +110,12 @@ impl RichText {
         let Some((owner, chat, active_message, active_key)) = self.selection_owner.clone() else {
             return;
         };
+        let standalone = self.shared.is_none();
         let _ = owner.update(cx, |view, cx| {
             if let Some(state) = view.states.get(&chat) {
+                if standalone {
+                    state.selection.borrow_mut().clear();
+                }
                 for ((message, key), entity) in &state.rich {
                     if *message != active_message || key != &active_key {
                         entity.update(cx, |text, cx| {
@@ -123,8 +138,8 @@ impl RichText {
         self.text = text;
         self.highlights = highlights;
         self.links = links;
-        self.selection.anchor = TextSelection::boundary(&self.text, self.selection.anchor);
-        self.selection.caret = TextSelection::boundary(&self.text, self.selection.caret);
+        self.selection.anchor = selection::boundary(&self.text, self.selection.anchor);
+        self.selection.caret = selection::boundary(&self.text, self.selection.caret);
     }
     fn show_file_link(&self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
         let workspace = self
@@ -175,6 +190,53 @@ impl RichText {
     pub fn has_selection(&self) -> bool {
         self.selection.has_selection()
     }
+
+    fn selected_range(&self) -> Range<usize> {
+        match &self.shared {
+            Some(shared) => shared
+                .group
+                .borrow()
+                .selection
+                .and_then(|s| s.range_in(shared.message, shared.block, &self.text))
+                .unwrap_or_default(),
+            None => self.selection.range(),
+        }
+    }
+
+    /// Whether the press that is ending started here without selecting any text.
+    fn released_as_click(&self) -> bool {
+        match &self.shared {
+            Some(shared) => {
+                self.pressed
+                    && shared.group.borrow().selection.is_some_and(|s| {
+                        s.message == shared.message
+                            && s.anchor.block == shared.block
+                            && s.is_collapsed()
+                    })
+            }
+            None => self.selection.dragging && self.selection.range().is_empty(),
+        }
+    }
+
+    fn release(&mut self) {
+        self.pressed = false;
+        self.selection.dragging = false;
+        if let Some(shared) = &self.shared {
+            shared.group.borrow_mut().end_drag();
+        }
+    }
+
+    /// Run a transcript-wide selection command on the owning chat view.
+    fn with_owner(
+        &self,
+        cx: &mut Context<Self>,
+        command: impl FnOnce(&mut ChatsView, Uuid, Uuid, &mut Context<ChatsView>),
+    ) {
+        if let (Some(shared), Some((owner, chat, _, _))) = (&self.shared, &self.selection_owner) {
+            let (message, chat) = (shared.message, *chat);
+            let _ = owner.update(cx, |view, cx| command(view, chat, message, cx));
+        }
+    }
 }
 
 impl Focusable for RichText {
@@ -184,7 +246,7 @@ impl Focusable for RichText {
 }
 impl Render for RichText {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = self.selection.range();
+        let selected = self.selected_range();
         let mut boundaries = BTreeSet::from([0, self.text.len(), selected.start, selected.end]);
         for (range, _) in &self.highlights {
             boundaries.insert(range.start);
@@ -213,12 +275,34 @@ impl Render for RichText {
         let down_layout = styled.layout().clone();
         let move_layout = down_layout.clone();
         let up_layout = down_layout.clone();
+        // Register this block's layout in paint, after prepaint has placed it, so a drag that
+        // leaves the block can still be resolved against it.
+        let register = self.shared.clone().map(|shared| {
+            let layout = down_layout.clone();
+            canvas(
+                |_, _, _| {},
+                move |_, _, _, _| {
+                    shared
+                        .group
+                        .borrow_mut()
+                        .register(shared.message, shared.block, layout)
+                },
+            )
+            .absolute()
+            .size_0()
+        });
         div()
             .id("selectable-response")
             .key_context("ResponseText")
             .track_focus(&self.focus)
             .cursor_text()
             .on_action(cx.listener(|this, _: &Copy, _, cx| {
+                if this.shared.is_some() {
+                    this.with_owner(cx, |view, chat, _, cx| {
+                        view.copy_transcript_selection(chat, cx)
+                    });
+                    return;
+                }
                 let range = this.selection.range();
                 if !range.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(this.text[range].to_owned()));
@@ -226,7 +310,13 @@ impl Render for RichText {
             }))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
                 this.coordinate_with_siblings(cx);
-                this.selection.select_all(this.text.len());
+                if this.shared.is_some() {
+                    this.with_owner(cx, |view, chat, message, cx| {
+                        view.select_transcript_message(chat, message, cx)
+                    });
+                } else {
+                    this.selection.select_all(this.text.len());
+                }
                 cx.notify();
             }))
             .on_mouse_down(
@@ -234,34 +324,56 @@ impl Render for RichText {
                 cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                     this.coordinate_with_siblings(cx);
                     this.focus.focus(window, cx);
-                    let byte = down_layout
-                        .index_for_position(event.position)
-                        .unwrap_or_else(|i| i);
-                    this.selection.anchor = TextSelection::boundary(&this.text, byte);
-                    this.selection.caret = this.selection.anchor;
-                    this.selection.dragging = true;
-                    if event.click_count >= 2
-                        && let Some((offset, word)) = this
-                            .text
-                            .unicode_word_indices()
-                            .find(|(i, word)| *i <= byte && byte <= *i + word.len())
-                    {
-                        this.selection.anchor = TextSelection::boundary(&this.text, offset);
-                        this.selection.caret =
-                            TextSelection::boundary(&this.text, offset + word.len());
-                        this.selection.dragging = false;
+                    this.pressed = true;
+                    let byte = selection::boundary(
+                        &this.text,
+                        selection::index_in_layout(&down_layout, event.position),
+                    );
+                    let word = (event.click_count >= 2)
+                        .then(|| {
+                            this.text
+                                .unicode_word_indices()
+                                .find(|(i, word)| *i <= byte && byte <= *i + word.len())
+                        })
+                        .flatten()
+                        .map(|(offset, word)| {
+                            (
+                                selection::boundary(&this.text, offset),
+                                selection::boundary(&this.text, offset + word.len()),
+                            )
+                        });
+                    if let Some(shared) = &this.shared {
+                        let at = SelectionPoint {
+                            block: shared.block,
+                            byte,
+                        };
+                        let mut selected = MessageSelection::collapsed(shared.message, at);
+                        if let Some((start, end)) = word {
+                            selected.anchor.byte = start;
+                            selected.head.byte = end;
+                            selected.dragging = false;
+                        }
+                        shared.group.borrow_mut().selection = Some(selected);
+                    } else {
+                        this.selection.anchor = byte;
+                        this.selection.caret = byte;
+                        this.selection.dragging = true;
+                        if let Some((start, end)) = word {
+                            this.selection.anchor = start;
+                            this.selection.caret = end;
+                            this.selection.dragging = false;
+                        }
                     }
                     cx.notify();
                 }),
             )
             .on_mouse_move(
                 cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                    if this.selection.dragging {
-                        this.selection.caret = TextSelection::boundary(
+                    // Transcript blocks are dragged by the transcript's window-level listener.
+                    if this.shared.is_none() && this.selection.dragging {
+                        this.selection.caret = selection::boundary(
                             &this.text,
-                            move_layout
-                                .index_for_position(event.position)
-                                .unwrap_or_else(|i| i),
+                            selection::index_in_layout(&move_layout, event.position),
                         );
                         cx.notify();
                     }
@@ -270,8 +382,7 @@ impl Render for RichText {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseUpEvent, window, cx| {
-                    if this.selection.dragging
-                        && this.selection.range().is_empty()
+                    if this.released_as_click()
                         && let Ok(byte) = up_layout.index_for_position(event.position)
                         && let Some((_, target)) =
                             this.links.iter().find(|(r, _)| r.contains(&byte))
@@ -285,20 +396,21 @@ impl Render for RichText {
                             this.show_file_link(target, window, cx);
                         }
                     }
-                    this.selection.dragging = false;
+                    this.release();
                     cx.notify();
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.selection.dragging = false;
+                    this.release();
                     cx.notify();
                 }),
             )
             .w_full()
             .min_w(px(0.))
             .child(styled)
+            .children(register)
     }
 }
 
@@ -360,23 +472,6 @@ mod tests {
         assert!(!selection.has_selection());
         assert!(selection.range().is_empty());
         assert!(!selection.dragging);
-    }
-
-    #[test]
-    fn selection_boundaries_do_not_split_grapheme_clusters() {
-        let text = "a👩‍💻b";
-        let grapheme_start = 1;
-        let grapheme_end = text.len() - 1;
-
-        assert_eq!(
-            TextSelection::boundary(text, grapheme_start + 1),
-            grapheme_start
-        );
-        assert_eq!(
-            TextSelection::boundary(text, grapheme_end - 1),
-            grapheme_start
-        );
-        assert_eq!(TextSelection::boundary(text, grapheme_end), grapheme_end);
     }
 
     #[test]

@@ -101,6 +101,16 @@ pub(crate) struct PendingInteraction {
     pub details: bool,
 }
 
+/// Close a deferred question card; its answer, if any, was sent as an ordinary message.
+fn dismiss_deferred(state: &mut ChatViewState) {
+    if state.pending.as_ref().is_some_and(|p| p.request.deferred) {
+        state.pending = None;
+        if state.activity == Some(Activity::Waiting) {
+            state.activity = Some(Activity::Working);
+        }
+    }
+}
+
 fn clear_approval_text(state: &mut ChatViewState, request_id: &str) {
     let command_key = format!("approval-command:{request_id}");
     let arguments_key = format!("approval-arguments:{request_id}");
@@ -1461,7 +1471,8 @@ impl ChatsView {
                     }) {
                         clear_approval_text(state, &request_id);
                     }
-                    state.pending = None;
+                    // A deferred question outlives its turn: the answer starts the next one.
+                    state.pending = state.pending.take().filter(|p| p.request.deferred);
                     if matches!(&result, Err(QueueError::Stopped)) {
                         state.error = None;
                         state.submitted = None;
@@ -1557,6 +1568,7 @@ impl ChatsView {
                 self.previews
                     .entry(id)
                     .or_insert_with(|| display_title("Untitled", Some(&message.body)));
+                dismiss_deferred(state);
                 state.submitted_user = Some(message.id);
                 if let Some(draft) = &state.submitted {
                     state.files.insert(message.id, draft.attachments.clone());
@@ -1901,8 +1913,25 @@ impl ChatsView {
         if !self.states.contains_key(&id) || !self.prepare_skill_send(id, cx) {
             return;
         }
-        if self.global_settings_save.is_saving() {
+        if !self.ready_to_send(id, cx) {
             return;
+        }
+        let Some(state) = self.states.get_mut(&id) else {
+            return;
+        };
+        let draft = state.composer.read(cx).draft(state.attachments.clone());
+        if draft.text.trim().is_empty() && draft.attachments.is_empty() {
+            return;
+        }
+        // Replying in the composer answers a deferred question in the user's own words.
+        dismiss_deferred(state);
+        self.enqueue_draft(id, draft, cx);
+    }
+
+    /// Whether a message may be queued now; otherwise the reason is shown on the chat.
+    fn ready_to_send(&mut self, id: Uuid, cx: &mut Context<Self>) -> bool {
+        if self.global_settings_save.is_saving() {
+            return false;
         }
         if let Some(state) = self.states.get_mut(&id)
             && !self
@@ -1914,7 +1943,7 @@ impl ChatsView {
                 "This provider is disabled. Enable it in Settings or choose another model.".into(),
             );
             cx.notify();
-            return;
+            return false;
         }
 
         if let Some(state) = self.states.get_mut(&id)
@@ -1926,7 +1955,7 @@ impl ChatsView {
         {
             state.error = Some("Check this provider’s installation and sign-in in Settings, then Refresh before sending.".into());
             cx.notify();
-            return;
+            return false;
         }
         let no_visible = self.states.get(&id).is_some_and(|state| {
             state.preferences.execution.model.is_none()
@@ -1945,24 +1974,22 @@ impl ChatsView {
                 state.error = Some("Enable a visible model in Settings before sending.".into());
             }
             cx.notify();
-            return;
+            return false;
         }
+        self.states.get(&id).is_some_and(|state| {
+            state.loaded
+                && !state.queue_edit_pending
+                && !state.importing
+                && !state.settings_pending
+                && !state.settings_error
+                && !state.enqueue_pending
+        })
+    }
+
+    fn enqueue_draft(&mut self, id: Uuid, draft: Draft, cx: &mut Context<Self>) {
         let Some(state) = self.states.get_mut(&id) else {
             return;
         };
-        if !state.loaded
-            || state.queue_edit_pending
-            || state.importing
-            || state.settings_pending
-            || state.settings_error
-            || state.enqueue_pending
-        {
-            return;
-        }
-        let draft = state.composer.read(cx).draft(state.attachments.clone());
-        if draft.text.trim().is_empty() && draft.attachments.is_empty() {
-            return;
-        }
         state.enqueue_pending = true;
         state.error = None;
         let command = if let Some(new_chat) = self
@@ -2107,6 +2134,15 @@ impl ChatsView {
     }
 
     pub(crate) fn respond(&mut self, id: Uuid, approved: bool, cx: &mut Context<Self>) {
+        if self
+            .states
+            .get(&id)
+            .and_then(|state| state.pending.as_ref())
+            .is_some_and(|pending| pending.request.deferred)
+        {
+            self.answer_deferred(id, approved, cx);
+            return;
+        }
         let Some(state) = self.states.get_mut(&id) else {
             return;
         };
@@ -2162,6 +2198,57 @@ impl ChatsView {
         }
         state.activity = Some(Activity::Working);
         state.error = None;
+        cx.notify();
+    }
+
+    /// Send the chosen answers to a deferred question as the next message, or dismiss it.
+    fn answer_deferred(&mut self, id: Uuid, send: bool, cx: &mut Context<Self>) {
+        self.focus_composer = true;
+        if send {
+            let Some(pending) = self.states.get(&id).and_then(|s| s.pending.as_ref()) else {
+                return;
+            };
+            let mut answers = pending.answers.clone();
+            if let InteractionKind::Questions(questions) = &pending.request.kind {
+                for (question, editor) in questions.iter().zip(&pending.editors) {
+                    let typed = editor.read(cx).content().trim().to_owned();
+                    if typed.is_empty() {
+                        continue;
+                    }
+                    let selected = answers.entry(question.id.clone()).or_default();
+                    if !question.multiple {
+                        selected.clear();
+                    }
+                    if !selected.contains(&typed) {
+                        selected.push(typed);
+                    }
+                }
+            }
+            let Some(text) = pending.request.answer_message(&answers) else {
+                if let Some(state) = self.states.get_mut(&id) {
+                    state.error = Some("Answer each question before sending.".into());
+                }
+                cx.notify();
+                return;
+            };
+            if !self.ready_to_send(id, cx) {
+                return;
+            }
+            self.enqueue_draft(
+                id,
+                Draft {
+                    text,
+                    ..Draft::default()
+                },
+                cx,
+            );
+        }
+        if let Some(state) = self.states.get_mut(&id) {
+            dismiss_deferred(state);
+            if send {
+                state.error = None;
+            }
+        }
         cx.notify();
     }
 

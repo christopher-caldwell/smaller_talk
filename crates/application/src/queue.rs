@@ -606,7 +606,9 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                     }
                     self.publish(chat).await?;
                 }
+                // A deferred question does not hold the provider, so steering stays available.
                 if let ConversationEvent::Interaction { interaction, .. } = &event
+                    && !interaction.deferred
                     && let Some(run) = self.running.get_mut(&chat)
                 {
                     run.waiting = true;

@@ -739,6 +739,7 @@ async fn read_interaction(
             format!("Claude requests {tool}")
         },
         kind,
+        deferred: false,
     })
 }
 

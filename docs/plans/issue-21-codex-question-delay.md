@@ -2,57 +2,46 @@
 
 Issue: https://github.com/christopher-caldwell/smaller_talk/issues/21. Codex (GPT-6.2-Sol, Chat mode) ends a reply with a question and bullet options. The chat then stays on "Working…" for several seconds, no question card appears, and eventually the turn resolves.
 
-## What the code says
+## What the measurement showed
 
-The screenshot shows the question as ordinary Markdown with no native question card, so the most likely cause is a **prose question**. In Chat mode the collaboration mode is `default` (`crates/infrastructure/src/codex.rs:291`). In this mode Codex usually asks in text rather than calling `request_user_input`. The existing fixture `codex_reconciles_a_prose_question_and_an_unanswered_native_request` (`crates/infrastructure/tests/agent_protocols.rs:568`) models this case: Codex streams the question and then reports `thread/status/changed: idle` without a matching `turn/completed`.
+The first version of this plan blamed the adapter's own waits: the 2 s idle grace, the 5 s `thread/turns/list` check and the 5 s wait for the app-server to exit. Running the real Codex (0.172) through a timing harness in Chat and Plan modes ruled that out. None of those waits fired: `turn/completed` arrived about 40 ms after the last item, and the process exited 40–80 ms after stdin closed.
 
-On that path the adapter only finishes after three waits in a row:
+The delay comes from Codex itself:
 
-1. **Idle grace (2 s).** On `idle`, the adapter waits `TERMINAL_NOTIFICATION_GRACE` (`codex.rs:22`, `:494-498`) before doing anything.
-2. **Status check (up to 5 s).** It then sends `thread/turns/list` and waits up to `TURN_STATUS_TIMEOUT` for the reply (`codex.rs:344-352`).
-3. **Process exit (up to 5 s).** After the turn completes, it drops stdin and waits up to 5 s for the app-server process to exit (`codex.rs:629-661`). Only after that does it send `FinalAnswerText` and return, which is when the UI leaves "Working…".
+1. **Chat mode asks asynchronously.** In `default` collaboration mode, Codex does not call `request_user_input`. It completes an `agentMessage` item with `phase: "final_answer"`, `delivery: "async"`, an id like `call_…`, and a `questions` array (`[{ title, options: [string] }]`). Its `text` is the question followed by the options as a bullet list, which is what the screenshot shows.
+2. **Codex then runs one more model round.** Because the question does not wait for a reply, Codex keeps the turn open and asks the model to continue. The model returns an empty `final_answer` message, and only then does `turn/completed` arrive. That round took 1.3–1.5 s in a small test workspace and several seconds in a long chat, because the whole context is sent again.
+3. **The adapter ignored the question.** It only treated `item/tool/requestUserInput` as a question, so Chat mode showed prose and "Working…" until the extra round finished. The empty closing message could also replace the question as the turn's final answer.
 
-The wait in step 3 also applies to turns that end with a normal `turn/completed`, so every Codex reply probably has a smaller version of this tail delay.
+Plan mode is unaffected. There, Codex calls `item/tool/requestUserInput`, the turn waits for the reply, and the existing card appears straight away.
 
-**Second hypothesis.** The model streamed the prose and then called `request_user_input`. The card only appears once the model has finished generating the tool arguments, so the delay would come from the provider. The adapter already shows the card as soon as the request arrives (`codex.rs:393-401`), and the desktop handles it straight away (`crates/desktop/src/shell.rs:1630`).
+## Fix: show the card as soon as the question arrives
 
-## Step 1: measure before changing anything
+The extra model round is Codex's behaviour and the app cannot skip it. Instead, the question no longer waits for it.
 
-- Add temporary `log::debug!` timestamps in `execute_interactive` for the events below. The desktop crate already uses `log`, so add it as a dependency of `smaller-talk-infrastructure`:
-  - the last `agentMessage` delta;
-  - `item/completed` for `final_answer`;
-  - `thread/status/changed` (`idle` or `active`);
-  - `turn/completed`;
-  - the `thread/turns/list` request and its reply;
-  - `item/started` for any item type other than text or reasoning;
-  - any `requestUserInput`;
-  - `drop(stdin)`;
-  - the child process exiting.
-- Reproduce with the real Codex in Chat mode and then in Plan mode. Use a prompt such as "Before changing anything, ask me which of two options I prefer." Record which hypothesis matches and how long each wait takes.
-- Check whether this Codex version offers `request_user_input` in `default` mode (it may be behind a feature or config flag). The answer decides step 3.
+- **Domain.** `Interaction` gains `deferred: bool`: the provider asked without waiting, so the answer is sent as the user's next message rather than as a response to the provider. `Interaction::answer_message` turns the card's answers into that message (one question gives the chosen values; several give each prompt followed by its answer). It returns nothing until every question has an answer.
+- **Codex adapter** (`crates/infrastructure/src/codex.rs`).
+  - When an `agentMessage` with `delivery: "async"` and questions completes, send `ExecutionEvent::Interaction` with `deferred: true`, using the item id as the interaction id.
+  - An empty `final_answer` no longer replaces the final text, and empty text items are skipped when joining the transcript, so the question remains the reply.
+  - `parse_questions` accepts `title` as the question's id and prompt when `id` and `question` are missing.
+- **Queue** (`crates/application/src/queue.rs`). A deferred interaction does not mark the run as waiting and does not become `pending_request`, so steering and dispatch carry on as normal.
+- **Desktop.**
+  - The card appears immediately with "Send answer" and "Dismiss", plus the hint "Your answer is sent as your next message." The chat shows "Waiting for you" (`crates/desktop/src/interactions.rs`).
+  - "Send answer" enqueues the answer through the same path as the composer (`ready_to_send` and `enqueue_draft`, split out of `send`). If Codex is still finishing, the message waits in the queue, or can be steered in.
+  - The card survives `Finished` for its turn. It closes when the user answers or dismisses it, sends their own message, or a new user message appears in the chat (`dismiss_deferred` in `crates/desktop/src/shell.rs`).
+  - The steer button treats only non-deferred requests as blocking (`shell/composer_panel.rs`).
 
-## Step 2: remove the tail latency (expected main fix)
+Known limit: the chat keeps one pending card. If Codex sends a blocking request (an approval, say) while a deferred question is open, the blocking request replaces it.
 
-1. **Report completion before shutting down the process.** Once `turn_completed` is true, send `FinalAnswerText` and return. Move `drop(stdin)` plus `timeout(5s, child.wait())` and `kill` into a detached `tokio::spawn` reaper. A non-zero exit after a completed turn should be logged (`log::warn!`), not turned into a turn error. Check that `kill_on_drop` and the stderr task still behave correctly when the child moves into the task.
-2. **Confirm idle sooner.** When `idle` arrives after a `final_answer` item has completed, request `thread/turns/list` immediately instead of waiting the 2 s grace, or cut the grace to about 250 ms. Keep the current rule that `idle` alone never completes a turn. Also keep the late-`turn/completed` race covered: if `turn/completed` arrives while the status request is pending, it should win.
-3. **Show what is happening.** After a `final_answer` item completes, change the activity from "Working…" to a finishing state, or clear it. Then the UI does not suggest that more model work is coming.
-
-## Step 3: only if measurement supports it
-
-- **If Codex calls `request_user_input` after the prose:** on `item/started` for that tool item, if the protocol sends one, show an activity such as "Preparing a question…". Check that the prose and the card don't repeat the same question awkwardly.
-- **If `request_user_input` can be enabled in `default` mode:** decide with the user whether Chat mode should enable it, so Codex uses the native card instead of a prose question.
-- **Queued message (open question).** The screenshot shows a queued message waiting. When a turn ends with a prose question, the queue sends the next message automatically, and that message may not answer the question. Decide whether a question at the end of a reply should hold the queue. This is not part of this issue unless the user wants it here.
+The adapter waits described in the first version of this plan are left as they are. They did not contribute to this delay.
 
 ## Tests
 
-- In `agent_protocols.rs`:
-  - Tighten the prose-question fixture: the turn should resolve in well under 1 s. The current outer timeout is 8 s.
-  - Add a fixture whose app-server sleeps 3 s after stdin closes. `FinalAnswerText` and the return should not wait for it, and the process should still be reaped (check that no child remains).
-  - Add a race fixture where `idle`, then the status request, then a late `turn/completed` all arrive. The turn should complete once, with the correct status.
-- Keep the existing question, approval and interrupted-turn fixtures passing.
-- Manual: the repro prompt in Chat and Plan modes with the real Codex. "Working…" should clear within about 1 s of the last text.
+- `agent_protocols.rs`: `codex_offers_an_async_question_without_waiting_for_the_turn_to_end`. The fixture emits commentary, the async question, a 0.4 s pause, an empty closing `final_answer` and `turn/completed`. The card must arrive before the turn finishes, marked deferred, with the right id, prompt and options. The turn must complete without any response from the app, with no trailing empty text and no second card, and the final answer text must be the question.
+- `message_queue.rs`: `deferred_question_leaves_steering_open`. Steering still reaches the provider after a deferred question.
+- `crates/domain/src/workspace.rs` (unit test): `deferred_answers_become_the_next_message_once_complete`.
 - `just lint` and `just test`.
+- Manual: in Chat mode, ask Codex to "ask me which of two options I prefer". The card should appear with the question, and answering it should send the choice as the next message.
 
 ## Files
 
-`crates/infrastructure/src/codex.rs`, `crates/infrastructure/src/approvals.rs` (activity), possibly `crates/desktop/src/shell/activity.rs` (label), and `crates/infrastructure/tests/agent_protocols.rs`.
+`crates/domain/src/workspace.rs`, `crates/infrastructure/src/codex.rs`, `crates/infrastructure/src/claude.rs`, `crates/application/src/queue.rs`, `crates/desktop/src/shell.rs`, `crates/desktop/src/shell/composer_panel.rs`, `crates/desktop/src/interactions.rs`, and the tests above.

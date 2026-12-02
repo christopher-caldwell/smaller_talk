@@ -641,3 +641,105 @@ for line in sys.stdin:
         }
     }
 }
+
+#[tokio::test]
+async fn codex_offers_an_async_question_without_waiting_for_the_turn_to_end() {
+    let temp = tempfile::tempdir().unwrap();
+    // Frames recorded from Codex 0.172 in Chat mode: the question arrives as an async final
+    // message, then Codex samples once more and closes with an empty final message.
+    let script = executable(
+        temp.path(),
+        "codex-async-question",
+        r##"#!/usr/bin/env python3
+import json,sys,time
+send=lambda value:print(json.dumps(value),flush=True)
+thread='async-thread'; turn='async-turn'
+def notify(method, params):
+ send({'method':method,'params':{'threadId':thread,'turnId':turn,**params}})
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method')
+ if m=='initialize':
+  send({'id':r['id'],'result':{}})
+ elif m=='thread/start':
+  send({'id':r['id'],'result':{'thread':{'id':thread}}})
+ elif m=='turn/start':
+  send({'id':r['id'],'result':{'turn':{'id':turn}}})
+  notify('turn/started',{'turn':{'id':turn,'status':'inProgress'}})
+  notify('item/completed',{'item':{'type':'agentMessage','id':'msg_progress','phase':'commentary','text':'The folder is empty.','delivery':None,'questions':None}})
+  question={'type':'agentMessage','id':'call_question','phase':'final_answer','delivery':'async',
+   'text':'Install now or keep this version?\n- Install the update now\n- Keep my working version',
+   'questions':[{'title':'Install now or keep this version?','options':['Install the update now','Keep my working version']}]}
+  notify('item/started',{'item':question})
+  notify('item/completed',{'item':question})
+  sys.stdout.flush(); time.sleep(0.4)
+  closing={'type':'agentMessage','id':'msg_closing','phase':'final_answer','text':'','delivery':None,'questions':None}
+  notify('item/started',{'item':closing})
+  notify('item/completed',{'item':closing})
+  notify('turn/completed',{'turn':{'id':turn,'status':'completed'}})
+"##,
+    );
+    let agent = CodexAdapter::new(script);
+    let mut input = request(temp.path(), Provider::Codex);
+    input.settings.plan_mode = false;
+    let (events, mut stream) = mpsc::unbounded_channel();
+    // Nothing answers: an async question must not hold the turn open.
+    let (_keep_channel_open, responses) = mpsc::unbounded_channel();
+    let turn =
+        tokio::spawn(async move { agent.execute_interactive(input, events, responses).await });
+
+    let mut before_closing = Vec::new();
+    let card = loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), stream.recv())
+            .await
+            .expect("the question is offered before the turn ends")
+            .expect("events stay open");
+        if let ExecutionEvent::Interaction(card) = event {
+            break card;
+        }
+        before_closing.push(event);
+    };
+    assert!(
+        !turn.is_finished(),
+        "the card arrives while Codex is still working"
+    );
+    assert!(card.deferred);
+    assert_eq!(card.id, "call_question");
+    let InteractionKind::Questions(questions) = &card.kind else {
+        panic!("expected questions, got {:?}", card.kind);
+    };
+    assert_eq!(questions.len(), 1);
+    assert_eq!(questions[0].prompt, "Install now or keep this version?");
+    assert_eq!(
+        questions[0].options,
+        ["Install the update now", "Keep my working version"]
+    );
+    let question_text =
+        "Install now or keep this version?\n- Install the update now\n- Keep my working version";
+    assert!(
+        before_closing.contains(&ExecutionEvent::TextSnapshot(format!(
+            "The folder is empty.\n\n{question_text}"
+        )))
+    );
+
+    tokio::time::timeout(Duration::from_secs(8), turn)
+        .await
+        .expect("the turn completes on its own")
+        .unwrap()
+        .unwrap();
+    let mut after = Vec::new();
+    while let Ok(event) = stream.try_recv() {
+        after.push(event);
+    }
+    assert!(
+        after.iter().all(|event| match event {
+            ExecutionEvent::TextSnapshot(text) => !text.ends_with("\n\n"),
+            ExecutionEvent::Interaction(_) => false,
+            _ => true,
+        }),
+        "the empty closing message adds no text or second card: {after:?}"
+    );
+    assert!(
+        after.contains(&ExecutionEvent::FinalAnswerText(question_text.into())),
+        "the question stays the final answer: {after:?}"
+    );
+}

@@ -484,7 +484,12 @@ impl ChatsView {
         if queue.entries.is_empty() && queue.paused.is_none() {
             return None;
         }
-        let waiting = self.states.get(&chat).is_some_and(|s| s.pending.is_some());
+        // A deferred question does not hold the provider, so it does not block steering.
+        let waiting = self
+            .states
+            .get(&chat)
+            .and_then(|s| s.pending.as_ref())
+            .is_some_and(|p| !p.request.deferred);
         let mut panel = div()
             .w_full()
             .max_w(px(800.))

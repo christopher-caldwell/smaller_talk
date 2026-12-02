@@ -562,7 +562,11 @@ impl CodexAdapter {
                     if item["type"] == "agentMessage"
                         && item["phase"].as_str().is_none_or(|p| p == "final_answer")
                     {
-                        final_text = item["text"].as_str().map(str::to_owned);
+                        // After an async question Codex closes the turn with an empty final
+                        // message; the question remains the answer.
+                        if let Some(text) = item["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                            final_text = Some(text.to_owned());
+                        }
                     } else {
                         final_text = None;
                     }
@@ -575,7 +579,7 @@ impl CodexAdapter {
                             .unwrap_or("");
                         if let Some((_, old)) = text_items.iter_mut().find(|(key, _)| *key == id) {
                             *old = text.into();
-                        } else {
+                        } else if !text.is_empty() {
                             text_items.push((id, text.into()));
                         }
                         // Completion is the authoritative item boundary. Publish the joined
@@ -583,9 +587,24 @@ impl CodexAdapter {
                         let full = text_items
                             .iter()
                             .map(|(_, text)| text.as_str())
+                            .filter(|text| !text.is_empty())
                             .collect::<Vec<_>>()
                             .join("\n\n");
                         let _ = events.send(ExecutionEvent::TextSnapshot(full));
+                    }
+                    // Chat mode asks with an async question: its text is already in the
+                    // message, and Codex keeps working instead of waiting for a reply. Offer
+                    // the choices now; the answer becomes the next user message.
+                    if item["type"] == "agentMessage" && item["delivery"] == "async" {
+                        let questions = parse_questions(&item["questions"]);
+                        if !questions.is_empty() {
+                            let _ = events.send(ExecutionEvent::Interaction(Interaction {
+                                id: item["id"].as_str().unwrap_or("async-question").to_owned(),
+                                title: "A question from Codex".into(),
+                                kind: InteractionKind::Questions(questions),
+                                deferred: true,
+                            }));
+                        }
                     }
                 }
                 Some("item/reasoning/summaryTextDelta" | "item/reasoning/textDelta") => {
@@ -904,6 +923,7 @@ async fn read_interaction(
         }
         .into(),
         kind,
+        deferred: false,
     })
 }
 
@@ -947,11 +967,13 @@ pub(crate) fn parse_questions(value: &Value) -> Vec<Question> {
             id: q["id"]
                 .as_str()
                 .or_else(|| q["question"].as_str())
+                .or_else(|| q["title"].as_str())
                 .map(str::to_owned)
                 .unwrap_or_else(|| index.to_string()),
             prompt: q["question"]
                 .as_str()
                 .or_else(|| q["prompt"].as_str())
+                .or_else(|| q["title"].as_str())
                 .unwrap_or("Your response")
                 .into(),
             options: q["options"]

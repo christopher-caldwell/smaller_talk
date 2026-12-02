@@ -3,6 +3,7 @@ mod composer;
 mod interactions;
 mod markdown;
 mod rich_text;
+mod selection;
 mod shell;
 mod startup;
 mod theme;

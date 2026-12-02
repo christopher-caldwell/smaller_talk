@@ -132,11 +132,37 @@ impl ChatsView {
                             .child(editors[index].clone()),
                     );
                 }
-                actions = actions.child(
-                    compact_button("submit-answers", "Continue")
-                        .bg(rgb(PANEL_HOVER))
-                        .on_click(cx.listener(move |this, _, _, cx| this.respond(id, true, cx))),
-                );
+                if request.deferred {
+                    details = details.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(MUTED))
+                            .child("Your answer is sent as your next message."),
+                    );
+                    actions = actions
+                        .child(
+                            compact_button("submit-answers", "Send answer")
+                                .bg(rgb(PANEL_HOVER))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.respond(id, true, cx)),
+                                ),
+                        )
+                        .child(
+                            compact_button("dismiss-question", "Dismiss")
+                                .text_color(rgb(MUTED))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.respond(id, false, cx)),
+                                ),
+                        );
+                } else {
+                    actions = actions.child(
+                        compact_button("submit-answers", "Continue")
+                            .bg(rgb(PANEL_HOVER))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.respond(id, true, cx)),
+                            ),
+                    );
+                }
             }
             InteractionKind::Approval(presentation) => {
                 let arguments_index =

@@ -274,9 +274,39 @@ pub struct Interaction {
     pub id: String,
     pub title: String,
     pub kind: InteractionKind,
+    /// The provider asked without waiting for a reply. The turn continues, and the answer is
+    /// sent as the user's next message instead of a response to the provider.
+    pub deferred: bool,
 }
 
 impl Interaction {
+    /// The next user message that answers deferred questions, or `None` until every question
+    /// has an answer. A lone question is answered by its value alone.
+    pub fn answer_message(&self, answers: &BTreeMap<String, Vec<String>>) -> Option<String> {
+        let InteractionKind::Questions(questions) = &self.kind else {
+            return None;
+        };
+        let answered = questions
+            .iter()
+            .map(|question| {
+                let values = answers
+                    .get(&question.id)
+                    .filter(|values| !values.is_empty())?;
+                Some((question.prompt.as_str(), values.join(", ")))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        match answered.as_slice() {
+            [] => None,
+            [(_, answer)] => Some(answer.clone()),
+            many => Some(
+                many.iter()
+                    .map(|(prompt, answer)| format!("{prompt}\n{answer}"))
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            ),
+        }
+    }
+
     pub fn answered_questions(&self, response: &InteractionResponse) -> Option<String> {
         let InteractionKind::Questions(questions) = &self.kind else {
             return None;
@@ -356,5 +386,58 @@ pub struct QueueCapacity {
 impl QueueCapacity {
     pub fn can_enqueue(self) -> bool {
         self.queued < MAX_QUEUED_MESSAGES
+    }
+}
+
+#[cfg(test)]
+mod interaction_tests {
+    use super::*;
+
+    fn deferred(questions: &[(&str, &str)]) -> Interaction {
+        Interaction {
+            id: "call_1".into(),
+            title: "A question".into(),
+            kind: InteractionKind::Questions(
+                questions
+                    .iter()
+                    .map(|(id, prompt)| Question {
+                        id: (*id).into(),
+                        prompt: (*prompt).into(),
+                        options: vec![],
+                        multiple: false,
+                        secret: false,
+                    })
+                    .collect(),
+            ),
+            deferred: true,
+        }
+    }
+
+    #[test]
+    fn deferred_answers_become_the_next_message_once_complete() {
+        let one = deferred(&[("q", "Install now?")]);
+        let mut answers = BTreeMap::new();
+        assert_eq!(one.answer_message(&answers), None);
+        answers.insert("q".to_owned(), vec!["Install the update now".to_owned()]);
+        assert_eq!(
+            one.answer_message(&answers).as_deref(),
+            Some("Install the update now")
+        );
+
+        let two = deferred(&[("a", "Color?"), ("b", "Size?")]);
+        answers = BTreeMap::from([("a".to_owned(), vec!["Blue".to_owned()])]);
+        assert_eq!(
+            two.answer_message(&answers),
+            None,
+            "every question needs an answer"
+        );
+        answers.insert(
+            "b".to_owned(),
+            vec!["Small".to_owned(), "Medium".to_owned()],
+        );
+        assert_eq!(
+            two.answer_message(&answers).as_deref(),
+            Some("Color?\nBlue\n\nSize?\nSmall, Medium")
+        );
     }
 }

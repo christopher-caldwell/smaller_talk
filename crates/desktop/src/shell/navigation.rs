@@ -469,12 +469,14 @@ impl ChatsView {
         let title = self.display_title(&chat);
         let selected = self.active() == Some(id);
         let state = self.states.get(&id);
-        let status = state
-            .and_then(|s| {
-                s.activity
-                    .filter(|a| s.pending.is_none() || *a == Activity::Waiting)
-                    .map(|a| a.label().to_string())
-            })
+        let shown = state.and_then(|s| match s.activity {
+            Some(a) if s.pending.is_none() || a == Activity::Waiting => Some(a),
+            // A deferred question stays open after its turn ends and still waits for the user.
+            None if s.pending.is_some() => Some(Activity::Waiting),
+            _ => None,
+        });
+        let status = shown
+            .map(|a| a.label().to_string())
             .or_else(|| state.and_then(|s| s.error.as_ref().map(|_| "Needs attention".into())));
         let status_color = if selected {
             SELECTED_INK
@@ -483,12 +485,7 @@ impl ChatsView {
         } else {
             ACCENT
         };
-        let indicator = state
-            .and_then(|s| {
-                s.activity
-                    .filter(|a| s.pending.is_none() || *a == Activity::Waiting)
-            })
-            .map(|a| self.render_activity(id, a, status_color, true, cx));
+        let indicator = shown.map(|a| self.render_activity(id, a, status_color, true, cx));
         row()
             .id(element_id("chat-row", id))
             .w_full()

@@ -454,7 +454,12 @@ impl ChatsView {
                 .pb_2()
                 .child(self.render_composer(id, window, cx)),
         );
-        if pending && !compact_request {
+        // A deferred question holds nothing back, so there is no held draft to reassure about.
+        let blocking = self.states[&id]
+            .pending
+            .as_ref()
+            .is_some_and(|p| !p.request.deferred);
+        if blocking && !compact_request {
             detail = detail.child(
                 div()
                     .flex_shrink_0()

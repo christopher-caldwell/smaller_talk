@@ -91,9 +91,48 @@ pub trait AcceptedInputWrites: Send + Sync {
     ) -> Result<(Option<Message>, Message), PersistenceError>;
 }
 
+/// Paths inside attachment storage for a PNG and its thumbnail that the caller writes itself,
+/// so a generated image is neither copied nor decoded again on the way in.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ImageSlot {
+    pub id: String,
+    pub path: PathBuf,
+    pub preview_path: PathBuf,
+}
+
+/// The per-image size limit `AttachmentStorage::import` enforces.
+pub const IMAGE_ATTACHMENT_LIMIT: u64 = 10 * 1024 * 1024;
+
+impl ImageSlot {
+    /// The attachment for this slot once its PNG is written.
+    pub fn into_attachment(self, name: String) -> Result<Attachment, crate::ExecutionError> {
+        let byte_len = std::fs::metadata(&self.path)
+            .map_err(|e| crate::ExecutionError::with_source("Could not read the image", e))?
+            .len();
+        if byte_len > IMAGE_ATTACHMENT_LIMIT {
+            return Err(crate::ExecutionError::new(format!(
+                "{name} exceeds the {} MiB image limit",
+                IMAGE_ATTACHMENT_LIMIT / 1024 / 1024
+            )));
+        }
+        Ok(Attachment {
+            id: self.id,
+            name,
+            path: self.path,
+            mime_type: "image/png".into(),
+            byte_len,
+            preview_path: Some(self.preview_path),
+        })
+    }
+}
+
 #[async_trait]
 pub trait AttachmentStorage: Send + Sync {
     async fn import(&self, paths: Vec<PathBuf>) -> Result<Vec<Attachment>, crate::ExecutionError>;
+    /// Reserve an `ImageSlot`; `None` when this storage cannot hand out paths.
+    fn reserve_png(&self) -> Option<ImageSlot> {
+        None
+    }
     async fn collect_unreferenced(
         &self,
         referenced: Vec<PathBuf>,

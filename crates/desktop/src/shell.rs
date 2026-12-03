@@ -45,6 +45,7 @@ use crate::{
 #[derive(Clone)]
 pub struct Services {
     pub diagnostics: Arc<DiagnosticsService>,
+    pub plans: Arc<dyn PlanStore>,
     pub skills: Arc<SkillService>,
     pub skill_queries: Arc<dyn SkillQueries>,
     pub instructions: Arc<InstructionService>,
@@ -94,6 +95,14 @@ pub(crate) struct ChatViewState {
     pub enqueue_pending: bool,
     /// Width the transcript was last laid out at, from the pane showing it.
     pub width: gpui::Pixels,
+    /// The provider's step-by-step list, shown after the turn that last changed it.
+    pub plan: ChatPlan,
+}
+
+impl ChatViewState {
+    pub fn plan_host(&self) -> Option<usize> {
+        crate::transcript::plan_host(&self.plan, &self.messages)
+    }
 }
 
 pub(crate) struct PendingInteraction {
@@ -129,6 +138,7 @@ struct LoadedChat {
     draft: Draft,
     files: Vec<(Uuid, Attachment)>,
     last_turn: Option<TurnSummary>,
+    plan: ChatPlan,
 }
 
 #[derive(Clone, Copy)]
@@ -189,7 +199,7 @@ enum UiEvent {
     ProjectInstructionsSaved(Uuid, CustomInstructions, Result<(), String>),
     Queue(QueueEvent),
     Enqueued(Uuid, Draft, Result<(), String>),
-    Loaded(Uuid, Result<LoadedChat, String>),
+    Loaded(Uuid, Result<Box<LoadedChat>, String>),
     Metadata(Vec<(Uuid, ChatPreferences)>),
     Previews(Vec<(Uuid, String)>),
     Catalog(
@@ -900,6 +910,7 @@ impl ChatsView {
                     importing: false,
                     enqueue_pending: false,
                     width: px(0.),
+                    plan: ChatPlan::default(),
                 },
             );
         }
@@ -978,10 +989,11 @@ impl ChatsView {
                         .await
                         .map_err(|e| e.to_string())?,
                     last_turn,
+                    plan: service.plans.plan(id).await.map_err(|e| e.to_string())?,
                 })
             }
             .await;
-            let _ = sender.send(UiEvent::Loaded(id, result));
+            let _ = sender.send(UiEvent::Loaded(id, result.map(Box::new)));
         });
     }
 
@@ -1207,6 +1219,10 @@ impl ChatsView {
                         state
                             .composer
                             .update(cx, |s, cx| s.load_draft(&loaded.draft, cx));
+                    }
+                    // A plan that arrived live while loading is newer than the stored one.
+                    if state.plan.anchor.is_none() {
+                        state.plan = loaded.plan;
                     }
                     state.files.clear();
                     for (message, file) in loaded.files {
@@ -1555,13 +1571,15 @@ impl ChatsView {
             | ConversationEvent::Activity { chat_id, .. }
             | ConversationEvent::FinalAnswer { chat_id, .. }
             | ConversationEvent::Interaction { chat_id, .. }
-            | ConversationEvent::InteractionResolved { chat_id, .. } => *chat_id,
+            | ConversationEvent::InteractionResolved { chat_id, .. }
+            | ConversationEvent::Plan { chat_id, .. } => *chat_id,
         };
         let Some(state) = self.states.get_mut(&id) else {
             return;
         };
         let position = state.list.logical_scroll_top();
         let old_len = state.messages.len();
+        let old_host = state.plan_host();
         let draft_changed = matches!(&event, ConversationEvent::UserMessage(_));
         let changed = match event {
             ConversationEvent::SkillsChanged { .. }
@@ -1627,6 +1645,13 @@ impl ChatsView {
             }
             ConversationEvent::Permissions { mode, .. } => {
                 state.effective_permissions = Some(mode);
+                return;
+            }
+            ConversationEvent::Plan { plan, .. } => {
+                state.plan = plan;
+                for host in [old_host, state.plan_host()].into_iter().flatten() {
+                    state.list.remeasure_items(host..host + 1);
+                }
                 return;
             }
             ConversationEvent::Activity { activity, .. } => {
@@ -1698,6 +1723,10 @@ impl ChatsView {
         }
         if new_len > old_len {
             state.list.splice(old_len..old_len, new_len - old_len);
+        }
+        // A new message can end the plan's turn somewhere else; the old row loses the card.
+        if let Some(host) = old_host.filter(|&host| Some(host) != state.plan_host()) {
+            state.list.remeasure_items(host..host + 1);
         }
         if state.follow {
             state.list.scroll_to(ListOffset {

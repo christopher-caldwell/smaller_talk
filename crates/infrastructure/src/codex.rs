@@ -545,6 +545,25 @@ impl CodexAdapter {
                         _ => {}
                     }
                 }
+                Some("turn/plan/updated") => {
+                    let steps = params["plan"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|step| {
+                            Some(PlanStep {
+                                text: step["step"].as_str()?.to_owned(),
+                                active_form: None,
+                                status: match step["status"].as_str()? {
+                                    "inProgress" => StepStatus::InProgress,
+                                    "completed" => StepStatus::Completed,
+                                    _ => StepStatus::Pending,
+                                },
+                            })
+                        })
+                        .collect();
+                    let _ = events.send(ExecutionEvent::PlanChanged(PlanChange::Replace(steps)));
+                }
                 Some("thread/closed") => {
                     return Err(ExecutionError::new(
                         "Codex closed the thread before the turn finished.",

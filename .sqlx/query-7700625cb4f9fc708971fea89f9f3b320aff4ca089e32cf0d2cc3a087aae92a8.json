@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT plan FROM chat_plans WHERE chat_id = ?;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "plan",
+        "ordinal": 0,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7700625cb4f9fc708971fea89f9f3b320aff4ca089e32cf0d2cc3a087aae92a8"
+}

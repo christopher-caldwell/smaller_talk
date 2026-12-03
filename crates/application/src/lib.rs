@@ -190,6 +190,8 @@ pub enum ExecutionEvent {
     Activity(Activity),
     Interaction(Interaction),
     InteractionResolved(String),
+    /// The provider changed its step-by-step list.
+    PlanChanged(PlanChange),
 }
 
 #[derive(Debug, Error)]
@@ -324,6 +326,11 @@ pub enum ConversationEvent {
         chat_id: Uuid,
         id: String,
     },
+    /// The chat's list after a change, already saved.
+    Plan {
+        chat_id: Uuid,
+        plan: ChatPlan,
+    },
 }
 
 #[derive(Debug, Error)]
@@ -430,6 +437,7 @@ pub struct ConversationService {
     display_store: Option<Arc<dyn DisplayWrites>>,
     instructions: Option<(Arc<InstructionService>, Arc<dyn TurnStartWrites>)>,
     skills: Option<(Arc<SkillService>, Arc<dyn SkillQueries>)>,
+    plans: Option<Arc<dyn PlanStore>>,
     active: Arc<std::sync::Mutex<std::collections::HashSet<Uuid>>>,
 }
 
@@ -541,6 +549,7 @@ impl ConversationService {
             settings_store: None,
             display_store: None,
             instructions: None,
+            plans: None,
             active: Arc::default(),
         }
     }
@@ -562,6 +571,22 @@ impl ConversationService {
     pub fn with_display(mut self, store: Arc<dyn DisplayWrites>) -> Self {
         self.display_store = Some(store);
         self
+    }
+    pub fn with_plans(mut self, store: Arc<dyn PlanStore>) -> Self {
+        self.plans = Some(store);
+        self
+    }
+
+    /// A lost list is not worth failing the turn over; record it and carry on.
+    async fn save_plan(&self, chat_id: Uuid, plan: &ChatPlan) {
+        if let Some(store) = &self.plans
+            && let Err(error) = store.save_plan(chat_id, plan).await
+        {
+            DiagnosticEvent::new("plan", "save_failed")
+                .chat(chat_id)
+                .detail(error_chain(&error))
+                .record();
+        }
     }
     pub fn with_instructions(
         mut self,
@@ -1027,6 +1052,20 @@ impl ConversationService {
             .fact("attachments", attachments.len())
             .fact("skills", input.skills.len())
             .record();
+        let mut plan = match &self.plans {
+            Some(store) => store.plan(chat_id).await.unwrap_or_else(|error| {
+                DiagnosticEvent::new("plan", "load_failed")
+                    .chat(chat_id)
+                    .detail(error_chain(&error))
+                    .record();
+                ChatPlan::default()
+            }),
+            None => ChatPlan::default(),
+        };
+        plan.forget_pending();
+        let mut plan_session = binding.as_ref().map(|b| b.native_session_id.clone());
+        // The latest user message in this turn; steering and answers move it.
+        let mut plan_anchor = turn.user_message_id;
         let (events, mut stream) = mpsc::unbounded_channel();
         let executor = self.executor.clone();
         let request = ExecutionRequest {
@@ -1073,6 +1112,7 @@ impl ConversationService {
             let Some(event) = next else { break };
             match event {
                 ExecutionEvent::BindingEstablished(mut binding) => {
+                    plan_session = Some(binding.native_session_id.clone());
                     binding.instructions_fingerprint = instructions.fingerprint.clone();
                     let saved = self
                         .chat_writes
@@ -1176,12 +1216,23 @@ impl ConversationService {
                     response.clear();
                     assistant_created_at = message.created_at + chrono::Duration::milliseconds(1);
                     assistant_id = Uuid::new_v4();
+                    let latest = message.id;
                     let event = if steering_turn.is_some() {
                         ConversationEvent::UserMessage(message)
                     } else {
                         ConversationEvent::UserAnswer(message)
                     };
                     let _ = output.send(event);
+                    // The turn now ends after this message, and so does the list it changed.
+                    if plan.anchor == Some(plan_anchor) && !plan.is_empty() {
+                        plan.anchor = Some(latest);
+                        self.save_plan(chat_id, &plan).await;
+                        let _ = output.send(ConversationEvent::Plan {
+                            chat_id,
+                            plan: plan.clone(),
+                        });
+                    }
+                    plan_anchor = latest;
                 }
                 ExecutionEvent::TextDelta(delta) => {
                     had_output |= !delta.is_empty();
@@ -1211,6 +1262,33 @@ impl ConversationService {
                 ExecutionEvent::InteractionResolved(id) => {
                     let _ = output.send(ConversationEvent::InteractionResolved { chat_id, id });
                 }
+                ExecutionEvent::PlanChanged(change) => {
+                    // Task IDs belong to one provider session; a new session starts a new list.
+                    if plan.session != plan_session {
+                        plan.reset_for(plan_session.clone());
+                    }
+                    if plan.apply(change) {
+                        plan.anchor = Some(plan_anchor);
+                        let steps = plan.steps();
+                        DiagnosticEvent::new("plan", "changed")
+                            .chat(chat_id)
+                            .fact("steps", steps.len())
+                            .fact(
+                                "completed",
+                                steps
+                                    .iter()
+                                    .filter(|s| s.status == StepStatus::Completed)
+                                    .count(),
+                            )
+                            .fact("waiting_for_ids", plan.has_pending())
+                            .record();
+                        self.save_plan(chat_id, &plan).await;
+                        let _ = output.send(ConversationEvent::Plan {
+                            chat_id,
+                            plan: plan.clone(),
+                        });
+                    }
+                }
                 ExecutionEvent::Interaction(interaction) => {
                     let _ = output.send(ConversationEvent::Interaction {
                         chat_id,
@@ -1234,6 +1312,14 @@ impl ConversationService {
         };
         if result.is_ok() && response.is_empty() && !had_output {
             result = Err(SendMessageError::EmptyResponse);
+        }
+        if plan.has_pending() {
+            plan.forget_pending();
+            self.save_plan(chat_id, &plan).await;
+            let _ = output.send(ConversationEvent::Plan {
+                chat_id,
+                plan: plan.clone(),
+            });
         }
         let response_chars = response.chars().count();
         let final_answer = final_text.is_some();

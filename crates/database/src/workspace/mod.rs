@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 use futures_util::TryStreamExt;
 use smaller_talk_application::{
-    AcceptedInputWrites, PersistenceError, WorkspaceQueries, WorkspaceWrites,
+    AcceptedInputWrites, PersistenceError, PlanStore, WorkspaceQueries, WorkspaceWrites,
 };
 use smaller_talk_domain::*;
 use uuid::Uuid;
@@ -559,4 +559,27 @@ pub(crate) async fn save_turn_record<'e>(
     .await
     .map_err(PersistenceError::new)?;
     Ok(())
+}
+
+#[async_trait]
+impl PlanStore for SqliteChatStore {
+    async fn plan(&self, chat_id: Uuid) -> Result<ChatPlan, PersistenceError> {
+        let id = chat_id.to_string();
+        let row = sqlx::query_file_scalar!("src/workspace/sql/plan.sql", id)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(PersistenceError::new)?;
+        row.map(|r| decode(&r))
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+    async fn save_plan(&self, chat_id: Uuid, plan: &ChatPlan) -> Result<(), PersistenceError> {
+        let id = chat_id.to_string();
+        let payload = encode(plan)?;
+        sqlx::query_file!("src/workspace/sql/save_plan.sql", payload, id)
+            .execute(self.pool())
+            .await
+            .map_err(PersistenceError::new)?;
+        Ok(())
+    }
 }

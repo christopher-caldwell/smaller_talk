@@ -22,6 +22,7 @@ use tokio::{
     time::{Instant, sleep_until, timeout},
 };
 
+mod plan;
 mod session;
 pub(crate) use session::ClaudeSessions;
 use session::{ClaudeProcess, Startup};
@@ -401,6 +402,9 @@ impl ClaudeAdapter {
             last_progress = Instant::now();
             saw_own_input |=
                 value["type"] == "user" && value["uuid"].as_str() == Some(initial_id.as_str());
+            for change in plan::plan_changes(&value) {
+                let _ = events.send(ExecutionEvent::PlanChanged(change));
+            }
             if value["type"] != "stream_event" {
                 record_frame(
                     &value,

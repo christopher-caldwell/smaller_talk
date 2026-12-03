@@ -275,6 +275,7 @@ for line in sys.stdin:
  elif m=='turn/start':
   send({'id':r['id'],'result':{'turn':{'id':'turn'}}})
   send({'method':'item/plan/delta','params':{'threadId':'thread','itemId':'plan','delta':'Draft plan'}})
+  send({'method':'turn/plan/updated','params':{'threadId':'thread','turnId':'turn','plan':[{'step':'Read','status':'completed'},{'step':'Fix','status':'inProgress'},{'step':'Test','status':'pending'}]}})
   send({'method':'item/completed','params':{'item':{'id':'plan','type':'plan','text':'Final authoritative plan'}}})
   send({'method':'turn/completed','params':{'threadId':'thread','turn':{'status':'completed'}}})
 "##,
@@ -288,6 +289,18 @@ for line in sys.stdin:
     assert!(events.contains(&ExecutionEvent::TextSnapshot(
         "Final authoritative plan".into()
     )));
+    let step = |text: &str, status| PlanStep {
+        text: text.into(),
+        active_form: None,
+        status,
+    };
+    assert!(
+        events.contains(&ExecutionEvent::PlanChanged(PlanChange::Replace(vec![
+            step("Read", StepStatus::Completed),
+            step("Fix", StepStatus::InProgress),
+            step("Test", StepStatus::Pending),
+        ])))
+    );
 }
 
 #[tokio::test]
@@ -425,6 +438,65 @@ for line in sys.stdin:
     .await
     .unwrap();
     assert!(rejected && accepted && continued);
+}
+
+#[tokio::test]
+async fn claude_task_tools_report_plan_changes_from_the_main_conversation() {
+    let temp = tempfile::tempdir().unwrap();
+    let script = executable(
+        temp.path(),
+        "tasks-claude",
+        r##"#!/usr/bin/env python3
+import json,sys
+send=lambda v:print(json.dumps(v),flush=True)
+for line in sys.stdin:
+ r=json.loads(line)
+ if r.get('type')=='control_request':send({'type':'control_response','response':{'subtype':'success','request_id':'initialize','response':{}}})
+ elif r.get('type')=='user':
+  send({'type':'user','uuid':r['uuid'],'message':r['message'],'session_id':'native'})
+  send({'type':'assistant','parent_tool_use_id':None,'message':{'id':'m1','content':[{'type':'tool_use','id':'call-1','name':'TaskCreate','input':{'subject':'Read code','description':'d','activeForm':'Reading code'}}]}})
+  send({'type':'assistant','parent_tool_use_id':'agent','message':{'id':'s1','content':[{'type':'tool_use','id':'call-9','name':'TaskCreate','input':{'subject':'Subagent step'}}]}})
+  send({'type':'user','parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':'call-1','content':'Task #1 created successfully: Read code'}]}})
+  send({'type':'assistant','parent_tool_use_id':None,'message':{'id':'m2','content':[{'type':'tool_use','id':'call-2','name':'TaskUpdate','input':{'taskId':'1','status':'completed'}}]}})
+  send({'type':'assistant','parent_tool_use_id':None,'message':{'id':'m3','content':[{'type':'text','text':'Done'}]}})
+  send({'type':'result','is_error':False,'result':'Done'})
+"##,
+    );
+    let events = run(
+        ClaudeAdapter::new(script),
+        request(temp.path(), Provider::Claude),
+    )
+    .await;
+    let changes: Vec<_> = events
+        .into_iter()
+        .filter_map(|event| match event {
+            ExecutionEvent::PlanChanged(change) => Some(change),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            PlanChange::Create {
+                call: "call-1".into(),
+                step: PlanStep {
+                    text: "Read code".into(),
+                    active_form: Some("Reading code".into()),
+                    status: StepStatus::Pending,
+                },
+            },
+            PlanChange::Created {
+                call: "call-1".into(),
+                id: "1".into(),
+            },
+            PlanChange::Update {
+                id: "1".into(),
+                status: Some(StepStatus::Completed),
+                text: None,
+                active_form: None,
+            },
+        ]
+    );
 }
 
 #[tokio::test]

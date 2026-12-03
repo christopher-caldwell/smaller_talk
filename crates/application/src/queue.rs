@@ -359,6 +359,11 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
             },
         );
         let _ = self.output.send(QueueEvent::Started(chat));
+        DiagnosticEvent::new("queue", "entry_dispatched")
+            .chat(chat)
+            .fact("entry", entry.id.to_string())
+            .fact("queued", queue.entries.len())
+            .record();
         let service = self.service.clone();
         let sender = self.sender.clone();
         let entry = entry.clone();
@@ -521,6 +526,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
             }
             Command::Refresh(chat) => self.publish(chat).await?,
             Command::Resume(chat) => {
+                DiagnosticEvent::new("queue", "resumed").chat(chat).record();
                 let queue = self
                     .queries
                     .queue(chat)
@@ -662,6 +668,17 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
             Command::Finished(chat, result) => {
                 if let Some(run) = self.running.remove(&chat) {
                     let stopped = matches!(&result, Err(QueueError::Stopped));
+                    let mut finished = DiagnosticEvent::new("queue", "entry_finished")
+                        .chat(chat)
+                        .fact("entry", run.entry.to_string())
+                        .fact("ok", result.is_ok())
+                        .fact("stopped", stopped)
+                        .fact("delivered", run.entry_delivered)
+                        .fact("steered", run.has_steered);
+                    if let Err(error) = &result {
+                        finished = finished.detail(error_chain(error));
+                    }
+                    finished.record();
                     if result.is_ok() || run.has_steered || (stopped && run.entry_delivered) {
                         self.writes
                             .remove_queued(chat, run.entry, true)

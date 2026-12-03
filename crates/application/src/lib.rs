@@ -344,6 +344,21 @@ pub enum SendMessageError {
     EmptyResponse,
 }
 
+impl SendMessageError {
+    /// A stable name for diagnostics, without the message text.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Archived => "archived",
+            Self::ChatNotFound => "chat_not_found",
+            Self::Storage(_) => "storage",
+            Self::Execution(_) => "execution",
+            Self::Task(_) => "task",
+            Self::Stopped => "stopped",
+            Self::EmptyResponse => "empty_response",
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ListMessagesError {
     #[error("message storage failed: {0}")]
@@ -994,6 +1009,24 @@ impl ConversationService {
         };
         let user_created_at = user_message.created_at;
         let _ = output.send(ConversationEvent::UserMessage(user_message));
+        let started_at = std::time::Instant::now();
+        DiagnosticEvent::new("turn", "turn_started")
+            .chat(chat_id)
+            .fact("turn", turn.id.to_string())
+            .fact("provider", preferences.execution.provider.label())
+            .fact("model", preferences.execution.model.clone())
+            .fact("effort", preferences.execution.effort.clone())
+            .fact("plan_mode", preferences.execution.plan_mode)
+            .fact(
+                "permission_mode",
+                format!("{:?}", preferences.execution.permission_mode()),
+            )
+            .fact("resumes_session", binding.is_some())
+            .fact("retry", input.retry_of.is_some())
+            .fact("replayed_inputs", retry_inputs.len())
+            .fact("attachments", attachments.len())
+            .fact("skills", input.skills.len())
+            .record();
         let (events, mut stream) = mpsc::unbounded_channel();
         let executor = self.executor.clone();
         let request = ExecutionRequest {
@@ -1202,6 +1235,8 @@ impl ConversationService {
         if result.is_ok() && response.is_empty() && !had_output {
             result = Err(SendMessageError::EmptyResponse);
         }
+        let response_chars = response.chars().count();
+        let final_answer = final_text.is_some();
         // Preserve partial output on provider failure; it remains part of the visible transcript.
         if !response.is_empty() {
             let message = self
@@ -1243,6 +1278,20 @@ impl ConversationService {
         }
         .into();
         turn.error = result.as_ref().err().map(ToString::to_string);
+        let mut finished = DiagnosticEvent::new("turn", "turn_finished")
+            .chat(chat_id)
+            .fact("turn", turn.id.to_string())
+            .fact("status", turn.status.clone())
+            .fact("had_output", had_output)
+            .fact("response_chars", response_chars)
+            .fact("final_answer", final_answer)
+            .fact("duration_ms", started_at.elapsed().as_millis() as u64);
+        if let Err(error) = &result {
+            finished = finished
+                .fact("error_kind", error.kind())
+                .detail(error_chain(error));
+        }
+        finished.record();
         if result.is_err()
             && let Some((_, writes)) = &self.workspace_data
         {
@@ -1524,6 +1573,8 @@ mod tests {
 
 mod rewriting;
 pub use rewriting::*;
+mod diagnostics;
+pub use diagnostics::*;
 
 mod skills;
 pub use skills::*;

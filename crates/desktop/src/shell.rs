@@ -4,6 +4,7 @@ mod commands;
 mod composer_panel;
 mod drafts;
 mod instructions;
+mod logs;
 mod menus;
 mod navigation;
 mod navigation_tools;
@@ -43,6 +44,7 @@ use crate::{
 
 #[derive(Clone)]
 pub struct Services {
+    pub diagnostics: Arc<DiagnosticsService>,
     pub skills: Arc<SkillService>,
     pub skill_queries: Arc<dyn SkillQueries>,
     pub instructions: Arc<InstructionService>,
@@ -213,6 +215,7 @@ enum UiEvent {
     Projects(Vec<Project>),
     Imported(Uuid, Result<Vec<Attachment>, String>),
     Finished(Uuid, Result<(), QueueError>),
+    LogsGathered(Result<PathBuf, String>),
     StorageError(String),
     SettingsResult(Uuid, ChatPreferences, Result<(), String>),
     ExecutionPreferences(Uuid, ChatPreferences),
@@ -276,6 +279,7 @@ pub struct ChatsView {
     folder_editor: Entity<Composer>,
     pub(crate) banner: Option<String>,
     banner_details: bool,
+    logs: Option<logs::LogsNotice>,
     focus: FocusHandle,
     pub(crate) focus_composer: bool,
     tabs_scroll: ScrollHandle,
@@ -581,6 +585,7 @@ impl ChatsView {
             folder_editor: cx.new(Composer::new_single_line),
             banner: None,
             banner_details: false,
+            logs: None,
             focus: cx.focus_handle(),
             focus_composer: true,
             tabs_scroll: ScrollHandle::new(),
@@ -1361,6 +1366,7 @@ impl ChatsView {
                 self.session.scroll_positions.remove(&id.to_string());
                 self.save_session();
             }
+            UiEvent::LogsGathered(result) => self.logs_gathered(result, cx),
             UiEvent::Renamed(chat) => {
                 if let Some(old) = self.chats.iter_mut().find(|c| c.id == chat.id) {
                     *old = chat;
@@ -2505,6 +2511,9 @@ impl Render for ChatsView {
                         })),
                     ),
             );
+        }
+        if let Some(notice) = self.render_logs_notice(cx) {
+            detail = detail.child(notice);
         }
         let popup = self.render_popup(window, cx);
         let review = if self.repository.open && !self.settings_open && self.management.is_none() {

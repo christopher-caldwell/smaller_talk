@@ -160,6 +160,34 @@ fn main() -> anyhow::Result<()> {
         CodexAdapter::new(startup::codex_executable()),
         ClaudeAdapter::new(startup::claude_executable()),
     );
+    let data_dir = path
+        .parent()
+        .context("database has no parent")?
+        .to_path_buf();
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let downloads = home.as_ref().map(|h| h.join("Downloads"));
+    let diagnostics_log = Arc::new(smaller_talk_infrastructure::LocalDiagnostics::new(
+        smaller_talk_infrastructure::LocalDiagnosticsConfig {
+            dir: data_dir.join("diagnostics"),
+            bundle_dir: downloads
+                .filter(|d| d.is_dir())
+                .unwrap_or_else(|| data_dir.join("logs")),
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            claude_home: std::env::var_os("CLAUDE_CONFIG_DIR")
+                .map(Into::into)
+                .or_else(|| home.as_ref().map(|h| h.join(".claude"))),
+            codex_home: std::env::var_os("CODEX_HOME")
+                .map(Into::into)
+                .or_else(|| home.as_ref().map(|h| h.join(".codex"))),
+        },
+        router.clone(),
+    ));
+    // Always on, release builds included: a failure is only explainable if it was recorded.
+    install_diagnostic_log(diagnostics_log.clone());
+    DiagnosticEvent::new("app", "started")
+        .fact("version", env!("CARGO_PKG_VERSION"))
+        .fact("debug_build", cfg!(debug_assertions))
+        .record();
     for provider in smaller_talk_domain::PROVIDERS {
         let prefs = app_settings.provider(provider);
         router.configure(
@@ -213,18 +241,27 @@ fn main() -> anyhow::Result<()> {
         attachment_storage
             .collect_unreferenced(runtime.block_on(workspace.attachment_references())?),
     )?;
-    let rewriter = Arc::new(RewriteService::new(
+    let generator: Arc<dyn TextGenerator> =
         Arc::new(smaller_talk_infrastructure::CliTextGenerator::new(
             router.clone(),
-            path.parent()
-                .context("database has no parent")?
-                .join("rewrite"),
+            data_dir.join("rewrite"),
             startup::managed_claude_policy_paths(),
-        )),
+        ));
+    let rewriter = Arc::new(RewriteService::new(
+        generator.clone(),
         store.clone(),
         store.clone(),
     ));
+    let diagnostics = Arc::new(DiagnosticsService::new(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        diagnostics_log,
+        generator,
+    ));
     let services = shell::Services {
+        diagnostics,
         skills,
         skill_queries: store.clone(),
         display: store.clone(),

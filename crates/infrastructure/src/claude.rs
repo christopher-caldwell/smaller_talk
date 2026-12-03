@@ -11,7 +11,8 @@ use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use smaller_talk_application::{
-    ExecutionAdapter, ExecutionError, ExecutionEvent, ExecutionRequest, SteerCommand, SteerOutcome,
+    DiagnosticEvent, ExecutionAdapter, ExecutionError, ExecutionEvent, ExecutionRequest,
+    SteerCommand, SteerOutcome,
 };
 use smaller_talk_domain::*;
 use tokio::{
@@ -162,6 +163,7 @@ impl ClaudeAdapter {
     async fn start(
         &self,
         startup: Option<(&Startup, Option<&str>)>,
+        chat: Option<uuid::Uuid>,
     ) -> Result<(Child, ChildStdin, BufReader<ChildStdout>), ExecutionError> {
         let mut cmd = Command::new(&self.executable);
         cmd.args([
@@ -186,8 +188,32 @@ impl ClaudeAdapter {
             }
         }
         let mut child = cmd.spawn().map_err(|e| ExecutionError::with_source("Could not start Claude Code. Install/sign in to Claude or set SMALLER_TALK_CLAUDE_BIN.", e))?;
+        let event = |kind| {
+            let event = DiagnosticEvent::new("claude", kind);
+            match chat {
+                Some(chat) => event.chat(chat),
+                None => event,
+            }
+        };
+        event("process_spawned")
+            .fact("pid", child.id())
+            .fact("for_turn", startup.is_some())
+            .fact(
+                "resumes_session",
+                startup.is_some_and(|(_, session)| session.is_some()),
+            )
+            .record();
         if let Some(stderr) = child.stderr.take() {
-            tokio::spawn(crate::codex::read_stderr(stderr));
+            let ended = event("process_ended").fact("pid", child.id());
+            tokio::spawn(async move {
+                // Stderr closes when the process exits, which is the moment worth recording.
+                let text = crate::codex::read_stderr(stderr).await;
+                let ended = ended.fact("stderr_bytes", text.len());
+                match text.trim().is_empty() {
+                    true => ended.record(),
+                    false => ended.detail(text).record(),
+                }
+            });
         }
         let stdin = child
             .stdin
@@ -258,10 +284,20 @@ impl ClaudeAdapter {
             .take(request.chat_id, resume, Some(&startup))
             .await?
         {
-            Some(process) => process,
+            Some(process) => {
+                // Frames a parked process wrote while idle are still waiting to be read.
+                DiagnosticEvent::new("claude", "process_reused")
+                    .chat(request.chat_id)
+                    .fact("age_ms", process.started_at.elapsed().as_millis() as u64)
+                    .fact("buffered_frames", process.incoming.len())
+                    .record();
+                process
+            }
             None => {
                 let started_at = Instant::now();
-                let (child, mut stdin, mut stdout) = self.start(Some((&startup, resume))).await?;
+                let (child, mut stdin, mut stdout) = self
+                    .start(Some((&startup, resume)), Some(request.chat_id))
+                    .await?;
                 let initialized = Self::initialize(&mut stdin, &mut stdout).await?;
                 if let Ok(catalog) = model_catalog(&initialized) {
                     catalog_updated(catalog);
@@ -321,6 +357,13 @@ impl ClaudeAdapter {
         let mut native_session = None;
         let mut interactions: VecDeque<(Interaction, Value)> = VecDeque::new();
         let mut last_progress = Instant::now();
+        let mut saw_own_input = false;
+        DiagnosticEvent::new("claude", "input_sent")
+            .chat(request.chat_id)
+            .fact("uuid", initial_id.as_str())
+            .fact("resumes_session", resume.is_some())
+            .fact("replays", replay_inputs.len())
+            .record();
         loop {
             let value = tokio::select! {
                 frame = incoming.recv() => frame.ok_or_else(|| ExecutionError::new("Claude disconnected"))??,
@@ -356,6 +399,17 @@ impl ClaudeAdapter {
                 }
             };
             last_progress = Instant::now();
+            saw_own_input |=
+                value["type"] == "user" && value["uuid"].as_str() == Some(initial_id.as_str());
+            if value["type"] != "stream_event" {
+                record_frame(
+                    &value,
+                    request.chat_id,
+                    &initial_id,
+                    saw_own_input,
+                    outstanding_results,
+                );
+            }
             if value["type"] == "system" && value["subtype"] == "init" {
                 let mode = match value["permissionMode"].as_str() {
                     Some("default" | "manual") => Some(PermissionMode::Supervised),
@@ -526,6 +580,14 @@ impl ClaudeAdapter {
             }
         }
         let settled = pending_steer.is_none() && interactions.is_empty();
+        DiagnosticEvent::new("claude", "turn_frames_done")
+            .chat(request.chat_id)
+            .fact("settled", settled)
+            .fact("saw_own_input", saw_own_input)
+            .fact("outstanding_results", outstanding_results)
+            .fact("open_interactions", interactions.len())
+            .fact("pending_steer", pending_steer.is_some())
+            .record();
         if let Some(command) = pending_steer {
             let _ = command.result.send(SteerOutcome::Uncertain(
                 "Claude finished without acknowledging the message. Review the conversation."
@@ -570,8 +632,9 @@ impl ExecutionAdapter for ClaudeAdapter {
             .take(execution.chat_id, Some(&session), None)
             .await?;
         let startup = self.startup(&execution);
-        let (mut child, mut stdin, mut stdout) =
-            self.start(Some((&startup, Some(&session)))).await?;
+        let (mut child, mut stdin, mut stdout) = self
+            .start(Some((&startup, Some(&session))), Some(request.chat_id))
+            .await?;
         // The ordinary adapter drains stderr in start(); initialization has the same 25s deadline.
         Self::initialize(&mut stdin, &mut stdout).await?;
         let result = timeout(Duration::from_secs(180), async {
@@ -602,7 +665,7 @@ impl ExecutionAdapter for ClaudeAdapter {
         &self,
         _provider: Provider,
     ) -> Result<ProviderCapabilities, ExecutionError> {
-        let (mut child, mut stdin, mut stdout) = self.start(None).await?;
+        let (mut child, mut stdin, mut stdout) = self.start(None, None).await?;
         let data = Self::initialize(&mut stdin, &mut stdout).await?;
         drop(stdin);
         if timeout(Duration::from_secs(2), child.wait()).await.is_err() {
@@ -797,4 +860,125 @@ async fn read(stdout: &mut BufReader<ChildStdout>) -> Result<Value, ExecutionErr
     }
     serde_json::from_str(&line)
         .map_err(|e| ExecutionError::with_source("Claude returned invalid JSON", e))
+}
+
+/// Records one Claude frame by structure only. Free text goes to `detail`, and only for errors
+/// and background-task summaries.
+fn record_frame(
+    value: &Value,
+    chat: uuid::Uuid,
+    own_input: &str,
+    saw_own_input: bool,
+    outstanding_results: usize,
+) {
+    let kind = value["type"].as_str().unwrap_or("unknown");
+    let mut event = DiagnosticEvent::new("claude", "frame")
+        .chat(chat)
+        .fact("type", kind)
+        .fact("before_own_input", !saw_own_input)
+        .fact("outstanding_results", outstanding_results);
+    let subtype = value["subtype"].as_str();
+    if let Some(subtype) = subtype {
+        event = event.fact("subtype", subtype);
+    }
+    let blocks = value["message"]["content"].as_array();
+    let block_types = || {
+        blocks
+            .into_iter()
+            .flatten()
+            .filter_map(|b| b["type"].as_str())
+            .collect::<Vec<_>>()
+    };
+    match kind {
+        "user" => {
+            event = event
+                .fact("own_input", value["uuid"].as_str() == Some(own_input))
+                .fact("replay", value["isReplay"].as_bool().unwrap_or(false))
+                .fact("subagent", !value["parent_tool_use_id"].is_null())
+                .fact("blocks", block_types());
+        }
+        "assistant" => {
+            let text_chars: usize = blocks
+                .into_iter()
+                .flatten()
+                .filter_map(|b| b["text"].as_str())
+                .map(|t| t.chars().count())
+                .sum();
+            event = event
+                .fact(
+                    "message",
+                    value["message"]["id"].as_str().unwrap_or_default(),
+                )
+                .fact("subagent", !value["parent_tool_use_id"].is_null())
+                .fact("blocks", block_types())
+                .fact("text_chars", text_chars);
+            if let Some(error) = value["error"].as_str() {
+                event = event.fact("error", error);
+            }
+        }
+        "result" => {
+            let is_error = value["is_error"].as_bool() == Some(true);
+            event = event
+                .fact("is_error", is_error)
+                .fact(
+                    "result_chars",
+                    value["result"].as_str().map_or(0, |t| t.chars().count()),
+                )
+                .fact("num_turns", value["num_turns"].clone())
+                .fact("duration_ms", value["duration_ms"].clone())
+                .fact("stop_reason", value["stop_reason"].clone());
+            if is_error {
+                event = event.detail(
+                    value["result"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| value["errors"].to_string()),
+                );
+            }
+        }
+        "system" => {
+            for key in [
+                "task_id",
+                "tool_use_id",
+                "status",
+                "is_backgrounded",
+                "owned_by_subagent",
+                "model",
+                "permissionMode",
+                "claude_code_version",
+            ] {
+                if let Some(field) = value.get(key).filter(|v| !v.is_null()) {
+                    event = event.fact(key, field.clone());
+                }
+            }
+            if let Some(tools) = value["tools"].as_array() {
+                event = event.fact("tools", tools.len());
+            }
+            if let Some(servers) = value["mcp_servers"].as_array() {
+                let unavailable = servers
+                    .iter()
+                    .filter(|s| s["status"].as_str() != Some("connected"))
+                    .count();
+                event = event
+                    .fact("mcp_servers", servers.len())
+                    .fact("mcp_servers_unavailable", unavailable);
+            }
+            match subtype {
+                Some("error") => event = event.detail(value["message"].to_string()),
+                Some("task_notification") => {
+                    if let Some(summary) = value["summary"].as_str().filter(|s| !s.is_empty()) {
+                        event = event.detail(summary.to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+        "control_request" => {
+            if let Some(request) = value["request"]["subtype"].as_str() {
+                event = event.fact("request", request);
+            }
+        }
+        _ => {}
+    }
+    event.record();
 }

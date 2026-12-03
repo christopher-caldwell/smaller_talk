@@ -7,7 +7,7 @@ use std::{
 };
 
 use serde_json::Value;
-use smaller_talk_application::ExecutionError;
+use smaller_talk_application::{DiagnosticEvent, ExecutionError};
 use tokio::{
     process::{Child, ChildStdin},
     sync::{Mutex, OwnedMutexGuard, mpsc},
@@ -97,20 +97,27 @@ impl ClaudeSessions {
 
         let mut session = idle.take().expect("matching session");
         session.expiry.abort();
-        if session.chat == chat
-            && native_id == Some(session.native_id.as_str())
-            && startup == Some(&session.startup)
-            && session.process.started_at.elapsed() < FRESHNESS_LIMIT
-            && session
-                .process
-                .child
-                .try_wait()
-                .map_err(process_error)?
-                .is_none()
-        {
+        let same_chat = session.chat == chat;
+        let same_session = native_id == Some(session.native_id.as_str());
+        let same_startup = startup == Some(&session.startup);
+        let fresh = session.process.started_at.elapsed() < FRESHNESS_LIMIT;
+        let running = session
+            .process
+            .child
+            .try_wait()
+            .map_err(process_error)?
+            .is_none();
+        if same_chat && same_session && same_startup && fresh && running {
             return Ok(Some(session.process));
         }
-
+        DiagnosticEvent::new("claude", "process_replaced")
+            .chat(session.chat)
+            .fact("same_chat", same_chat)
+            .fact("same_session", same_session)
+            .fact("same_startup", same_startup)
+            .fact("fresh", fresh)
+            .fact("running", running)
+            .record();
         session.process.terminate().await?;
         Ok(None)
     }
@@ -125,8 +132,16 @@ impl ClaudeSessions {
         let mut idle = self.idle.lock().await;
         if let Some(previous) = idle.take() {
             previous.expiry.abort();
+            DiagnosticEvent::new("claude", "process_replaced")
+                .chat(previous.chat)
+                .fact("by_chat", chat.to_string())
+                .record();
             let _ = previous.process.terminate().await;
         }
+        DiagnosticEvent::new("claude", "process_parked")
+            .chat(chat)
+            .fact("idle_limit_ms", IDLE_LIMIT.as_millis() as u64)
+            .record();
         let cache = Arc::downgrade(self);
         let token = Uuid::new_v4();
         let expires_at = Instant::now() + IDLE_LIMIT;
@@ -136,7 +151,16 @@ impl ClaudeSessions {
             if let Some(cache) = cache.upgrade() {
                 let mut idle = cache.idle.lock().await;
                 if idle.as_ref().is_some_and(|session| session.token == token) {
-                    let session = idle.take().expect("matching idle session");
+                    let mut session = idle.take().expect("matching idle session");
+                    // Background agents still running in this process stop with it.
+                    DiagnosticEvent::new("claude", "process_expired")
+                        .chat(session.chat)
+                        .fact(
+                            "running",
+                            matches!(session.process.child.try_wait(), Ok(None)),
+                        )
+                        .fact("buffered_frames", session.process.incoming.len())
+                        .record();
                     let _ = session.process.terminate().await;
                 }
             }

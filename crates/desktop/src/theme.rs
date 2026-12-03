@@ -215,6 +215,7 @@ impl gpui::AssetSource for Icons {
             "compose" => include_bytes!("../assets/icons/compose.svg"),
             "queue" => include_bytes!("../assets/icons/queue.svg"),
             "copy" => include_bytes!("../assets/icons/copy.svg"),
+            "logs" => include_bytes!("../assets/icons/logs.svg"),
             "search" => include_bytes!("../assets/icons/search.svg"),
             "sidebar" => include_bytes!("../assets/icons/sidebar.svg"),
             "settings" => include_bytes!("../assets/icons/settings.svg"),

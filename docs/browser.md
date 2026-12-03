@@ -9,7 +9,9 @@ An optional web view beside the chat. Point at an element or drag over an area, 
 3. Click **Annotate**. Hover outlines the element under the pointer. Click to comment on that element, or drag more than a few pixels to comment on an area. Enter saves, Escape cancels; an empty comment is not saved. Each saved comment gets a numbered pin and a full-resolution screenshot of the visible page, pins included. A message can carry up to 50 annotations.
 4. The composer shows **N annotations**. Open it to see each comment's thumbnail, number, label and text, edit a comment in place, or delete it. A comment keeps its number for as long as it is in the draft, so its pin, its screenshot and its heading in the sent block always agree; deleting one leaves a gap.
 5. Send. The prompt carries your text, then a `# Browser comments:` block describing each target, and one image per comment (`Browser comment N.png`). The transcript shows your text, the images and an annotation chip, not the block itself. You can send comments with no typed text. If a send fails, the composer gets back your typed text and the images; the block is added again when you resend while those images are still attached.
-6. Close the pane with Cmd+Shift+B or the × button. Closing discards the page and its history; cookies and logins remain.
+6. Close the pane with Cmd+Shift+B or the × button. Closing discards the page, its address and its history; cookies and logins remain.
+
+Clicking anywhere outside the page (the composer, a comment editor, any control) moves typing back to the app. A chat started by a message with comments and no typed text is named after its first comment.
 
 Annotations belong to the chat that was active when they were made and stay in its draft until sent or deleted. They are not saved across restarts.
 

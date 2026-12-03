@@ -132,7 +132,9 @@ annotation.
 
 The report adds a browser table (idle, page loaded, after annotations, after close
 and WebKit exit, after the last cycle, and WebKit exit time) and three descriptive
-checks against the plan: close within 12 MiB of the pre-open footprint, no growth
+checks against the plan: close within 12 MiB of a "before open" sample taken in the
+same window state just before the first open (the launch-time idle footprint is
+bimodal, about 72 or 126 MiB with or without the browser, so it is shown but not used), no growth
 from repeated cycles (3 MiB tolerance), and annotations within 5 MiB.
 The page also runs a script that keeps trying to forge a comment (posting to the
 handler, calling the annotation API, synthesizing clicks and Enter); the run fails if

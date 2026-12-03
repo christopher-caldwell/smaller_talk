@@ -217,6 +217,12 @@ def trial(base: Path, binary: Path, args, prompt: str, response: str, build: str
         result["webkit_processes_before_open"] = len(before)
         timings = []
         for cycle in range(1, cycles + 1):
+            if cycle == 1:
+                # Same window, same chat, just before opening: the baseline the close check uses.
+                # The app's idle footprint is bimodal (about 72 or 126 MiB, browser or not), so
+                # the launch-time idle sample is not a like-for-like comparison.
+                capture.mark("browser-pre-open", "Settled, pane about to open")
+                events.settle(args.settle_seconds)
             capture.mark(f"browser-open-{cycle}", "Open the pane and load the local page")
             events.send("browser_open", url=url)
             wait_count(events, "browser_opened", cycle, args.timeout)
@@ -232,6 +238,12 @@ def trial(base: Path, binary: Path, args, prompt: str, response: str, build: str
                 annotate(events, n)
                 wait_count(events, "browser_snapshot_saved", saved + n, args.timeout)
             events.settle(args.settle_seconds)
+            if cycle == 1:
+                events.send("browser_focus_check")
+                focus = events.wait("browser_focus", args.timeout)["data"]
+                result["focus_check"] = focus
+                if not focus.get("page_focused_before") or focus.get("page_focused_after_gpui_click"):
+                    raise ScenarioFailure(f"Keyboard focus did not return to the app from the page: {focus}")
             if cycle == 1:
                 capture.mark("browser-annotated", f"{count} annotations saved to disk")
                 events.settle(args.settle_seconds)
@@ -302,7 +314,7 @@ def checks(metrics: dict, cycles: int) -> dict:
     def median(name):
         return metrics.get(name, {}).get("app_footprint_median_mib")
     out = {}
-    idle, opened, annotated = median("idle"), median("browser-before-annotations"), median("browser-annotated")
+    idle, opened, annotated = median("browser-pre-open"), median("browser-before-annotations"), median("browser-annotated")
     first, last = median("browser-after-exit-1"), median(f"browser-after-exit-{cycles}")
     if idle is not None and first is not None:
         out["close_within_12_mib_of_pre_open"] = {"delta_mib": first - idle, "pass": first - idle <= 12}
@@ -315,9 +327,9 @@ def checks(metrics: dict, cycles: int) -> dict:
 
 def report_lines(trials: list[dict]) -> list[str]:
     lines = ["", "## Browser pane", "",
-             "App-only footprint medians (MiB). Checks are descriptive on a busy host.", "",
-             "| Build | Idle, never opened | Page loaded | After annotations | After close + WebKit exit | After last cycle | WebKit exit s (first / last) |",
-             "| --- | ---: | ---: | ---: | ---: | ---: | --- |"]
+             "App-only footprint medians (MiB). Checks are descriptive on a busy host. The close check compares with Before open, not Idle: the app's idle footprint is bimodal.", "",
+             "| Build | Idle, never opened | Before open | Page loaded | After annotations | After close + WebKit exit | After last cycle | WebKit exit s (first / last) |",
+             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |"]
     for t in trials:
         if t.get("kind") != "browser":
             continue
@@ -328,7 +340,7 @@ def report_lines(trials: list[dict]) -> list[str]:
             return f"{value:.2f}" if value is not None else "unavailable"
         exits = " / ".join(f"{x['webkit_exit_s']:.0f}" if x["webkit_exit_s"] is not None else "remained"
                            for x in t.get("webkit_exit", []))
-        lines.append(f"| {t['build']} | {v('idle')} | {v('browser-before-annotations')} | {v('browser-annotated')} | "
+        lines.append(f"| {t['build']} | {v('idle')} | {v('browser-pre-open')} | {v('browser-before-annotations')} | {v('browser-annotated')} | "
                      f"{v('browser-after-exit-1')} | {v(f'browser-after-exit-{cycles}')} | {exits or 'unavailable'} |")
         for name, check in t.get("checks", {}).items():
             lines.append(f"- {t['build']}: {name}: {check['delta_mib']:+.2f} MiB ({'pass' if check['pass'] else 'over'})")

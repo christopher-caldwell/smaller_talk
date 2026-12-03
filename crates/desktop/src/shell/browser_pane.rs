@@ -36,6 +36,8 @@ pub(crate) struct BrowserUi {
     editing: Option<(Uuid, String, Entity<Composer>)>,
     /// Which chat's annotations the page's pins show.
     pins_for: Option<Uuid>,
+    /// GPUI's focused element at the last frame; a change moves keyboard focus off the page.
+    gpui_focus: Option<gpui::FocusHandle>,
 }
 
 impl BrowserUi {
@@ -166,7 +168,9 @@ impl ChatsView {
         self.browser.annotating = false;
         self.browser.resizing = false;
         self.browser.pins_for = None;
-        self.browser.page.loading = false;
+        // Close discards the page: the next open starts blank.
+        self.browser.page = PageState::default();
+        self.browser.error = None;
         // The address editor is ours, not WebKit's, but nothing needs it while closed.
         self.browser.address = None;
         self.focus_composer = true;
@@ -462,12 +466,35 @@ impl ChatsView {
     }
 
     /// Show or hide the web view for this frame and keep its pins in step with the chat.
-    pub(super) fn sync_browser(&mut self, overlays: bool) {
+    pub(super) fn sync_browser(&mut self, overlays: bool, window: &Window, cx: &gpui::App) {
         let covered = self.browser_covered(overlays);
+        let focus = window.focused(cx);
+        let moved = focus != self.browser.gpui_focus;
+        self.browser.gpui_focus = focus;
         if let Some(host) = &self.browser.host {
             host.set_hidden(covered);
+            if moved && self.browser.gpui_focus.is_some() {
+                host.release_focus();
+            }
         }
         self.sync_pins();
+    }
+
+    /// Any mouse-down GPUI receives is outside the web view: keys belong to GPUI again.
+    pub(super) fn browser_pointer_down(&self) {
+        if let Some(host) = &self.browser.host {
+            host.release_focus();
+        }
+    }
+
+    /// Benchmark focus check: focus the page, then click GPUI. Returns whether the page held
+    /// focus before and after.
+    pub(super) fn browser_focus_check(&self) -> Option<(bool, bool)> {
+        let host = self.browser.host.as_ref()?;
+        host.focus_page();
+        let before = host.focused();
+        self.browser_pointer_down();
+        Some((before, host.focused()))
     }
 
     pub(super) fn render_browser(
@@ -718,7 +745,13 @@ impl ChatsView {
             };
             cx.notify();
         }));
-        let mut column = div().flex().flex_col().gap_1().child(row().child(chip));
+        let mut list = div()
+            .id(element_id("annotation-list", id))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .max_h(px(196.))
+            .overflow_y_scroll();
         if open {
             for a in annotations {
                 let mark = a.mark.clone();
@@ -744,8 +777,9 @@ impl ChatsView {
                         .child(a.comment.clone())
                         .into_any_element(),
                 };
-                column = column.child(
+                list = list.child(
                     row()
+                        .flex_shrink_0()
                         .items_start()
                         .px_2()
                         .py_1()
@@ -804,7 +838,17 @@ impl ChatsView {
                 );
             }
         }
-        Some(column.into_any_element())
+        // Never shrinks into the editor below it; a long list scrolls inside its own box.
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .flex_shrink_0()
+                .child(row().child(chip))
+                .when(open, |column| column.child(list))
+                .into_any_element(),
+        )
     }
 }
 

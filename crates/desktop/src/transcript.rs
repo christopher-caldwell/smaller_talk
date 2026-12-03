@@ -373,6 +373,8 @@ impl ChatsView {
             body = body.child(
                 div()
                     .max_w(px(360.))
+                    .flex_shrink_0()
+                    .overflow_hidden()
                     .px_2()
                     .py_1()
                     .rounded_md()

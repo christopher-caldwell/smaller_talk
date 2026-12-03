@@ -2075,6 +2075,7 @@ impl ChatsView {
             Persist::StartChat(StartChatInput {
                 chat_id: id,
                 preferences,
+                title: crate::browser::title_hint(&draft.text),
                 draft,
             })
         } else {
@@ -2591,7 +2592,11 @@ impl Render for ChatsView {
         } else {
             (review, None)
         };
-        self.sync_browser(navigation_overlay.is_some() || review_overlay.is_some());
+        self.sync_browser(
+            navigation_overlay.is_some() || review_overlay.is_some(),
+            window,
+            cx,
+        );
         let browser_panel = if self.settings_open || self.management.is_some() {
             None
         } else {
@@ -2627,6 +2632,7 @@ impl Render for ChatsView {
                     this.browser_drag(event, window, cx)
                 }),
             )
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.browser_pointer_down()))
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.browser_drag_end(cx)),

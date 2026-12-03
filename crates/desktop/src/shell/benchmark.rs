@@ -128,6 +128,16 @@ impl ChatsView {
                         .emit("error", json!({"message":"browser is not open"}));
                 }
             }
+            Some("browser_focus_check") => {
+                let log = &self.benchmark.as_ref().unwrap().log;
+                match self.browser_focus_check() {
+                    Some((before, after)) => log.emit(
+                        "browser_focus",
+                        json!({"page_focused_before":before,"page_focused_after_gpui_click":after}),
+                    ),
+                    None => log.emit("error", json!({"message":"browser is not open"})),
+                }
+            }
             Some("scroll") => {
                 if let Some(state) = self.panes.active().and_then(|id| self.states.get_mut(&id)) {
                     let index = if command["end"] == true {

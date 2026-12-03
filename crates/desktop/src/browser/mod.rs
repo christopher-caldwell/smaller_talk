@@ -220,6 +220,24 @@ pub(crate) fn split_comments(body: &str) -> (&str, usize) {
     }
 }
 
+/// What to name a new chat after when its first message carries a comments block: the
+/// typed text, else the first comment, never the block itself.
+pub(crate) fn title_hint(body: &str) -> Option<String> {
+    let (typed, count) = split_comments(body);
+    if count == 0 {
+        return None;
+    }
+    if !typed.trim().is_empty() {
+        return Some(typed.to_owned());
+    }
+    let first = body
+        .split("\nComment:\n")
+        .nth(1)
+        .and_then(|rest| rest.lines().next())
+        .filter(|line| !line.trim().is_empty());
+    Some(first.map_or_else(|| "Browser comments".into(), str::to_owned))
+}
+
 pub(crate) fn annotation_count_label(count: usize) -> String {
     if count == 1 {
         "1 annotation".into()
@@ -346,6 +364,18 @@ Test note two: tighten this area
         assert!(prompt.contains("attached as a labeled image for Comment 2\n"));
         assert_eq!(images[0].name, "Browser comment 2.png");
         assert_eq!(split_comments(&format!("Typed\n\n{prompt}")), ("Typed", 1));
+    }
+
+    #[test]
+    fn titles_come_from_typed_text_or_the_first_comment() {
+        let (only, _) = outgoing("", &[element(), area()]);
+        assert_eq!(
+            title_hint(&only).as_deref(),
+            Some("Test note one: make this heading larger")
+        );
+        let (typed, _) = outgoing("Fix the header", &[area()]);
+        assert_eq!(title_hint(&typed).as_deref(), Some("Fix the header"));
+        assert_eq!(title_hint("plain message"), None);
     }
 
     #[test]

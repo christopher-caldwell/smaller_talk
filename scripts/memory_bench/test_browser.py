@@ -14,7 +14,7 @@ def metrics(**values):
 
 class ChecksTest(unittest.TestCase):
     def test_reports_each_plan_check_against_its_limit(self):
-        m = metrics(idle=100.0, browser_before_annotations=150.0, browser_annotated=154.0)
+        m = metrics(browser_pre_open=100.0, browser_before_annotations=150.0, browser_annotated=154.0)
         m["browser-after-exit-1"] = {"app_footprint_median_mib": 111.0}
         m["browser-after-exit-10"] = {"app_footprint_median_mib": 115.0}
         out = browser.checks(m, 10)
@@ -23,7 +23,7 @@ class ChecksTest(unittest.TestCase):
         self.assertEqual(out["annotations_within_a_few_mib"], {"delta_mib": 4.0, "pass": True})
 
     def test_skips_checks_without_measurements(self):
-        self.assertEqual(browser.checks(metrics(idle=100.0), 10), {})
+        self.assertEqual(browser.checks(metrics(browser_pre_open=100.0), 10), {})
 
 
 class VerifySentTest(unittest.TestCase):

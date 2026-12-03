@@ -346,7 +346,7 @@ impl WebHost {
         }
         self.view.setHidden(hidden);
         if hidden {
-            self.return_focus();
+            self.release_focus();
         }
     }
 
@@ -359,11 +359,21 @@ impl WebHost {
             .is_some_and(|v| v.isDescendantOf(&self.view))
     }
 
-    fn return_focus(&self) {
+    /// Give keyboard focus back to GPUI's view if the page holds it. AppKit does not move
+    /// first responder when GPUI's own view is clicked, so the shell calls this on every
+    /// GPUI mouse-down and focus change; otherwise typing keeps going to the page.
+    pub fn release_focus(&self) {
         if self.focused()
             && let Some(window) = self.host.window()
         {
             window.makeFirstResponder(Some(&self.host));
+        }
+    }
+
+    /// Give the page keyboard focus (benchmark focus check).
+    pub fn focus_page(&self) {
+        if let Some(window) = self.host.window() {
+            window.makeFirstResponder(Some(&self.view));
         }
     }
 

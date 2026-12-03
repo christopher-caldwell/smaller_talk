@@ -127,6 +127,9 @@ pub struct StartChatInput {
     pub chat_id: Uuid,
     pub preferences: ChatPreferences,
     pub draft: Draft,
+    /// Text to name the chat after instead of the message, when the message carries
+    /// generated content (such as a block appended by the UI) that would make a poor title.
+    pub title: Option<String>,
 }
 
 #[async_trait]
@@ -1541,12 +1544,15 @@ impl ChatService {
             .setup_writes
             .as_ref()
             .ok_or(StartChatError::Unavailable)?;
-        let title: String = if input.draft.text.trim().is_empty() {
+        let source = input
+            .title
+            .as_deref()
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or(&input.draft.text);
+        let title: String = if source.trim().is_empty() {
             format!("Attachment: {}", input.draft.attachments[0].name)
         } else {
-            input
-                .draft
-                .text
+            source
                 .split_whitespace()
                 .take(80)
                 .collect::<Vec<_>>()

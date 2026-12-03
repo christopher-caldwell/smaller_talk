@@ -20,3 +20,6 @@ pub use rewriting::CliTextGenerator;
 
 mod skills;
 pub use skills::SkillLocations;
+
+mod diagnostics;
+pub use diagnostics::{LocalDiagnostics, LocalDiagnosticsConfig};

@@ -299,6 +299,22 @@ impl ChatsView {
                             this.dismiss_popup(window, cx);
                         })),
                 );
+                let gathering = self.gathering_logs();
+                content = content.child(
+                    menu_item("gather-logs", "logs", "Gather logs")
+                        .tab_stop(!gathering)
+                        .text_color(rgb(if gathering { MUTED } else { TEXT }))
+                        .tooltip(hint(if gathering {
+                            "Logs are already being gathered"
+                        } else {
+                            "This chat’s model writes an anonymized report of what happened, saved as a zip"
+                        }))
+                        .when(!gathering, |item| {
+                            item.on_click(cx.listener(move |this, _, window, cx| {
+                                this.gather_logs(id, window, cx)
+                            }))
+                        }),
+                );
                 if !busy {
                     content = content
                         .child(

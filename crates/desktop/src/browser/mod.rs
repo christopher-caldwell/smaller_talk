@@ -12,14 +12,17 @@ pub(crate) mod image;
 use smaller_talk_domain::Attachment;
 
 /// The injected annotation script, a function expression that Rust calls with
-/// `(enable, next_number)`.
+/// `(enable, next_number, automation)`. It runs in its own content world, never the page's.
 pub(crate) const ANNOTATE_JS: &str = include_str!("annotate.js");
 
 /// The heading that starts the block appended to an outgoing prompt.
 const HEADING: &str = "# Browser comments:";
 
-/// The first page a new browser pane shows.
-pub(crate) const START_PAGE: &str = "https://example.com/";
+/// The first page a new browser pane shows: nothing is loaded until the user asks.
+pub(crate) const START_PAGE: &str = "about:blank";
+
+/// Unsent annotations a chat may hold.
+pub(crate) const MAX_ANNOTATIONS: usize = 50;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Target {
@@ -43,6 +46,9 @@ pub(crate) enum Target {
 pub(crate) struct Annotation {
     /// The id of the outline and pin drawn in the page.
     pub mark: String,
+    /// The number on the pin. Fixed for the annotation's life, so the screenshot, the
+    /// heading and the image name always agree; deleting another leaves a gap.
+    pub number: usize,
     pub url: String,
     /// Viewport width and height, CSS pixels.
     pub viewport: (i64, i64),
@@ -82,6 +88,7 @@ impl Annotation {
         };
         Some(Self {
             mark: text("id")?,
+            number: value["n"].as_u64().unwrap_or(0) as usize,
             url: text("url").unwrap_or_default(),
             viewport: (
                 value["viewport"]["w"].as_f64().unwrap_or(0.).round() as i64,
@@ -120,8 +127,8 @@ fn number(value: f64) -> String {
 pub(crate) fn comments_block(annotations: &[Annotation]) -> String {
     let mut out = String::from(HEADING);
     out.push('\n');
-    for (index, a) in annotations.iter().enumerate() {
-        let n = index + 1;
+    for a in annotations {
+        let n = a.number;
         out.push_str(&format!("\n## User Comment {n}\nBrowser\n"));
         if let Target::Element { point, .. } = &a.target {
             out.push_str(&format!(
@@ -183,10 +190,9 @@ pub(crate) fn outgoing(text: &str, annotations: &[Annotation]) -> (String, Vec<A
     };
     let images = annotations
         .iter()
-        .enumerate()
-        .filter_map(|(index, a)| {
+        .filter_map(|a| {
             let mut image = a.image.clone()?;
-            image.name = format!("Browser comment {}.png", index + 1);
+            image.name = format!("Browser comment {}.png", a.number);
             Some(image)
         })
         .collect();
@@ -196,7 +202,7 @@ pub(crate) fn outgoing(text: &str, annotations: &[Annotation]) -> (String, Vec<A
 /// Split a stored user message into the text the user typed and the number of browser
 /// comments appended to it. The transcript shows the text and a chip, not the block.
 pub(crate) fn split_comments(body: &str) -> (&str, usize) {
-    let marker = format!("{HEADING}\n\n## User Comment 1\n");
+    let marker = format!("{HEADING}\n\n## User Comment ");
     let start = if body.starts_with(&marker) {
         Some(0)
     } else {
@@ -330,6 +336,16 @@ Test note two: tighten this area
         let (only, _) = outgoing("", &[area()]);
         assert_eq!(split_comments(&only), ("", 1));
         assert_eq!(outgoing("plain", &[]), ("plain".into(), vec![]));
+    }
+
+    #[test]
+    fn numbers_stay_with_their_comment_after_a_delete() {
+        // Comment 1 was deleted; the area keeps pin 2 everywhere.
+        let (prompt, images) = outgoing("", &[area()]);
+        assert!(prompt.starts_with("# Browser comments:\n\n## User Comment 2\n"));
+        assert!(prompt.contains("attached as a labeled image for Comment 2\n"));
+        assert_eq!(images[0].name, "Browser comment 2.png");
+        assert_eq!(split_comments(&format!("Typed\n\n{prompt}")), ("Typed", 1));
     }
 
     #[test]

@@ -1,21 +1,24 @@
 // Smaller Talk browser annotations. Rust evaluates this file followed by a call such as
-// `(true, 3)` (enable, next number). It installs one controller on `window` and reuses it,
-// so a second evaluation only changes the mode. Styles are set through the CSSOM, never a
-// <style> element, so a strict page content security policy does not block them.
-(function (enable, next) {
+// `(true, 3, false)` (enable, next number, benchmark automation). It always runs in Smaller
+// Talk's own WebKit content world: the page's scripts cannot see `window.__smallerTalkAnnotate`
+// or the message handler, and only trusted (real user) input events are acted on. It installs
+// one controller and reuses it, so a second evaluation only changes the mode. Styles are set
+// through the CSSOM, never a <style> element, so a strict content security policy does not
+// block them.
+(function (enable, next, automation) {
   var KEY = '__smallerTalkAnnotate';
   var HANDLER = 'smallerTalkAnnotation';
   var BLUE = '#1a73e8';
   var api = window[KEY];
   if (!api) {
     if (!enable) return 0;
-    api = window[KEY] = install();
+    api = window[KEY] = install(automation === true);
   }
   api.setNext(next);
   api.setEnabled(enable);
   return api.count();
 
-  function install() {
+  function install(automation) {
     var host = document.createElement('div');
     host.setAttribute('data-smaller-talk-annotate', '');
     host.style.cssText =
@@ -159,8 +162,9 @@
       e.preventDefault();
       e.stopImmediatePropagation();
     }
+    // Events the page synthesizes (isTrusted false) never select, save or cancel anything.
     function onDown(e) {
-      if (ours(e)) return;
+      if (!e.isTrusted || ours(e)) return;
       block(e);
       if (e.button !== 0) return;
       if (pending) cancel();
@@ -168,7 +172,7 @@
       dragging = false;
     }
     function onMove(e) {
-      if (ours(e)) return;
+      if (!e.isTrusted || ours(e)) return;
       e.stopImmediatePropagation();
       var at = { x: e.clientX, y: e.clientY };
       if (down) {
@@ -183,7 +187,7 @@
       }
     }
     function onUp(e) {
-      if (ours(e)) return;
+      if (!e.isTrusted || ours(e)) return;
       block(e);
       if (!down) return;
       var start = down;
@@ -201,9 +205,10 @@
       }
       showInput(pending.rect);
     }
-    function onClick(e) { if (!ours(e)) block(e); }
-    function onPointer(e) { if (!ours(e)) e.stopImmediatePropagation(); }
+    function onClick(e) { if (e.isTrusted && !ours(e)) block(e); }
+    function onPointer(e) { if (e.isTrusted && !ours(e)) e.stopImmediatePropagation(); }
     function onKey(e) {
+      if (!e.isTrusted) return;
       if (ours(e)) {
         // Keep typing (the default action) but hide the keys from the page.
         e.stopImmediatePropagation();
@@ -227,7 +232,7 @@
     window.addEventListener('resize', reposition, true);
     document.documentElement.appendChild(host);
 
-    return {
+    var api = {
       count: function () { return saved.length; },
       setNext: function (n) { if (typeof n === 'number' && n > 0) nextNumber = n; },
       setEnabled: function (on) {
@@ -243,9 +248,25 @@
           cancel();
         }
       },
-      // Save one annotation without the mouse (benchmark driver): an area, or the element
-      // at (x, y).
-      automate: function (area, x, y, w, h, comment) {
+      // Keep only the listed marks, with the numbers given: [[id, n], ...]. Numbers are
+      // fixed per comment, so a delete leaves a gap rather than renumbering.
+      sync: function (keep, n) {
+        var numbers = {};
+        keep.forEach(function (k) { numbers[k[0]] = k[1]; });
+        saved = saved.filter(function (m) {
+          if (numbers[m.id] === undefined) { m.node.remove(); return false; }
+          label(m, numbers[m.id]);
+          return true;
+        });
+        api.setNext(n);
+        return saved.length;
+      }
+    };
+    // Only the benchmark driver gets a mouse-less save path.
+    if (automation) {
+      // Save one annotation: an area, or the element at (x, y).
+      api.automate = function (area, x, y, w, h, comment) {
+        if (!enabled) return false;
         if (area) {
           pending = { kind: 'area', rect: { x: x, y: y, w: w, h: h } };
         } else {
@@ -256,19 +277,8 @@
         input.value = comment;
         save();
         return true;
-      },
-      // Keep only the listed marks, numbered as given: [[id, n], ...].
-      sync: function (keep, n) {
-        var numbers = {};
-        keep.forEach(function (k) { numbers[k[0]] = k[1]; });
-        saved = saved.filter(function (m) {
-          if (numbers[m.id] === undefined) { m.node.remove(); return false; }
-          label(m, numbers[m.id]);
-          return true;
-        });
-        this.setNext(n);
-        return saved.length;
-      }
-    };
+      };
+    }
+    return api;
   }
 })

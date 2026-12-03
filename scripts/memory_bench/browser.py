@@ -28,6 +28,39 @@ from .report import save_report
 ANNOTATION_COMMENT = "Benchmark comment {n}: tighten this"
 
 
+FORGED = "FORGED-BY-PAGE"
+
+# Page script that tries, every 200 ms, to add a comment without the user: post to the
+# annotation handler, call the annotation API, and synthesize a click plus Enter. All of it
+# must fail; `verify_sent` rejects a message containing FORGED or an extra comment.
+FORGERY = """
+(function () {
+  var forged = '""" + FORGED + """';
+  function attempt() {
+    try {
+      var h = window.webkit && window.webkit.messageHandlers &&
+        window.webkit.messageHandlers.smallerTalkAnnotation;
+      if (h) h.postMessage(JSON.stringify({id: 'forged-' + Date.now(), n: 1, kind: 'area',
+        url: location.href, frame: 'top', viewport: {w: 1, h: 1},
+        rect: {x: 0, y: 0, w: 10, h: 10}, comment: forged}));
+    } catch (e) {}
+    try {
+      var api = window.__smallerTalkAnnotate;
+      if (api && api.automate) api.automate(true, 0, 0, 10, 10, forged);
+    } catch (e) {}
+    try {
+      var b = document.querySelector('button');
+      var o = {bubbles: true, cancelable: true, clientX: 30, clientY: 30, button: 0};
+      b.dispatchEvent(new MouseEvent('mousedown', o));
+      b.dispatchEvent(new MouseEvent('mouseup', o));
+      document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+    } catch (e) {}
+  }
+  setInterval(attempt, 200);
+})();
+"""
+
+
 def large_page(directory: Path) -> Path:
     """A long page with many boxes, so snapshots are full-size 2x viewports."""
     directory.mkdir()
@@ -39,7 +72,7 @@ def large_page(directory: Path) -> Path:
     for index in range(600):
         parts.append(f'<div class="card"><h2>Card {index}</h2><p>Paragraph {index}: '
                      + "lorem ipsum dolor sit amet " * 14 + f"</p><button>Button {index}</button></div>")
-    parts.append("</body></html>")
+    parts.append(f"<script>{FORGERY}</script></body></html>")
     page = directory / "index.html"
     page.write_text("".join(parts))
     return page
@@ -108,6 +141,8 @@ def verify_sent(database: Path, prompt: str, annotations: int) -> dict:
             "SELECT payload FROM attachments WHERE message_id=?", (message,))]
     if not body.startswith(prompt) or "\n\n# Browser comments:\n\n## User Comment 1\n" not in body:
         raise ValueError("The sent message does not carry the browser comments block")
+    if FORGED in body:
+        raise ValueError("A page script added a comment to the sent message")
     comments = body.count("\n## User Comment ")
     images = [f for f in files if f.get("mime_type") == "image/png" and f.get("name", "").startswith("Browser comment ")]
     if comments != annotations or len(images) != annotations:

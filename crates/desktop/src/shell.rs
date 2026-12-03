@@ -102,6 +102,10 @@ pub(crate) struct ChatViewState {
     pub annotations: Vec<crate::browser::Annotation>,
     /// The typed text and annotation marks of a send that is being queued.
     pub annotations_sent: Option<(String, Vec<String>)>,
+    /// A restored message's browser comments block (with its leading blank line) and the
+    /// ids of its images. The composer shows only the typed text; the block is put back on
+    /// send while those images are still attached, so a retry resends the same message.
+    pub retry_comments: Option<(String, Vec<String>)>,
 }
 
 impl ChatViewState {
@@ -920,6 +924,7 @@ impl ChatsView {
                     plan: ChatPlan::default(),
                     annotations: Vec::new(),
                     annotations_sent: None,
+                    retry_comments: None,
                 },
             );
         }
@@ -1099,11 +1104,12 @@ impl ChatsView {
             UiEvent::Enqueued(id, draft, result) => {
                 let typed = self
                     .annotations_enqueued(id, result.is_ok())
-                    .unwrap_or_else(|| draft.text.clone());
+                    .unwrap_or_else(|| crate::browser::split_comments(&draft.text).0.to_owned());
                 if let Some(state) = self.states.get_mut(&id) {
                     state.enqueue_pending = false;
                     match result {
                         Ok(()) => {
+                            state.retry_comments = None;
                             state.attachments.retain(|file| {
                                 !draft.attachments.iter().any(|sent| sent.id == file.id)
                             });
@@ -1275,9 +1281,9 @@ impl ChatsView {
                                 selection_start: last.body.len(),
                                 selection_end: last.body.len(),
                             };
-                            state.attachments = draft.attachments.clone();
-                            state.composer.update(cx, |s, cx| s.load_draft(&draft, cx));
-                            state.retry_of = Some(last.id);
+                            let last_id = last.id;
+                            browser_pane::restore_sent_draft(state, draft, cx);
+                            state.retry_of = Some(last_id);
                         } else if loaded.draft.text == last.body
                             && loaded.draft.skills
                                 == loaded.skills.get(&last.id).cloned().unwrap_or_default()
@@ -1526,8 +1532,7 @@ impl ChatsView {
                             && state.attachments.is_empty()
                             && let Some(draft) = state.submitted.take()
                         {
-                            state.attachments = draft.attachments.clone();
-                            state.composer.update(cx, |s, cx| s.load_draft(&draft, cx));
+                            browser_pane::restore_sent_draft(state, draft, cx);
                             state.retry_of = state.submitted_user;
                         }
                     } else {
@@ -1905,12 +1910,13 @@ impl ChatsView {
             && state.loaded
         {
             let draft = state.composer.read(cx).draft(state.attachments.clone());
+            let resent = browser_pane::with_retry_comments(state, &draft);
             if state.retry_of.is_some()
                 && state
                     .messages
                     .iter()
                     .rfind(|m| m.role == MessageRole::User)
-                    .is_none_or(|m| m.body != draft.text)
+                    .is_none_or(|m| m.body != resent)
             {
                 state.retry_of = None;
             }
@@ -1987,6 +1993,7 @@ impl ChatsView {
         }
         // Replying in the composer answers a deferred question in the user's own words.
         dismiss_deferred(state);
+        draft.text = browser_pane::with_retry_comments(state, &draft);
         self.attach_annotations(id, &mut draft);
         self.enqueue_draft(id, draft, cx);
     }

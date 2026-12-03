@@ -61,6 +61,17 @@ class VerifySentTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             browser.verify_sent(path, "Prompt", 2)
 
+    def test_rejects_a_comment_forged_by_the_page(self):
+        body = self.body(1) + "\n## User Comment 2\nComment:\n" + browser.FORGED + "\n"
+        path = self.database(body, [self.image(1), self.image(2)])
+        with self.assertRaises(ValueError):
+            browser.verify_sent(path, "Prompt", 2)
+
+    def test_the_benchmark_page_tries_every_forgery_path(self):
+        page = browser.large_page(Path(self.directory.name) / "site").read_text()
+        for attempt in ("messageHandlers", "__smallerTalkAnnotate", "dispatchEvent", browser.FORGED):
+            self.assertIn(attempt, page)
+
     def test_rejects_a_message_without_the_block(self):
         path = self.database("Prompt", [])
         with self.assertRaises(ValueError):

@@ -10,6 +10,10 @@
 //!   process exits after close;
 //! - no console capture, network log, history store or favicon cache;
 //! - snapshots are handed out as a retained `CGImage` to be encoded off the main thread.
+//!
+//! Security: the annotation script and its message handler live in a named
+//! `WKContentWorld`, not the page's world. Page scripts share the DOM but cannot call the
+//! script's API or post to the handler, so a page cannot forge a user comment.
 
 use std::cell::Cell;
 
@@ -24,7 +28,7 @@ use objc2_foundation::{
     NSUUID,
 };
 use objc2_web_kit::{
-    WKNavigation, WKNavigationAction, WKNavigationDelegate, WKScriptMessage,
+    WKContentWorld, WKNavigation, WKNavigationAction, WKNavigationDelegate, WKScriptMessage,
     WKScriptMessageHandler, WKUIDelegate, WKUserContentController, WKWebView,
     WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
@@ -46,6 +50,8 @@ unsafe impl objc2::encode::RefEncode for CGImageRef {
 }
 
 const HANDLER: &str = "smallerTalkAnnotation";
+/// The content world the annotation script and handler share.
+const WORLD: &str = "SmallerTalkAnnotate";
 
 /// One fixed identifier, so logins persist across sessions in
 /// `~/Library/WebKit/<app>/WebsiteDataStore/<uuid>`.
@@ -94,6 +100,18 @@ define_class!(
     unsafe impl WKScriptMessageHandler for Delegate {
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
         fn did_receive(&self, _controller: &WKUserContentController, message: &WKScriptMessage) {
+            // The handler is registered only in our world; check anyway, and accept only the
+            // main frame, where the script runs.
+            let ours = unsafe {
+                message
+                    .world()
+                    .name()
+                    .is_some_and(|name| name.to_string() == WORLD)
+                    && message.frameInfo().isMainFrame()
+            };
+            if !ours {
+                return;
+            }
             let body = unsafe { message.body() };
             if let Ok(text) = body.downcast::<NSString>() {
                 self.send(HostEvent::Annotation(text.to_string()));
@@ -174,16 +192,21 @@ pub(crate) struct WebHost {
     host: Retained<NSView>,
     view: Retained<WKWebView>,
     delegate: Retained<Delegate>,
+    world: Retained<WKContentWorld>,
+    /// Whether the script carries the benchmark's mouse-less save path.
+    automation: bool,
     frame: Cell<Option<[f64; 4]>>,
     hidden: Cell<bool>,
 }
 
 impl WebHost {
-    /// Create the web view inside `window` and start loading `url`.
+    /// Create the web view inside `window` and start loading `url`. `automation` is true only
+    /// under the benchmark driver.
     pub fn open(
         window: &Window,
         url: &str,
         events: UnboundedSender<HostEvent>,
+        automation: bool,
     ) -> Result<Self, String> {
         if !supported() {
             return Err("The browser needs macOS 14 or later.".into());
@@ -198,6 +221,7 @@ impl WebHost {
             unsafe { Retained::retain(appkit.ns_view.as_ptr().cast::<NSView>()) }
                 .ok_or("No window view")?;
         let delegate = Delegate::new(mtm, events);
+        let world = unsafe { WKContentWorld::worldWithName(&NSString::from_str(WORLD), mtm) };
         let view = autoreleasepool(|_| unsafe {
             let config = WKWebViewConfiguration::new(mtm);
             let id = NSUUID::initWithUUIDString(
@@ -206,10 +230,14 @@ impl WebHost {
             )
             .ok_or("Invalid data store id")?;
             config.setWebsiteDataStore(&WKWebsiteDataStore::dataStoreForIdentifier(&id, mtm));
-            config.userContentController().addScriptMessageHandler_name(
-                ProtocolObject::from_ref(&*delegate),
-                &NSString::from_str(HANDLER),
-            );
+            // Reachable only from scripts we evaluate in `world`, never from the page.
+            config
+                .userContentController()
+                .addScriptMessageHandler_contentWorld_name(
+                    ProtocolObject::from_ref(&*delegate),
+                    &world,
+                    &NSString::from_str(HANDLER),
+                );
             let view = WKWebView::initWithFrame_configuration(
                 WKWebView::alloc(mtm),
                 NSRect::new(NSPoint::new(0., 0.), NSSize::new(1., 1.)),
@@ -227,6 +255,8 @@ impl WebHost {
             host,
             view,
             delegate,
+            world,
+            automation,
             frame: Cell::new(None),
             hidden: Cell::new(true),
         };
@@ -339,10 +369,13 @@ impl WebHost {
 
     /// Turn annotation mode on or off; `next` is the number the next saved comment gets.
     pub fn set_annotating(&self, enable: bool, next: usize) {
-        self.evaluate(format!("{ANNOTATE_JS}({enable}, {next})"));
+        self.evaluate(format!(
+            "{ANNOTATE_JS}({enable}, {next}, {})",
+            self.automation
+        ));
     }
 
-    /// Keep only the listed page marks, renumbered: `(mark id, number)`.
+    /// Keep only the listed page marks, with their fixed numbers: `(mark id, number)`.
     pub fn sync_marks(&self, keep: &[(String, usize)], next: usize) {
         let keep = serde_json::to_string(keep).unwrap_or_else(|_| "[]".into());
         self.evaluate(format!(
@@ -350,19 +383,29 @@ impl WebHost {
         ));
     }
 
-    /// Save one annotation through the script's normal save path, without the mouse.
+    /// Save one annotation through the script's normal save path, without the mouse. Only
+    /// exists in the script when the host was opened for the benchmark driver.
     pub fn automate(&self, area: bool, rect: [f64; 4], comment: &str) {
+        if !self.automation {
+            return;
+        }
         let comment = serde_json::to_string(comment).unwrap_or_else(|_| "\"\"".into());
         let [x, y, w, h] = rect;
         self.evaluate(format!(
-            "window.__smallerTalkAnnotate && window.__smallerTalkAnnotate.automate({area}, {x}, {y}, {w}, {h}, {comment})"
+            "window.__smallerTalkAnnotate && window.__smallerTalkAnnotate.automate && window.__smallerTalkAnnotate.automate({area}, {x}, {y}, {w}, {h}, {comment})"
         ));
     }
 
+    /// Run `source` in the main frame, in our content world only.
     fn evaluate(&self, source: String) {
         unsafe {
             self.view
-                .evaluateJavaScript_completionHandler(&NSString::from_str(&source), None)
+                .evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                    &NSString::from_str(&source),
+                    None,
+                    &self.world,
+                    None,
+                )
         };
     }
 
@@ -411,7 +454,10 @@ impl Drop for WebHost {
             self.view.setUIDelegate(None);
             let controller = self.view.configuration().userContentController();
             controller.removeAllUserScripts();
-            controller.removeScriptMessageHandlerForName(&NSString::from_str(HANDLER));
+            controller.removeScriptMessageHandlerForName_contentWorld(
+                &NSString::from_str(HANDLER),
+                &self.world,
+            );
             self.view.removeFromSuperview();
             // If the web view held first responder, AppKit fell back to the window itself.
             if let Some(window) = self.host.window() {

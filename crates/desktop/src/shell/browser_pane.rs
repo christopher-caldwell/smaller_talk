@@ -100,7 +100,7 @@ impl ChatsView {
         } else {
             self.browser.page.url.clone()
         };
-        match WebHost::open(window, &start, sender) {
+        match WebHost::open(window, &start, sender, self.benchmark.is_some()) {
             Ok(host) => {
                 self.browser.host = Some(Rc::new(host));
                 self.browser.error = None;
@@ -146,7 +146,11 @@ impl ChatsView {
             .detach();
             editor
         });
-        address.update(cx, |e, cx| e.set_content(start, window, cx));
+        let blank = start == browser::START_PAGE;
+        address.update(cx, |e, cx| e.set_content(shown_address(&start), window, cx));
+        if blank {
+            address.focus_handle(cx).focus(window, cx);
+        }
         self.browser.pins_for = None;
         self.benchmark_browser("opened", cx);
         cx.notify();
@@ -181,7 +185,7 @@ impl ChatsView {
                     && let Some(address) = &self.browser.address
                     && !address.focus_handle(cx).is_focused(window)
                 {
-                    let url = page.url.clone();
+                    let url = shown_address(&page.url);
                     address.update(cx, |e, cx| e.set_content(url, window, cx));
                 }
                 if !page.loading {
@@ -204,14 +208,23 @@ impl ChatsView {
         cx.notify();
     }
 
+    /// The number the active chat's next comment gets: one past the highest in use, so
+    /// numbers are never shared and never change.
     fn next_annotation_number(&self) -> usize {
         self.active()
             .and_then(|id| self.states.get(&id))
-            .map_or(1, |s| s.annotations.len() + 1)
+            .and_then(|s| s.annotations.iter().map(|a| a.number).max())
+            .map_or(1, |n| n + 1)
     }
 
     fn annotation_saved(&mut self, host: &WebHost, body: &str, cx: &mut Context<Self>) {
-        let Some(annotation) = Annotation::from_message(body) else {
+        // Only a comment the user just made in annotation mode counts. The script and its
+        // handler are out of the page's reach; this is a second check.
+        if !self.browser.annotating {
+            self.browser.pins_for = None;
+            return;
+        }
+        let Some(mut annotation) = Annotation::from_message(body) else {
             return;
         };
         let Some(id) = self.active().filter(|id| self.states.contains_key(id)) else {
@@ -219,13 +232,30 @@ impl ChatsView {
             host.sync_marks(&[], 1);
             return;
         };
-        self.browser.pins_for = Some(id);
+        let next = self.next_annotation_number();
+        let state = self.states.get_mut(&id).expect("checked above");
+        // The pin is removed by the next sync, since the mark is not kept.
+        self.browser.pins_for = None;
+        if state.annotations.len() >= browser::MAX_ANNOTATIONS {
+            self.browser.error = Some(format!(
+                "A message can carry up to {} annotations. Send or delete some first.",
+                browser::MAX_ANNOTATIONS
+            ));
+            return;
+        }
+        if annotation.number == 0
+            || state
+                .annotations
+                .iter()
+                .any(|a| a.number == annotation.number)
+        {
+            // The pin is relabelled by the next sync.
+            annotation.number = next;
+        } else {
+            self.browser.pins_for = Some(id);
+        }
         let mark = annotation.mark.clone();
-        self.states
-            .get_mut(&id)
-            .expect("checked above")
-            .annotations
-            .push(annotation);
+        state.annotations.push(annotation);
         self.browser.saving.insert(mark.clone());
         host.snapshot(mark);
         self.benchmark_browser("annotated", cx);
@@ -303,10 +333,10 @@ impl ChatsView {
             .unwrap_or_default();
         let keep: Vec<_> = annotations
             .iter()
-            .enumerate()
-            .map(|(i, a)| (a.mark.clone(), i + 1))
+            .map(|a| (a.mark.clone(), a.number))
             .collect();
-        host.sync_marks(&keep, keep.len() + 1);
+        let next = annotations.iter().map(|a| a.number).max().unwrap_or(0) + 1;
+        host.sync_marks(&keep, next);
     }
 
     pub(super) fn delete_annotation(&mut self, id: Uuid, mark: &str, cx: &mut Context<Self>) {
@@ -690,7 +720,7 @@ impl ChatsView {
         }));
         let mut column = div().flex().flex_col().gap_1().child(row().child(chip));
         if open {
-            for (index, a) in annotations.iter().enumerate() {
+            for a in annotations {
                 let mark = a.mark.clone();
                 let edit_mark = a.mark.clone();
                 let editing = self
@@ -749,7 +779,7 @@ impl ChatsView {
                                 .flex_col()
                                 .gap(px(2.))
                                 .child(div().text_xs().text_color(rgb(MUTED)).truncate().child(
-                                    format!("{} · {} · {}", index + 1, a.label(), a.excerpt()),
+                                    format!("{} · {} · {}", a.number, a.label(), a.excerpt()),
                                 ))
                                 .child(comment),
                         )
@@ -775,5 +805,49 @@ impl ChatsView {
             }
         }
         Some(column.into_any_element())
+    }
+}
+
+/// What the address field shows for `url`: empty for the blank start page.
+fn shown_address(url: &str) -> String {
+    if url == browser::START_PAGE {
+        String::new()
+    } else {
+        url.to_owned()
+    }
+}
+
+/// Put a sent (or failed) message back in the composer for a retry: the typed text and every
+/// attachment, images included, but not the browser comments block, which is kept aside in
+/// `retry_comments` and added back on send.
+pub(super) fn restore_sent_draft(state: &mut ChatViewState, mut draft: Draft, cx: &mut gpui::App) {
+    let typed = browser::split_comments(&draft.text).0.len();
+    state.retry_comments = (typed < draft.text.len()).then(|| {
+        let block = draft.text.split_off(typed);
+        let images = draft
+            .attachments
+            .iter()
+            .filter(|a| a.name.starts_with("Browser comment "))
+            .map(|a| a.id.clone())
+            .collect();
+        (block, images)
+    });
+    draft.selection_start = draft.selection_start.min(typed);
+    draft.selection_end = draft.selection_end.min(typed);
+    state.attachments = draft.attachments.clone();
+    state.composer.update(cx, |s, cx| s.load_draft(&draft, cx));
+}
+
+/// The text to send for `draft`: with a restored message's comments block put back while
+/// any of its images are still attached and no new annotations were made.
+pub(super) fn with_retry_comments(state: &ChatViewState, draft: &Draft) -> String {
+    match &state.retry_comments {
+        Some((block, images))
+            if state.annotations.is_empty()
+                && draft.attachments.iter().any(|a| images.contains(&a.id)) =>
+        {
+            format!("{}{block}", draft.text)
+        }
+        _ => draft.text.clone(),
     }
 }

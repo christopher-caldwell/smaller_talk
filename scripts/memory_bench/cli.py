@@ -77,6 +77,13 @@ def parser() -> argparse.ArgumentParser:
     bench.add_argument("--baseline-binary", type=Path, help="Pair with a second benchmark-capable release; randomize order")
     bench.add_argument("--codex-binary", type=Path, help="Pin the real Codex executable for live runs")
     bench.add_argument("--seed", type=int, default=1729, help="Recorded random seed for paired build order")
+    bench.add_argument("--browser", action="store_true",
+                       help="Run only the browser pane scenario: open, annotate, send, close, repeat")
+    bench.add_argument("--browser-cycles", type=int, default=10, help="Browser open/close cycles (default 10)")
+    bench.add_argument("--browser-annotations", type=int, default=10,
+                       help="Annotations in the first browser cycle (default 10)")
+    bench.add_argument("--webkit-exit-wait", type=float, default=90,
+                       help="Seconds WebKit processes may take to exit after close (default 90)")
     return root
 
 

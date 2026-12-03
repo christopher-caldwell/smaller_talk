@@ -110,6 +110,32 @@ can miss short-lived children. Intrusive `footprint` snapshots and Instruments
 remain separate diagnostics. The regular suite requires no Xcode test target or
 Instruments installation.
 
+## Browser pane
+
+Every benchmark database turns on the browser setting, so the normal suite measures
+the app with the feature enabled but the pane never opened. Run the browser scenario
+on its own with:
+
+```sh
+just bench --browser
+```
+
+It runs one playback-backed launch per build and skips the history trials. The app
+opens a local 600-card page in the pane, saves ten annotations (alternating element
+and area, each waiting for its PNG), and closes the pane. It then waits up to
+`--webkit-exit-wait` seconds (default 90) for every `com.apple.WebKit.*` process the
+pane started to exit, and fails if any remain. Nine further open and close cycles
+each add one annotation; the last cycle waits for WebKit exit again. Finally it sends
+the draft through the Codex playback fixture and verifies one stored user message
+with the prompt, the comments block and one `Browser comment N.png` image per
+annotation.
+
+The report adds a browser table (idle, page loaded, after annotations, after close
+and WebKit exit, after the last cycle, and WebKit exit time) and three descriptive
+checks against the plan: close within 12 MiB of the pre-open footprint, no growth
+from repeated cycles (3 MiB tolerance), and annotations within 5 MiB.
+`--browser-cycles` and `--browser-annotations` shorten the run for debugging.
+
 ## Original interactive workflow
 
 ```sh

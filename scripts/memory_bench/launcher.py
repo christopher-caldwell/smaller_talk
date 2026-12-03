@@ -39,6 +39,9 @@ def configure_database(path: Path, prompt: str, model: str | None, effort: str |
     settings = {
         "providers": {"codex": {"enabled": True}, "claude": {"enabled": False}},
         "default_execution": execution, "automatic_shortening": False,
+        # The opt-in browser pane is on but never opened unless a scenario opens it, so the
+        # ordinary scenarios also measure "setting on, pane unopened" (issue 29).
+        "browser_enabled": True,
     }
     with closing(sqlite3.connect(path)) as database, database:
         database.execute("INSERT INTO global_settings (id, payload) VALUES (1, ?)", (json.dumps(settings),))

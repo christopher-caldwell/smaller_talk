@@ -5,13 +5,17 @@ An optional web view beside the chat. Point at an element or drag over an area, 
 ## Use
 
 1. Turn on **Settings → Browser → Browser pane**. The **Toggle Browser** menu item and Cmd+Shift+B appear only while the setting is on.
-2. Open the pane with Cmd+Shift+B. It opens beside the active chat at `https://example.com/`. Type an address or a search in the toolbar; `localhost`, `127.0.0.1` and `[::1]` load over HTTP, other hosts over HTTPS, and anything that is not an address searches DuckDuckGo. Drag the divider to resize.
-3. Click **Annotate**. Hover outlines the element under the pointer. Click to comment on that element, or drag more than a few pixels to comment on an area. Enter saves, Escape cancels; an empty comment is not saved. Each saved comment gets a numbered pin and a full-resolution screenshot of the visible page, pins included.
-4. The composer shows **N annotations**. Open it to see each comment's thumbnail, label and text, edit a comment in place, or delete it. Deleting renumbers the remaining pins.
-5. Send. The prompt carries your text, then a `# Browser comments:` block describing each target, and one image per comment. The transcript shows your text, the images and an annotation chip, not the block itself. You can send comments with no typed text.
+2. Open the pane with Cmd+Shift+B. It opens beside the active chat on a blank page with the address field focused; nothing is loaded until you enter an address. `localhost`, `127.0.0.1` and `[::1]` load over HTTP and other hosts over HTTPS. Text that is not an address is sent to DuckDuckGo as a search. Drag the divider to resize.
+3. Click **Annotate**. Hover outlines the element under the pointer. Click to comment on that element, or drag more than a few pixels to comment on an area. Enter saves, Escape cancels; an empty comment is not saved. Each saved comment gets a numbered pin and a full-resolution screenshot of the visible page, pins included. A message can carry up to 50 annotations.
+4. The composer shows **N annotations**. Open it to see each comment's thumbnail, number, label and text, edit a comment in place, or delete it. A comment keeps its number for as long as it is in the draft, so its pin, its screenshot and its heading in the sent block always agree; deleting one leaves a gap.
+5. Send. The prompt carries your text, then a `# Browser comments:` block describing each target, and one image per comment (`Browser comment N.png`). The transcript shows your text, the images and an annotation chip, not the block itself. You can send comments with no typed text. If a send fails, the composer gets back your typed text and the images; the block is added again when you resend while those images are still attached.
 6. Close the pane with Cmd+Shift+B or the × button. Closing discards the page and its history; cookies and logins remain.
 
 Annotations belong to the chat that was active when they were made and stay in its draft until sent or deleted. They are not saved across restarts.
+
+## Security
+
+Pages cannot add or change comments. The annotation script and its message handler run in Smaller Talk's own WebKit content world: the page shares the DOM but cannot call the script, read its globals, or post to the handler. The script acts only on real (trusted) input events, and the app accepts a comment only while annotation mode is on. The benchmark's mouse-less save path exists in the script only when the app runs under the benchmark driver. Page text and URLs in the block are marked as untrusted evidence for the model.
 
 ## Memory design
 
@@ -34,6 +38,6 @@ The block follows ChatGPT's browser-comment format. For each comment it lists th
 ## Limits
 
 - macOS only. Older macOS versions show the setting as unavailable.
-- A comment's screenshot keeps the pin number it had when it was taken; deleting an earlier comment renumbers the pins and the block but not older screenshots.
-- Retrying a failed send restores the raw block into the composer.
 - Tooltips can still appear under the web view.
+- Annotations are kept in memory only and are lost when the app quits.
+- Only the top document is annotated.

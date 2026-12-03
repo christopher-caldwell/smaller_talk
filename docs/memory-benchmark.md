@@ -134,6 +134,9 @@ The report adds a browser table (idle, page loaded, after annotations, after clo
 and WebKit exit, after the last cycle, and WebKit exit time) and three descriptive
 checks against the plan: close within 12 MiB of the pre-open footprint, no growth
 from repeated cycles (3 MiB tolerance), and annotations within 5 MiB.
+The page also runs a script that keeps trying to forge a comment (posting to the
+handler, calling the annotation API, synthesizing clicks and Enter); the run fails if
+the sent message contains its text or an extra comment.
 `--browser-cycles` and `--browser-annotations` shorten the run for debugging.
 
 ## Original interactive workflow

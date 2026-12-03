@@ -1,5 +1,10 @@
 use super::*;
 
+/// Puts chat `id` on the clipboard in the same text form as its `chats.id` row.
+pub(super) fn copy_chat_id(id: Uuid, cx: &mut gpui::App) {
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.to_string()));
+}
+
 impl ChatsView {
     pub(super) fn render_popup(
         &mut self,
@@ -286,6 +291,30 @@ impl ChatsView {
                         cx.notify();
                     }),
                 ));
+                content = content.child(
+                    menu_item("copy-chat-id", "copy", "Copy chat ID")
+                        .tooltip(hint(id.to_string()))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            copy_chat_id(id, cx);
+                            this.dismiss_popup(window, cx);
+                        })),
+                );
+                let gathering = self.gathering_logs();
+                content = content.child(
+                    menu_item("gather-logs", "logs", "Gather logs")
+                        .tab_stop(!gathering)
+                        .text_color(rgb(if gathering { MUTED } else { TEXT }))
+                        .tooltip(hint(if gathering {
+                            "Logs are already being gathered"
+                        } else {
+                            "This chat’s model writes an anonymized report of what happened, saved as a zip"
+                        }))
+                        .when(!gathering, |item| {
+                            item.on_click(cx.listener(move |this, _, window, cx| {
+                                this.gather_logs(id, window, cx)
+                            }))
+                        }),
+                );
                 if !busy {
                     content = content
                         .child(
@@ -720,6 +749,7 @@ impl ChatsView {
             let height = match popup {
                 Popup::Assign(_) => (self.projects.len() as f32 * 34. + 90.).min(350.),
                 Popup::ProjectMenu(_) => 245.,
+                Popup::Chat(_) => 220.,
                 Popup::Panes if self.panes.is_split() => 170.,
                 _ => 150.,
             };
@@ -744,5 +774,22 @@ impl ChatsView {
                 .child(content);
         }
         Some(backdrop.into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn copied_chat_id_is_the_stored_identifier(cx: &mut gpui::TestAppContext) {
+        let id = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+        cx.update(|cx| copy_chat_id(id, cx));
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap();
+        assert_eq!(copied, "01234567-89ab-cdef-0123-456789abcdef");
+        assert_eq!(Uuid::parse_str(&copied).unwrap(), id);
     }
 }

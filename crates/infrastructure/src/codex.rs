@@ -3,7 +3,8 @@ use std::{collections::VecDeque, path::PathBuf, process::Stdio, time::Duration};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use smaller_talk_application::{
-    ExecutionAdapter, ExecutionError, ExecutionEvent, ExecutionRequest, SteerCommand, SteerOutcome,
+    DiagnosticEvent, ExecutionAdapter, ExecutionError, ExecutionEvent, ExecutionRequest,
+    SteerCommand, SteerOutcome,
 };
 use smaller_talk_domain::*;
 use tokio::{
@@ -179,7 +180,23 @@ impl CodexAdapter {
             .stderr
             .take()
             .ok_or_else(|| ExecutionError::new("Codex app-server did not open stderr"))?;
-        let stderr_task = tokio::spawn(read_stderr(stderr));
+        let chat = request.chat_id;
+        DiagnosticEvent::new("codex", "process_spawned")
+            .chat(chat)
+            .fact("pid", child.id())
+            .fact("resumes_session", request.binding.is_some())
+            .record();
+        let stderr_task = tokio::spawn(async move {
+            let text = read_stderr(stderr).await;
+            let ended = DiagnosticEvent::new("codex", "process_ended")
+                .chat(chat)
+                .fact("stderr_bytes", text.len());
+            match text.trim().is_empty() {
+                true => ended.record(),
+                false => ended.detail(text.clone()).record(),
+            }
+            text
+        });
         let mut stdout = BufReader::new(stdout);
 
         send_request(
@@ -390,6 +407,27 @@ impl CodexAdapter {
                 continue;
             }
             last_progress = Instant::now();
+            if let Some(method) = value["method"].as_str()
+                && !method.ends_with("/delta")
+            {
+                let mut event = DiagnosticEvent::new("codex", "frame")
+                    .chat(request.chat_id)
+                    .fact("method", method)
+                    .fact("request", value.get("id").is_some());
+                for (key, field) in [
+                    ("turn_status", &params["turn"]["status"]),
+                    ("item_type", &params["item"]["type"]),
+                    ("will_retry", &params["willRetry"]),
+                ] {
+                    if !field.is_null() {
+                        event = event.fact(key, field.clone());
+                    }
+                }
+                if method == "error" {
+                    event = event.detail(params["error"].to_string());
+                }
+                event.record();
+            }
             if value.get("method").is_some() && value.get("id").is_some() {
                 let interaction = read_interaction(&mut stdin, &value).await?;
                 interactions.push_back((interaction, value));
@@ -506,6 +544,25 @@ impl CodexAdapter {
                         }
                         _ => {}
                     }
+                }
+                Some("turn/plan/updated") => {
+                    let steps = params["plan"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|step| {
+                            Some(PlanStep {
+                                text: step["step"].as_str()?.to_owned(),
+                                active_form: None,
+                                status: match step["status"].as_str()? {
+                                    "inProgress" => StepStatus::InProgress,
+                                    "completed" => StepStatus::Completed,
+                                    _ => StepStatus::Pending,
+                                },
+                            })
+                        })
+                        .collect();
+                    let _ = events.send(ExecutionEvent::PlanChanged(PlanChange::Replace(steps)));
                 }
                 Some("thread/closed") => {
                     return Err(ExecutionError::new(

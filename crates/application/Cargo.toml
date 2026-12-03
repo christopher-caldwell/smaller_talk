@@ -10,7 +10,7 @@ async-trait.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 smaller-talk-domain = { path = "../domain" }
 thiserror.workspace = true
-uuid = { workspace = true, features = ["v4"] }
+uuid = { workspace = true, features = ["v4", "serde"] }
 tokio = { workspace = true, features = ["time"] }
 serde_json.workspace = true
 

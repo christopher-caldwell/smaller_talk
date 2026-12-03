@@ -9,6 +9,13 @@ use crate::PersistenceError;
 mod errors;
 pub use errors::*;
 
+/// Each chat's current step-by-step list.
+#[async_trait]
+pub trait PlanStore: Send + Sync {
+    async fn plan(&self, chat_id: Uuid) -> Result<ChatPlan, PersistenceError>;
+    async fn save_plan(&self, chat_id: Uuid, plan: &ChatPlan) -> Result<(), PersistenceError>;
+}
+
 #[async_trait]
 pub trait WorkspaceQueries: Send + Sync {
     async fn project_activity(

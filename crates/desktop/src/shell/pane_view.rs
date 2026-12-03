@@ -357,8 +357,30 @@ impl ChatsView {
         let state = &self.states[&id];
         let status = state.activity.filter(|_| state.pending.is_none());
         let error = state.error.clone();
+        // Only the current turn's plan describes what the agent is doing now.
+        let latest_user = state
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == MessageRole::User)
+            .map(|m| m.id);
+        let step = state
+            .plan
+            .active()
+            .filter(|_| state.plan.anchor.is_some() && state.plan.anchor == latest_user)
+            .map(|s| s.active_form.unwrap_or(s.text));
         if let Some(status) = status.filter(|_| !compact_request) {
-            let status = self.render_activity(id, status, ACCENT, false, cx);
+            let status = row()
+                .child(self.render_activity(id, status, ACCENT, false, cx))
+                .when_some(step, |row, step| {
+                    row.child(
+                        div()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_color(rgb(MUTED))
+                            .child(step),
+                    )
+                });
             detail = detail.child(
                 div()
                     .flex_shrink_0()

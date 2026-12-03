@@ -46,3 +46,5 @@ pub enum MessageRole {
 
 mod skills;
 pub use skills::*;
+mod plan;
+pub use plan::*;

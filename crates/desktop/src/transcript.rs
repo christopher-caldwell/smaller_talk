@@ -3,7 +3,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, ScrollHandle, Styled, Window, canvas, div, list, prelude::*, px,
     rgb,
 };
-use smaller_talk_domain::{Message, MessageRole};
+use smaller_talk_domain::{ChatPlan, Message, MessageRole, StepStatus};
 use std::{ops::Range, sync::Arc};
 use uuid::Uuid;
 
@@ -14,6 +14,21 @@ use crate::{
     shell::{ChatsView, element_id},
     theme::*,
 };
+
+/// The transcript row that shows `plan`: the last message of the turn that last changed it,
+/// which ends where the next user message begins.
+pub(crate) fn plan_host(plan: &ChatPlan, messages: &[Message]) -> Option<usize> {
+    if plan.is_empty() {
+        return None;
+    }
+    let anchor = plan.anchor?;
+    let start = messages.iter().position(|m| m.id == anchor)?;
+    let end = messages[start + 1..]
+        .iter()
+        .position(|m| m.role == MessageRole::User)
+        .map_or(messages.len(), |offset| start + 1 + offset);
+    Some(end - 1)
+}
 
 /// Tracks transcript drags at the window level, so a selection keeps following the pointer
 /// after it leaves the block where it started. Painted before the transcript's blocks, it also
@@ -414,6 +429,9 @@ impl ChatsView {
                     .child(self.render_rewrite_controls(chat, message.id, cx)),
             );
         }
+        if self.states[&chat].plan_host() == Some(index) {
+            body = body.child(self.render_plan(chat));
+        }
         div()
             .id(element_id("message", message.id))
             .w_full()
@@ -424,6 +442,81 @@ impl ChatsView {
             .items_center()
             .child(body)
             .into_any_element()
+    }
+
+    /// The provider's step list as a checklist card under the turn that last changed it.
+    fn render_plan(&self, chat: Uuid) -> AnyElement {
+        let steps = self.states[&chat].plan.steps();
+        let done = steps
+            .iter()
+            .filter(|s| s.status == StepStatus::Completed)
+            .count();
+        let mut card = div()
+            .w_full()
+            .px_3()
+            .py_2()
+            .rounded_lg()
+            .border_1()
+            .border_color(quiet_border())
+            .bg(rgb(PANEL))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .text_size(px(13.))
+            .line_height(px(20.))
+            .child(
+                row()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(rgb(TEXT))
+                            .child("Tasks"),
+                    )
+                    .child(format!("{done} of {} done", steps.len())),
+            );
+        for step in steps {
+            let ring = div()
+                .mt(px(4.))
+                .size(px(12.))
+                .flex_shrink_0()
+                .rounded_full()
+                .border_1()
+                .flex()
+                .items_center()
+                .justify_center();
+            let (marker, text) = match step.status {
+                StepStatus::Pending => (ring.border_color(rgb(MUTED)), div().text_color(rgb(TEXT))),
+                StepStatus::InProgress => (
+                    ring.border_color(rgb(ACCENT))
+                        .child(div().size(px(6.)).rounded_full().bg(rgb(ACCENT))),
+                    div()
+                        .text_color(rgb(TEXT))
+                        .font_weight(gpui::FontWeight::MEDIUM),
+                ),
+                StepStatus::Completed => (
+                    ring.border_color(rgb(ACCENT)).bg(rgb(ACCENT)).child(
+                        div()
+                            .text_size(px(9.))
+                            .line_height(px(12.))
+                            .text_color(rgb(SELECTED_INK))
+                            .child("✓"),
+                    ),
+                    div().text_color(rgb(MUTED)).line_through(),
+                ),
+            };
+            card = card.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .min_w(px(0.))
+                    .child(marker)
+                    .child(text.flex_1().min_w(px(0.)).child(step.text)),
+            );
+        }
+        card.into_any_element()
     }
 
     fn render_message_markdown(
@@ -745,6 +838,47 @@ mod tests {
     use super::*;
     use crate::{markdown::parse_markdown, selection::SelectionPoint};
     use gpui::{Bounds, Modifiers, MouseButton, Pixels, Render, point};
+    use smaller_talk_domain::{PlanChange, PlanStep};
+
+    #[test]
+    fn plan_shows_after_the_last_message_of_its_turn() {
+        let message = |n: u128, role| Message {
+            id: Uuid::from_u128(n),
+            chat_id: Uuid::nil(),
+            role,
+            body: String::new(),
+            created_at: chrono::Utc::now(),
+        };
+        let mut messages = vec![
+            message(1, MessageRole::User),
+            message(2, MessageRole::Assistant),
+            message(3, MessageRole::Assistant),
+            message(4, MessageRole::User),
+        ];
+        let mut plan = ChatPlan::default();
+        plan.anchor = Some(Uuid::from_u128(1));
+        assert_eq!(
+            plan_host(&plan, &messages),
+            None,
+            "an empty plan shows nowhere"
+        );
+        plan.apply(PlanChange::Replace(vec![PlanStep {
+            text: "Read code".into(),
+            ..Default::default()
+        }]));
+        assert_eq!(plan_host(&plan, &messages), Some(2));
+        // The latest turn has no later user message, so its plan follows the newest reply.
+        plan.anchor = Some(Uuid::from_u128(4));
+        assert_eq!(plan_host(&plan, &messages), Some(3));
+        messages.push(message(5, MessageRole::Assistant));
+        assert_eq!(plan_host(&plan, &messages), Some(4));
+        plan.anchor = Some(Uuid::from_u128(9));
+        assert_eq!(
+            plan_host(&plan, &messages),
+            None,
+            "a missing turn shows nowhere"
+        );
+    }
 
     struct Blocks {
         group: SharedSelection,

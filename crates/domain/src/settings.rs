@@ -34,6 +34,8 @@ pub struct AppSettings {
     pub default_execution: Option<ExecutionSettings>,
     pub rewrite_model: Option<ExecutionSettings>,
     pub automatic_shortening: bool,
+    /// The opt-in browser pane. Off by default; when off, it has no command or menu item.
+    pub browser_enabled: bool,
 }
 impl AppSettings {
     pub fn validate(&self) -> Result<(), AppSettingsValidationError> {

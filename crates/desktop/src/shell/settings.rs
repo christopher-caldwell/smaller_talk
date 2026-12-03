@@ -6,6 +6,7 @@ pub(super) enum SettingsSection {
     Providers,
     ResponseDisplay,
     Instructions,
+    Browser,
 }
 
 #[derive(Clone, Copy)]
@@ -852,6 +853,47 @@ impl ChatsView {
             .child(caption("Only CLI connections with verified isolation support appear here. Plans, questions, and tool details are never automatically shortened."))
     }
 
+    fn render_browser_page(&self, settings: &AppSettings, cx: &Context<Self>) -> gpui::Div {
+        let supported = crate::browser::host::supported();
+        let row = setting_row()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_size(px(13.)).child("Browser pane"))
+                    .child(caption(
+                        "Browse beside the chat, then annotate a page and send the comments \
+                         with your message. Toggle it with ⌘⇧B.",
+                    )),
+            )
+            .when(supported, |row| {
+                row.child(toggle(
+                    "browser-enabled",
+                    settings.browser_enabled,
+                    "Browser pane".into(),
+                    cx,
+                    |this, _, cx| {
+                        let mut next = this.settings_for_edit();
+                        next.browser_enabled = !next.browser_enabled;
+                        this.save_global(next, cx);
+                    },
+                ))
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(surface().child(row))
+            .child(caption(if supported {
+                "Off by default. Pages run in the system WebKit, outside Smaller Talk; closing the pane ends them. Sign-ins are kept."
+            } else {
+                "The browser pane needs macOS 14 or later."
+            }))
+    }
+
     pub(super) fn render_settings(
         &mut self,
         _window: &mut Window,
@@ -866,6 +908,7 @@ impl ChatsView {
             (SettingsSection::Providers, "Providers & Models"),
             (SettingsSection::ResponseDisplay, "Response Display"),
             (SettingsSection::Instructions, "Instructions"),
+            (SettingsSection::Browser, "Browser"),
         ] {
             let selected = self.settings_section == section;
             tabs = tabs.child(
@@ -899,6 +942,7 @@ impl ChatsView {
             SettingsSection::Providers => self.render_provider_page(&settings, cx),
             SettingsSection::ResponseDisplay => self.render_response_page(&settings, cx),
             SettingsSection::Instructions => self.render_instructions(cx),
+            SettingsSection::Browser => self.render_browser_page(&settings, cx),
         };
         let header = div()
             .w_full()
@@ -950,6 +994,7 @@ impl ChatsView {
             SettingsSection::Providers => "settings-providers-scroll",
             SettingsSection::ResponseDisplay => "settings-response-scroll",
             SettingsSection::Instructions => "settings-instructions-scroll",
+            SettingsSection::Browser => "settings-browser-scroll",
         };
         div()
             .flex_1()

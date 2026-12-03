@@ -284,6 +284,11 @@ impl ChatsView {
         let Some(mut message) = self.states[&chat].messages.get(index).cloned() else {
             return div().into_any_element();
         };
+        let comments = if message.role == MessageRole::User {
+            crate::browser::split_comments(&message.body).1
+        } else {
+            0
+        };
         message.body = self.displayed_response_body(&message);
         let files = self.states[&chat]
             .files
@@ -301,18 +306,33 @@ impl ChatsView {
             .py_3();
         let content = self.render_message_markdown(chat, &message, window, cx);
         if message.role == MessageRole::User {
-            body = body.items_end().child(
-                div()
-                    .max_w(px(650.))
-                    .min_w(px(0.))
-                    .px_3()
-                    .py_2()
-                    .rounded_lg()
-                    .bg(rgb(PANEL_HOVER))
-                    .text_size(px(15.))
-                    .line_height(px(24.))
-                    .child(content),
-            );
+            let has_text = !message.body.trim().is_empty();
+            body = body.items_end().when(has_text, |body| {
+                body.child(
+                    div()
+                        .max_w(px(650.))
+                        .min_w(px(0.))
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .bg(rgb(PANEL_HOVER))
+                        .text_size(px(15.))
+                        .line_height(px(24.))
+                        .child(content),
+                )
+            });
+            if comments > 0 {
+                body = body.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgb(PANEL_HOVER))
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED))
+                        .child(crate::browser::annotation_count_label(comments)),
+                );
+            }
             let message_id = message.id;
             body = body.child(
                 button(

@@ -8,7 +8,7 @@ An optional web view beside the chat. Point at an element or drag over an area, 
 2. Open the pane with Cmd+Shift+B. The first time, it opens beside the active chat on a blank page with the address field focused; nothing is loaded until you enter an address. `localhost`, `127.0.0.1` and `[::1]` load over HTTP and other hosts over HTTPS. Text that is not an address is sent to DuckDuckGo as a search. Drag the divider to resize.
 3. Click **Annotate**. Hover outlines the element under the pointer. Click to comment on that element, or drag more than a few pixels to comment on an area. Enter saves, Escape cancels; an empty comment is not saved. Each saved comment gets a numbered pin and a full-resolution screenshot of the visible page, pins included. A message can carry up to 50 annotations.
 4. The composer shows **N annotations**. Open it to see each comment's thumbnail, number, label and text, edit a comment in place, or delete it. A comment keeps its number for as long as it is in the draft, so its pin, its screenshot and its heading in the sent block always agree; deleting one leaves a gap.
-5. Send. The prompt carries your text, then a `# Browser comments:` block describing each target, and one image per comment (`Browser comment N.png`). The transcript shows your text, the images and an annotation chip, not the block itself. You can send comments with no typed text. If a send fails, the composer gets back your typed text and the images; the block is added again when you resend while those images are still attached.
+5. Send. The prompt carries your text, then a `# Browser comments:` block describing each target, and one image per comment (`Browser comment N.png`). The transcript shows your text, an annotation chip and the images as a row of small tiles, not the block itself; click a tile to see the image large, and click again or press Escape to close it. You can send comments with no typed text. If a send fails, the composer gets back your typed text and the images; the block is added again when you resend while those images are still attached.
 6. Close the pane with Cmd+Shift+B or the × button. Closing discards the page and its history; cookies and logins remain. The last address is remembered until the app quits, so reopening the pane loads it again.
 
 Clicking anywhere outside the page (the composer, a comment editor, any control) moves typing back to the app. A chat started by a message with comments and no typed text is named after its first comment.
@@ -31,7 +31,17 @@ GPUI cannot draw above a native view, so the web view is hidden whenever a menu,
 
 ## Comments block
 
-The block follows ChatGPT's browser-comment format. For each comment it lists the node position (elements only), a warning that page content is untrusted, the page URL, the frame, the target text, selector and path, the area rectangle for areas, the screenshot reference, and the comment. Only the top document is annotated; iframes and shadow DOM content are selected as their host element.
+The block follows ChatGPT's browser-comment format and adds what an agent needs to find the element in source. For each comment it lists the node position (elements only), a warning that page content is untrusted, the page URL and title, the scroll offset when the page is scrolled, the frame, and the comment. An element also gets:
+
+- its text (or its label when it has none);
+- a selector built from tags, ids and class names, starting at the nearest unique id, with `:nth-of-type` where siblings share a tag and `>>>` where it enters a shadow root;
+- its markup: the full opening tag and the start of its content;
+- its box in the viewport;
+- a few computed styles (display, position, font, colors, margin, padding, radius), read while the pointer is over it, so hover styles apply.
+
+An area gets its rectangle and the selector and text of up to eight elements inside it.
+
+Clicking a shape inside an `<svg>` selects the svg, and an icon inside a link or button selects that link or button. Elements inside open shadow roots can be selected; a closed shadow root is selected as its host, and a frame as the frame element with the address it shows. The value of a password or hidden input is left out of the markup. Every page-supplied string is length-capped and kept on one line.
 
 ## Benchmark
 

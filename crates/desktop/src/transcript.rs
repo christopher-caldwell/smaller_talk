@@ -369,10 +369,9 @@ impl ChatsView {
             );
             body = body.child(content);
         }
-        // Images are small tiles in one row; clicking one shows it larger below the row.
+        // Images are small tiles in one row; clicking one opens it over the window.
         let mut files = files;
         files.sort_by(|a, b| (a.name.len(), &a.name).cmp(&(b.name.len(), &b.name)));
-        let expanded = self.states[&chat].expanded_image.clone();
         let (images, others): (Vec<_>, Vec<_>) =
             files.into_iter().partition(|f| f.preview_path.is_some());
         if !images.is_empty() {
@@ -380,12 +379,12 @@ impl ChatsView {
             if message.role == MessageRole::User {
                 tiles = tiles.justify_end();
             }
-            for file in &images {
+            for file in images {
                 let Some(path) = file.preview_path.clone() else {
                     continue;
                 };
-                let key = (message.id, file.id.clone());
-                let open = expanded.as_ref() == Some(&key);
+                let caption = format!("{} · {} KiB", file.name, file.byte_len.div_ceil(1024));
+                let full = (file.path.clone(), caption.clone());
                 tiles = tiles.child(
                     div()
                         .id(element_id(
@@ -395,21 +394,13 @@ impl ChatsView {
                         .flex_shrink_0()
                         .rounded_md()
                         .border_1()
-                        .border_color(if open { rgb(ACCENT) } else { quiet_border() })
+                        .border_color(quiet_border())
                         .bg(rgb(PANEL))
                         .overflow_hidden()
                         .cursor_pointer()
-                        .tooltip(hint(format!(
-                            "{} · {} KiB",
-                            file.name,
-                            file.byte_len.div_ceil(1024)
-                        )))
+                        .tooltip(hint(caption))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(state) = this.states.get_mut(&chat) {
-                                state.expanded_image = (state.expanded_image.as_ref()
-                                    != Some(&key))
-                                .then(|| key.clone());
-                            }
+                            this.lightbox = Some(full.clone());
                             cx.notify();
                         }))
                         .child(thumbnail(
@@ -421,54 +412,6 @@ impl ChatsView {
                 );
             }
             body = body.child(tiles);
-            if let Some(file) = images.iter().find(|f| {
-                expanded
-                    .as_ref()
-                    .is_some_and(|e| e.0 == message.id && e.1 == f.id)
-            }) {
-                let key = (message.id, file.id.clone());
-                body = body.child(
-                    div()
-                        .id(element_id(
-                            "sent-image-large",
-                            format!("{}:{}", message.id, file.id),
-                        ))
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .max_w_full()
-                        .cursor_pointer()
-                        .text_size(px(12.))
-                        .text_color(rgb(MUTED))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(state) = this.states.get_mut(&chat)
-                                && state.expanded_image.as_ref() == Some(&key)
-                            {
-                                state.expanded_image = None;
-                            }
-                            cx.notify();
-                        }))
-                        .child(
-                            // The full image is decoded only while it is shown.
-                            gpui::image_cache(gpui::retain_all(element_id(
-                                "sent-image-large-cache",
-                                format!("{}:{}", message.id, file.id),
-                            )))
-                            .child(
-                                gpui::img(file.path.clone())
-                                    .max_w_full()
-                                    .max_h(px(480.))
-                                    .rounded_md()
-                                    .object_fit(gpui::ObjectFit::Contain),
-                            ),
-                        )
-                        .child(format!(
-                            "{} · {} KiB",
-                            file.name,
-                            file.byte_len.div_ceil(1024)
-                        )),
-                );
-            }
         }
         for file in others {
             body = body.child(
@@ -942,6 +885,77 @@ impl ChatsView {
                 view.into_any_element()
             }
         }
+    }
+}
+
+impl ChatsView {
+    /// The sent image the user clicked, shown large over a dimmed window. Any click or
+    /// Escape closes it. The full image is decoded only while this is mounted.
+    pub(crate) fn render_lightbox(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (path, caption) = self.lightbox.clone()?;
+        // An image has no size of its own to shrink from, so fit it to the window here.
+        let view = window.viewport_size();
+        let (width, height) = (
+            (view.width - px(96.)).max(px(80.)),
+            (view.height - px(120.)).max(px(80.)),
+        );
+        Some(
+            div()
+                .id("lightbox")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(gpui::rgba(0x000000cc))
+                .cursor_pointer()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .p_8()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.lightbox = None;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            gpui::image_cache(gpui::retain_all("lightbox-cache")).child(
+                                gpui::img(path)
+                                    .w(width)
+                                    .h(height)
+                                    // Without this the image's own ratio replaces the height.
+                                    .aspect_ratio(width / height)
+                                    .object_fit(gpui::ObjectFit::Contain),
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED))
+                        .child(caption),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_3()
+                        .right_3()
+                        .child(icon("close").text_color(rgb(MUTED))),
+                )
+                .into_any_element(),
+        )
     }
 }
 

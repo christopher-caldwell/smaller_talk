@@ -55,9 +55,25 @@
     function hide(el) { el.style.display = 'none'; }
     // Events from inside the closed shadow root are retargeted to the host.
     function ours(e) { return e.target === host; }
+    // The deepest element at the point, looking inside open shadow roots. A shape inside an
+    // <svg> counts as the svg, and an icon inside a link or button as that link or button.
     function pick(x, y) {
       var el = document.elementFromPoint(x, y);
-      return el && el !== host ? el : null;
+      if (!el || el === host) return null;
+      for (var i = 0; i < 20 && el.shadowRoot; i++) {
+        var inner = el.shadowRoot.elementFromPoint(x, y);
+        if (!inner || inner === el) break;
+        el = inner;
+      }
+      if (el.ownerSVGElement) {
+        el = el.ownerSVGElement;
+        while (el.ownerSVGElement) el = el.ownerSVGElement;
+      }
+      if (el.localName === 'svg' && el.parentElement) {
+        var control = el.parentElement.closest('a, button, [role="button"], summary, label');
+        if (control) el = control;
+      }
+      return el;
     }
     function rectOf(el) {
       var r = el.getBoundingClientRect();
@@ -69,20 +85,102 @@
         w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y)
       };
     }
+    // Ancestors from the document down to `el`, crossing shadow roots.
     function chain(el) {
       var out = [];
-      for (var n = el; n && n.nodeType === 1; n = n.parentElement) out.unshift(n);
+      for (var n = el; n && n.nodeType === 1;) {
+        out.unshift(n);
+        var up = n.parentElement;
+        if (!up) {
+          var rootNode = n.getRootNode && n.getRootNode();
+          up = rootNode && rootNode.host ? rootNode.host : null;
+        }
+        n = up;
+      }
       return out;
     }
+    function ident(text) { return /^[A-Za-z_][\w-]*$/.test(text); }
+    // A readable selector: tags with their id and first classes (what a developer greps
+    // for), plus :nth-of-type where siblings share a tag. It starts at the nearest id.
     function selector(el) {
-      return chain(el).map(function (n) {
-        var tag = n.localName, parent = n.parentElement;
-        if (!parent) return tag;
-        var same = Array.prototype.filter.call(parent.children, function (c) {
-          return c.localName === tag;
-        });
-        return same.length > 1 ? tag + ':nth-of-type(' + (same.indexOf(n) + 1) + ')' : tag;
-      }).join(' > ');
+      var nodes = chain(el), parts = [];
+      for (var i = nodes.length - 1; i >= 0; i--) {
+        var n = nodes[i], part = n.localName, parent = n.parentElement;
+        var id = n.getAttribute('id'), scope = n.getRootNode ? n.getRootNode() : document;
+        if (id && ident(id) && scope.querySelectorAll &&
+          scope.querySelectorAll('#' + id).length === 1 && scope === document) {
+          parts.unshift(part + '#' + id);
+          break;
+        }
+        var classes = (n.getAttribute('class') || '').split(/\s+/).filter(ident).slice(0, 3);
+        if (classes.length) part += '.' + classes.join('.');
+        if (parent) {
+          var same = Array.prototype.filter.call(parent.children, function (c) {
+            return c.localName === n.localName;
+          });
+          if (same.length > 1) part += ':nth-of-type(' + (same.indexOf(n) + 1) + ')';
+        } else if (i > 0) {
+          part = '>>> ' + part; // First element inside a shadow root.
+        }
+        parts.unshift(part);
+      }
+      return parts.join(' > ').replace(/> >>> /g, '>>> ');
+    }
+    function clean(text, max) {
+      return (text || '').replace(/\s+/g, ' ').trim().slice(0, max);
+    }
+    function textOf(el, max) {
+      var label = el.getAttribute('aria-label') || el.getAttribute('alt') ||
+        el.getAttribute('placeholder') || el.getAttribute('title') || '';
+      return clean(el.innerText || el.textContent || label, max);
+    }
+    // The element's own markup: its opening tag in full, its content cut short. Values the
+    // user typed are not attributes, so they are not included; a password or hidden input's
+    // value attribute is removed.
+    function markup(el) {
+      var html = el.outerHTML || '';
+      var open = html.slice(0, html.indexOf('>') + 1).replace(/\s+/g, ' ');
+      if (el.localName === 'input' && /^(password|hidden)$/i.test(el.getAttribute('type') || '')) {
+        open = open.replace(/\svalue=("[^"]*"|'[^']*'|[^\s>]*)/i, ' value="…"');
+      }
+      if (open.length > 400) open = open.slice(0, 400) + '…>';
+      var inner = clean(el.innerHTML, 300);
+      if ((el.innerHTML || '').replace(/\s+/g, ' ').trim().length > 300) inner += '…';
+      return inner ? open + inner + '</' + el.localName + '>' : open;
+    }
+    function styles(el) {
+      var c = getComputedStyle(el), out = [];
+      function add(name, value, skip) {
+        if (value && value !== skip) out.push(name + ': ' + value);
+      }
+      add('display', c.display);
+      add('position', c.position, 'static');
+      add('font', c.fontWeight + ' ' + c.fontSize + '/' + c.lineHeight + ' ' +
+        c.fontFamily.split(',')[0].trim());
+      add('color', c.color);
+      add('background-color', c.backgroundColor, 'rgba(0, 0, 0, 0)');
+      add('margin', c.margin, '0px');
+      add('padding', c.padding, '0px');
+      add('border-radius', c.borderRadius, '0px');
+      return out.join('; ');
+    }
+    function round(r) {
+      return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.w), h: Math.round(r.h) };
+    }
+    // The elements a dragged area covers: the deepest element at each point of a grid.
+    function within(r) {
+      var found = [], steps = 5;
+      for (var j = 0; j < steps; j++) {
+        for (var i = 0; i < steps; i++) {
+          var el = pick(r.x + r.w * (i + 0.5) / steps, r.y + r.h * (j + 0.5) / steps);
+          if (el && found.indexOf(el) < 0) found.push(el);
+        }
+      }
+      return found.filter(function (el) {
+        return !found.some(function (other) { return other !== el && el.contains(other); });
+      }).slice(0, 8).map(function (el) {
+        return { selector: selector(el), text: textOf(el, 60) };
+      });
     }
     function showInput(r) {
       var left = Math.max(4, Math.min(r.x, window.innerWidth - 244));
@@ -137,16 +235,24 @@
       reposition();
       var message = {
         id: id, n: n, kind: p.kind, url: location.href, frame: 'top',
-        viewport: { w: window.innerWidth, h: window.innerHeight }
+        title: clean(document.title, 120),
+        viewport: { w: window.innerWidth, h: window.innerHeight },
+        scroll: { x: Math.round(window.scrollX), y: Math.round(window.scrollY) }
       };
       if (p.kind === 'element') {
         message.point = { x: Math.round(p.point.x), y: Math.round(p.point.y) };
         message.selector = selector(p.el);
         message.tag = p.el.localName;
-        message.text = (p.el.innerText || p.el.textContent || '').replace(/\s+/g, ' ')
-          .trim().slice(0, 80);
+        message.text = textOf(p.el, 200);
+        message.html = markup(p.el);
+        message.box = round(p.rect);
+        message.styles = styles(p.el);
+        if (p.el.localName === 'iframe' || p.el.localName === 'frame') {
+          message.embedded = clean(p.el.getAttribute('src'), 200) || 'inline document';
+        }
       } else {
         message.rect = { x: p.rect.x, y: p.rect.y, w: p.rect.w, h: p.rect.h };
+        message.contains = within(p.rect);
       }
       message.comment = comment;
       cancel();

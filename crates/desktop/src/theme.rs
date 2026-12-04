@@ -121,6 +121,8 @@ pub fn thumbnail(
                     .max_h(px(height))
                     .w(px(width))
                     .h(px(height))
+                    // Without this the image's own ratio replaces the height.
+                    .aspect_ratio(width / height)
                     .object_fit(gpui::ObjectFit::Contain),
             ),
         )

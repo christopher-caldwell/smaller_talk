@@ -326,6 +326,13 @@ impl ChatsView {
             cx.stop_propagation();
             return;
         }
+        if self.lightbox.is_some() && key == "escape" {
+            self.lightbox = None;
+            window.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if self.management.is_some() && self.popup.is_none() && key == "escape" {
             self.set_management(None, cx);
             self.focus_composer = true;

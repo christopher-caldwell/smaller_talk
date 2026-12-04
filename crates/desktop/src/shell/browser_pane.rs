@@ -484,9 +484,13 @@ impl ChatsView {
         self.sync_pins();
     }
 
-    /// Any mouse-down GPUI receives is outside the web view: keys belong to GPUI again.
-    pub(super) fn browser_pointer_down(&self) {
-        if let Some(host) = &self.browser.host {
+    /// A mouse-down outside the web view gives the keys back to GPUI. One over the web view
+    /// is the page's own click, which GPUI sees as well; taking focus then would leave the
+    /// page's comment box unable to receive typing.
+    pub(super) fn browser_pointer_down(&self, position: Option<gpui::Point<gpui::Pixels>>) {
+        if let Some(host) = &self.browser.host
+            && !position.is_some_and(|p| host.covers(p))
+        {
             host.release_focus();
         }
     }
@@ -497,7 +501,7 @@ impl ChatsView {
         let host = self.browser.host.as_ref()?;
         host.focus_page();
         let before = host.focused();
-        self.browser_pointer_down();
+        self.browser_pointer_down(None);
         Some((before, host.focused()))
     }
 

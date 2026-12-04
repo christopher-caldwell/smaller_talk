@@ -196,6 +196,8 @@ pub(crate) struct WebHost {
     /// Whether the script carries the benchmark's mouse-less save path.
     automation: bool,
     frame: Cell<Option<[f64; 4]>>,
+    /// Where the web view sits in GPUI window coordinates.
+    bounds: Cell<Option<Bounds<Pixels>>>,
     hidden: Cell<bool>,
 }
 
@@ -258,6 +260,7 @@ impl WebHost {
             world,
             automation,
             frame: Cell::new(None),
+            bounds: Cell::new(None),
             hidden: Cell::new(true),
         };
         this.load(url);
@@ -312,6 +315,7 @@ impl WebHost {
     /// origin top left). AppKit frames are in points too; only the origin depends on whether
     /// GPUI's view is flipped.
     pub fn set_bounds(&self, bounds: Bounds<Pixels>) {
+        self.bounds.set(Some(bounds));
         let (x, top, width, height) = (
             f64::from(f32::from(bounds.origin.x)),
             f64::from(f32::from(bounds.origin.y)),
@@ -330,6 +334,12 @@ impl WebHost {
         self.frame.set(Some(key));
         self.view
             .setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)));
+    }
+
+    /// Whether a point in GPUI window coordinates is over the visible web view. GPUI also
+    /// sees mouse events that AppKit delivers to the web view.
+    pub fn covers(&self, point: gpui::Point<Pixels>) -> bool {
+        !self.hidden.get() && self.bounds.get().is_some_and(|b| b.contains(&point))
     }
 
     /// Whether the view has been given a frame yet.

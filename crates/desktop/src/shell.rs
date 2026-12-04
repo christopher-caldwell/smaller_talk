@@ -79,8 +79,6 @@ pub(crate) struct ChatViewState {
     pub error: Option<String>,
     pub error_details: bool,
     pub copied: Option<Uuid>,
-    /// The sent image shown large in the transcript: (message, attachment).
-    pub expanded_image: Option<(Uuid, String)>,
     pub copied_code: Option<(Uuid, usize)>,
     pub pending: Option<PendingInteraction>,
     pub submitted: Option<Draft>,
@@ -259,6 +257,8 @@ pub struct ChatsView {
     project_activity: BTreeMap<Uuid, chrono::DateTime<chrono::Utc>>,
     benchmark: Option<benchmark::State>,
     browser: browser_pane::BrowserUi,
+    /// The sent image shown large over the window: (file, caption).
+    pub(crate) lightbox: Option<(std::path::PathBuf, String)>,
     skill_ui: skills::SkillUi,
     instructions: instructions::InstructionUi,
     pub services: Services,
@@ -566,6 +566,7 @@ impl ChatsView {
             activity_generation: 0,
             benchmark: None,
             browser: Default::default(),
+            lightbox: None,
             instructions: instructions::InstructionUi::new(cx),
             services,
             chats,
@@ -908,7 +909,6 @@ impl ChatsView {
                     error: None,
                     error_details: false,
                     copied: None,
-                    expanded_image: None,
                     copied_code: None,
                     pending: None,
                     submitted: None,
@@ -2596,7 +2596,7 @@ impl Render for ChatsView {
             (review, None)
         };
         self.sync_browser(
-            navigation_overlay.is_some() || review_overlay.is_some(),
+            navigation_overlay.is_some() || review_overlay.is_some() || self.lightbox.is_some(),
             window,
             cx,
         );
@@ -2635,7 +2635,9 @@ impl Render for ChatsView {
                     this.browser_drag(event, window, cx)
                 }),
             )
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.browser_pointer_down()))
+            .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
+                this.browser_pointer_down(Some(event.position))
+            }))
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.browser_drag_end(cx)),
@@ -2713,5 +2715,6 @@ impl Render for ChatsView {
             .children(review_overlay)
             .children(navigation_overlay)
             .children(popup)
+            .children(self.render_lightbox(window, cx))
     }
 }

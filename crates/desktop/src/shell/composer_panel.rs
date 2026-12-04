@@ -76,8 +76,10 @@ impl ChatsView {
             && !state.importing
             && !state.settings_pending
             && !state.settings_error
+            && !(self.browser.saving() && !state.annotations.is_empty())
             && (!state.composer.read(cx).content().trim().is_empty()
-                || !state.attachments.is_empty());
+                || !state.attachments.is_empty()
+                || !state.annotations.is_empty());
         let mut composer = div()
             .id("chat-composer")
             .w_full()
@@ -102,6 +104,9 @@ impl ChatsView {
             .drag_over::<ExternalPaths>(|style, _, _, _| {
                 style.border_color(rgb(FOCUS)).bg(rgb(PANEL_HOVER))
             });
+        if let Some(annotations) = self.render_annotations(id, cx) {
+            composer = composer.child(annotations);
+        }
         if !state.attachments.is_empty() {
             let mut files = row()
                 .id("draft-attachments")
@@ -539,7 +544,8 @@ impl ChatsView {
             let id = entry.id;
             let sending = matches!(entry.state.as_str(), "dispatching" | "steering");
             let uncertain = entry.state == "uncertain";
-            let preview = if entry.draft.text.trim().is_empty() {
+            let text = crate::browser::split_comments(&entry.draft.text).0;
+            let preview = if text.trim().is_empty() {
                 entry
                     .draft
                     .attachments
@@ -548,12 +554,7 @@ impl ChatsView {
                     .collect::<Vec<_>>()
                     .join(", ")
             } else {
-                entry
-                    .draft
-                    .text
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
+                text.split_whitespace().collect::<Vec<_>>().join(" ")
             };
             let can_steer = queue.steer_available
                 && queue.paused.is_none()

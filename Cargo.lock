@@ -3798,6 +3798,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-web-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2e5aaab980c433cf470df9d7af96a7b46a9d892d521a2cbbb2f8a4c16751e7f"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "objc_exception"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5303,6 +5317,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "block2 0.6.2",
  "chrono",
  "gpui-base",
  "gpui-pre",
@@ -5310,7 +5325,12 @@ dependencies = [
  "libmimalloc-sys",
  "log",
  "mimalloc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-web-kit",
  "pulldown-cmark",
+ "raw-window-handle",
  "serde_json",
  "smaller-talk-application",
  "smaller-talk-database",

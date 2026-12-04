@@ -11,6 +11,8 @@ pub(super) struct State {
     completion: Option<Uuid>,
     frame_pending: Option<Value>,
     frame_scheduled: bool,
+    /// A browser command that needs the window; run on the next frame.
+    browser_request: Option<Value>,
 }
 
 impl ChatsView {
@@ -20,6 +22,17 @@ impl ChatsView {
             benchmark.log.emit(
                 "memory_reclaimed",
                 json!({"allocator":"mimalloc-v2", "elapsed_ms":elapsed.as_secs_f64() * 1000.}),
+            );
+        }
+    }
+
+    /// Browser pane milestones, for the browser memory scenario.
+    pub(super) fn benchmark_browser(&self, event: &str, _cx: &mut Context<Self>) {
+        if let Some(benchmark) = &self.benchmark {
+            let annotations: usize = self.states.values().map(|s| s.annotations.len()).sum();
+            benchmark.log.emit(
+                &format!("browser_{event}"),
+                json!({"open":self.browser.is_open(),"annotations":annotations}),
             );
         }
     }
@@ -34,6 +47,7 @@ impl ChatsView {
             completion: None,
             frame_pending: None,
             frame_scheduled: false,
+            browser_request: None,
         });
         cx.spawn(async move |this, cx| {
             while let Some(command) = commands.recv().await {
@@ -98,6 +112,31 @@ impl ChatsView {
                 }
                 self.benchmark.as_mut().unwrap().frame_pending =
                     Some(json!({"request":request,"action":"close"}));
+            }
+            Some("browser_open" | "browser_close") => {
+                benchmark.browser_request = Some(command);
+            }
+            Some("browser_annotate") => {
+                let comment = command["comment"].as_str().unwrap_or("Benchmark note");
+                let rect = ["x", "y", "w", "h"].map(|key| command[key].as_f64().unwrap_or(0.));
+                let area = command["kind"] == "area";
+                if !self.browser_automate(area, rect, comment) {
+                    self.benchmark
+                        .as_ref()
+                        .unwrap()
+                        .log
+                        .emit("error", json!({"message":"browser is not open"}));
+                }
+            }
+            Some("browser_focus_check") => {
+                let log = &self.benchmark.as_ref().unwrap().log;
+                match self.browser_focus_check() {
+                    Some((before, after)) => log.emit(
+                        "browser_focus",
+                        json!({"page_focused_before":before,"page_focused_after_gpui_click":after}),
+                    ),
+                    None => log.emit("error", json!({"message":"browser is not open"})),
+                }
             }
             Some("scroll") => {
                 if let Some(state) = self.panes.active().and_then(|id| self.states.get_mut(&id)) {
@@ -173,6 +212,24 @@ impl ChatsView {
     }
 
     pub(super) fn benchmark_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(request) = self
+            .benchmark
+            .as_mut()
+            .and_then(|b| b.browser_request.take())
+        {
+            if request["command"] == "browser_open" {
+                self.open_browser_at(request["url"].as_str(), window, cx);
+                if !self.browser_is_open() {
+                    self.benchmark
+                        .as_ref()
+                        .unwrap()
+                        .log
+                        .emit("error", json!({"message":"browser did not open"}));
+                }
+            } else {
+                self.close_browser(cx);
+            }
+        }
         let Some(benchmark) = self.benchmark.as_ref() else {
             return;
         };

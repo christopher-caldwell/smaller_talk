@@ -26,6 +26,34 @@ async fn imported_images_have_bounded_thumbnails_and_survive_source_removal() {
 }
 
 #[tokio::test]
+async fn reserved_image_slots_live_in_storage_and_are_collected_when_unreferenced() {
+    let temp = tempfile::tempdir().unwrap();
+    let storage = LocalAttachments::new(temp.path().join("attachments"));
+    let slot = storage.reserve_png().unwrap();
+    assert_eq!(
+        slot.path.parent(),
+        Some(temp.path().join("attachments").as_path())
+    );
+    image::RgbImage::from_pixel(8, 8, image::Rgb([1, 2, 3]))
+        .save(&slot.path)
+        .unwrap();
+    std::fs::copy(&slot.path, &slot.preview_path).unwrap();
+    let file = slot
+        .into_attachment("Browser comment 1.png".into())
+        .unwrap();
+    assert!(file.is_image());
+    assert_eq!(file.byte_len, std::fs::metadata(&file.path).unwrap().len());
+    let preview = file.preview_path.clone().unwrap();
+    storage
+        .collect_unreferenced(vec![file.path.clone(), preview.clone()])
+        .await
+        .unwrap();
+    assert!(file.path.is_file() && preview.is_file());
+    storage.collect_unreferenced(vec![]).await.unwrap();
+    assert!(!file.path.exists() && !preview.exists());
+}
+
+#[tokio::test]
 async fn invalid_batch_rolls_back_copies_and_never_removes_source_files() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("source.txt");

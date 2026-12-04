@@ -1,5 +1,6 @@
 mod activity;
 mod benchmark;
+mod browser_pane;
 mod commands;
 mod composer_panel;
 mod drafts;
@@ -97,6 +98,14 @@ pub(crate) struct ChatViewState {
     pub width: gpui::Pixels,
     /// The provider's step-by-step list, shown after the turn that last changed it.
     pub plan: ChatPlan,
+    /// Browser comments saved for this chat's next message.
+    pub annotations: Vec<crate::browser::Annotation>,
+    /// The typed text and annotation marks of a send that is being queued.
+    pub annotations_sent: Option<(String, Vec<String>)>,
+    /// A restored message's browser comments block (with its leading blank line) and the
+    /// ids of its images. The composer shows only the typed text; the block is put back on
+    /// send while those images are still attached, so a retry resends the same message.
+    pub retry_comments: Option<(String, Vec<String>)>,
 }
 
 impl ChatViewState {
@@ -247,6 +256,9 @@ pub struct ChatsView {
     activity_generation: u64,
     project_activity: BTreeMap<Uuid, chrono::DateTime<chrono::Utc>>,
     benchmark: Option<benchmark::State>,
+    browser: browser_pane::BrowserUi,
+    /// The sent image shown large over the window: (file, caption).
+    pub(crate) lightbox: Option<(std::path::PathBuf, String)>,
     skill_ui: skills::SkillUi,
     instructions: instructions::InstructionUi,
     pub services: Services,
@@ -553,6 +565,8 @@ impl ChatsView {
             project_activity: Default::default(),
             activity_generation: 0,
             benchmark: None,
+            browser: Default::default(),
+            lightbox: None,
             instructions: instructions::InstructionUi::new(cx),
             services,
             chats,
@@ -911,6 +925,9 @@ impl ChatsView {
                     enqueue_pending: false,
                     width: px(0.),
                     plan: ChatPlan::default(),
+                    annotations: Vec::new(),
+                    annotations_sent: None,
+                    retry_comments: None,
                 },
             );
         }
@@ -1088,14 +1105,18 @@ impl ChatsView {
                 cx,
             ),
             UiEvent::Enqueued(id, draft, result) => {
+                let typed = self
+                    .annotations_enqueued(id, result.is_ok())
+                    .unwrap_or_else(|| crate::browser::split_comments(&draft.text).0.to_owned());
                 if let Some(state) = self.states.get_mut(&id) {
                     state.enqueue_pending = false;
                     match result {
                         Ok(()) => {
+                            state.retry_comments = None;
                             state.attachments.retain(|file| {
                                 !draft.attachments.iter().any(|sent| sent.id == file.id)
                             });
-                            if state.composer.read(cx).content() == draft.text
+                            if state.composer.read(cx).content() == typed
                                 && state.composer.read(cx).skills() == draft.skills
                             {
                                 state.composer.update(cx, |s, cx| s.reset(cx));
@@ -1263,9 +1284,9 @@ impl ChatsView {
                                 selection_start: last.body.len(),
                                 selection_end: last.body.len(),
                             };
-                            state.attachments = draft.attachments.clone();
-                            state.composer.update(cx, |s, cx| s.load_draft(&draft, cx));
-                            state.retry_of = Some(last.id);
+                            let last_id = last.id;
+                            browser_pane::restore_sent_draft(state, draft, cx);
+                            state.retry_of = Some(last_id);
                         } else if loaded.draft.text == last.body
                             && loaded.draft.skills
                                 == loaded.skills.get(&last.id).cloned().unwrap_or_default()
@@ -1346,7 +1367,15 @@ impl ChatsView {
                                 old.enabled != new.enabled || old.executable != new.executable
                             })
                             .collect();
+                        let browser = settings.browser_enabled;
+                        let browser_changed = self.app_settings.browser_enabled != browser;
                         self.app_settings = settings;
+                        if browser_changed {
+                            if !self.browser_enabled() {
+                                self.close_browser(cx);
+                            }
+                            crate::set_menus(cx, self.browser_enabled());
+                        }
                         for provider in changed {
                             self.discover(provider);
                         }
@@ -1506,8 +1535,7 @@ impl ChatsView {
                             && state.attachments.is_empty()
                             && let Some(draft) = state.submitted.take()
                         {
-                            state.attachments = draft.attachments.clone();
-                            state.composer.update(cx, |s, cx| s.load_draft(&draft, cx));
+                            browser_pane::restore_sent_draft(state, draft, cx);
                             state.retry_of = state.submitted_user;
                         }
                     } else {
@@ -1589,9 +1617,10 @@ impl ChatsView {
                 return;
             }
             ConversationEvent::UserMessage(message) => {
-                self.previews
-                    .entry(id)
-                    .or_insert_with(|| display_title("Untitled", Some(&message.body)));
+                self.previews.entry(id).or_insert_with(|| {
+                    let (text, _) = crate::browser::split_comments(&message.body);
+                    display_title("Untitled", Some(text))
+                });
                 dismiss_deferred(state);
                 state.submitted_user = Some(message.id);
                 if let Some(draft) = &state.submitted {
@@ -1884,12 +1913,13 @@ impl ChatsView {
             && state.loaded
         {
             let draft = state.composer.read(cx).draft(state.attachments.clone());
+            let resent = browser_pane::with_retry_comments(state, &draft);
             if state.retry_of.is_some()
                 && state
                     .messages
                     .iter()
                     .rfind(|m| m.role == MessageRole::User)
-                    .is_none_or(|m| m.body != draft.text)
+                    .is_none_or(|m| m.body != resent)
             {
                 state.retry_of = None;
             }
@@ -1954,12 +1984,20 @@ impl ChatsView {
         let Some(state) = self.states.get_mut(&id) else {
             return;
         };
-        let draft = state.composer.read(cx).draft(state.attachments.clone());
-        if draft.text.trim().is_empty() && draft.attachments.is_empty() {
+        let mut draft = state.composer.read(cx).draft(state.attachments.clone());
+        if draft.text.trim().is_empty()
+            && draft.attachments.is_empty()
+            && state.annotations.is_empty()
+        {
+            return;
+        }
+        if self.browser.saving() && !state.annotations.is_empty() {
             return;
         }
         // Replying in the composer answers a deferred question in the user's own words.
         dismiss_deferred(state);
+        draft.text = browser_pane::with_retry_comments(state, &draft);
+        self.attach_annotations(id, &mut draft);
         self.enqueue_draft(id, draft, cx);
     }
 
@@ -2040,6 +2078,7 @@ impl ChatsView {
             Persist::StartChat(StartChatInput {
                 chat_id: id,
                 preferences,
+                title: crate::browser::title_hint(&draft.text),
                 draft,
             })
         } else {
@@ -2556,6 +2595,16 @@ impl Render for ChatsView {
         } else {
             (review, None)
         };
+        self.sync_browser(
+            navigation_overlay.is_some() || review_overlay.is_some() || self.lightbox.is_some(),
+            window,
+            cx,
+        );
+        let browser_panel = if self.settings_open || self.management.is_some() {
+            None
+        } else {
+            self.render_browser(window, cx)
+        };
         div()
             .relative()
             .size_full()
@@ -2576,6 +2625,23 @@ impl Render for ChatsView {
                 this.open_settings(window, cx)
             }))
             .on_action(cx.listener(|this, _: &crate::NewChat, _, cx| this.new_chat(cx)))
+            .when(self.browser_enabled(), |root| {
+                root.on_action(cx.listener(|this, _: &crate::ToggleBrowser, window, cx| {
+                    this.toggle_browser(window, cx)
+                }))
+            })
+            .on_mouse_move(
+                cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+                    this.browser_drag(event, window, cx)
+                }),
+            )
+            .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
+                this.browser_pointer_down(Some(event.position))
+            }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.browser_drag_end(cx)),
+            )
             .on_action(cx.listener(|this, _: &crate::CloseTab, window, cx| {
                 if this.management.is_some() {
                     this.set_management(None, cx);
@@ -2644,9 +2710,11 @@ impl Render for ChatsView {
             }))
             .child(sidebar)
             .child(detail)
+            .children(browser_panel)
             .children(review_panel)
             .children(review_overlay)
             .children(navigation_overlay)
             .children(popup)
+            .children(self.render_lightbox(window, cx))
     }
 }

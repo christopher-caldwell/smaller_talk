@@ -482,7 +482,10 @@ def suite_report(base: Path, trials: list[dict], args, metadata: dict):
             return f"{value['median_across_runs']:.2f}" if value else "unavailable"
         lines.append(f"| {name} | {len(valid)}/{len(attempts)} | {number('idle.total_footprint_median_mib')} | "
                      f"{number('work.total_footprint_sampled_max_mib')} | {number('work.total_rss_sampled_max_mib')} | {number('post.total_footprint_median_mib')} |")
-    if args.cycles:
+    if any(t.get("kind") == "browser" for t in trials):
+        from .browser import report_lines
+        lines.extend(report_lines(trials))
+    if args.cycles and not getattr(args, "browser", False):
         lines.extend(["", "App-only fixed-history cycles (footprint MiB, median of run summaries):", "",
                       "| Build | App before history, closed | App history sampled max | App closed after first cycle | App closed after last cycle |",
                       "| --- | ---: | ---: | ---: | ---: |"])
@@ -563,7 +566,9 @@ def run(args) -> int:
                 "source_status": command_metadata(["git", "status", "--porcelain"], repo),
                 "offline": args.offline, "repeat_count": args.repeats, "interval_s": args.interval,
                 "settle_s": args.settle_seconds, "retention_cycles": args.cycles,
-                "expected_attempts": (args.repeats + int(not args.offline)) * (2 if args.baseline_binary else 1),
+                "browser": getattr(args, "browser", False),
+                "expected_attempts": (1 if getattr(args, "browser", False) else args.repeats + int(not args.offline))
+                                     * (2 if args.baseline_binary else 1),
                 "framework_files_sha256": {str(path.relative_to(repo)): file_sha256(path)
                     for path in [*sorted((repo / "scripts/memory_bench").glob("*.py")),
                                  repo / "crates/desktop/src/benchmark.rs", repo / "crates/desktop/src/shell/benchmark.rs"]}}
@@ -609,6 +614,22 @@ def run(args) -> int:
             print(f"  {directory.name}: {result['reason']}", flush=True)
             return result
     try:
+        if getattr(args, "browser", False):
+            from .browser import trial as browser_trial
+            if args.browser_cycles < 1 or args.browser_annotations < 1 or args.webkit_exit_wait <= 0:
+                raise ValueError("Use positive browser cycles, annotations, and WebKit exit wait")
+            for build in binaries:
+                directory = base / f"browser-{build}"
+                try:
+                    trials.append(browser_trial(directory, binaries[build], args, prompt, response, build))
+                except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
+                    directory.mkdir(exist_ok=True)
+                    failed = {"kind": "browser", "build": build, "pair": 0, "directory": str(directory),
+                              "outcome": "harness_invalid", "reason": f"Preparation/finalization failed: {error}"}
+                    write_json(directory / "trial.json", failed)
+                    trials.append(failed)
+                suite_report(base, trials, args, metadata)
+            return 0 if all(t["outcome"] == "completed" for t in trials) else 1
         for pair in range(1, args.repeats + 1):
             order = list(binaries)
             rng.shuffle(order)

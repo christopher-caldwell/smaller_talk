@@ -103,13 +103,28 @@ pub fn thumbnail(
     width: f32,
     height: f32,
 ) -> AnyElement {
-    // Scope decoded textures to this mounted thumbnail instead of the global asset cache.
-    gpui::image_cache(gpui::retain_all(id))
+    // A fixed, clipped box: whatever the image's aspect ratio, it never grows past or
+    // paints outside its tile, and a flex parent cannot shrink it.
+    div()
+        .w(px(width))
+        .h(px(height))
+        .flex_shrink_0()
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_center()
         .child(
-            gpui::img(path)
-                .w(px(width))
-                .h(px(height))
-                .object_fit(gpui::ObjectFit::Contain),
+            // Scope decoded textures to this mounted thumbnail instead of the global asset cache.
+            gpui::image_cache(gpui::retain_all(id)).child(
+                gpui::img(path)
+                    .max_w(px(width))
+                    .max_h(px(height))
+                    .w(px(width))
+                    .h(px(height))
+                    // Without this the image's own ratio replaces the height.
+                    .aspect_ratio(width / height)
+                    .object_fit(gpui::ObjectFit::Contain),
+            ),
         )
         .into_any_element()
 }

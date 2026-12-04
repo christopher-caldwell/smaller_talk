@@ -81,6 +81,10 @@ impl ChatsView {
                 .is_some_and(|v| self.variant_matches(v))
     }
     pub(crate) fn displayed_response_body(&self, message: &Message) -> String {
+        if message.role == MessageRole::User {
+            // Browser comments go to the model; the transcript shows a chip instead.
+            return crate::browser::split_comments(&message.body).0.to_owned();
+        }
         if self.rewriting.displayed.contains(&message.id)
             && let Some(variant) = self
                 .rewriting

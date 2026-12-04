@@ -1,0 +1,922 @@
+//! The opt-in browser pane beside the chat area, and the annotations it adds to drafts.
+//!
+//! The pane holds no WebKit object until it opens and drops all of them when it closes
+//! (`browser::host::WebHost`). Annotations belong to the chat that was focused when they
+//! were saved; they are part of that chat's unsent draft until it is sent.
+
+use std::rc::Rc;
+
+use super::*;
+use crate::browser::{
+    self, Annotation,
+    host::{HostEvent, PageState, WebHost},
+};
+
+const MIN_WIDTH: f32 = 320.;
+/// Room the chat area keeps when the browser is resized.
+const MIN_CHAT_WIDTH: f32 = 360.;
+const THUMBNAIL: (usize, usize) = (160, 120);
+
+#[derive(Default)]
+pub(crate) struct BrowserUi {
+    host: Option<Rc<WebHost>>,
+    _events: Option<gpui::Task<()>>,
+    address: Option<Entity<Composer>>,
+    page: PageState,
+    annotating: bool,
+    error: Option<String>,
+    /// Width of the pane; zero until first shown.
+    width: f32,
+    resizing: bool,
+    /// Marks whose screenshot is still being written.
+    saving: std::collections::HashSet<String>,
+    /// The chat whose annotation list is expanded in its composer.
+    pub list_open: Option<Uuid>,
+    /// The annotation being edited and its editor.
+    editing: Option<(Uuid, String, Entity<Composer>)>,
+    /// Which chat's annotations the page's pins show.
+    pins_for: Option<Uuid>,
+    /// GPUI's focused element at the last frame; a change moves keyboard focus off the page.
+    gpui_focus: Option<gpui::FocusHandle>,
+}
+
+impl BrowserUi {
+    pub fn is_open(&self) -> bool {
+        self.host.is_some()
+    }
+
+    pub fn saving(&self) -> bool {
+        !self.saving.is_empty()
+    }
+}
+
+impl ChatsView {
+    pub(crate) fn browser_enabled(&self) -> bool {
+        self.app_settings.browser_enabled && crate::browser::host::supported()
+    }
+
+    pub(super) fn toggle_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.browser.is_open() {
+            self.close_browser(cx);
+        } else {
+            self.open_browser(window, cx);
+        }
+    }
+
+    pub(super) fn browser_is_open(&self) -> bool {
+        self.browser.is_open()
+    }
+
+    /// Open the pane at `url` (used by the benchmark driver).
+    pub(super) fn open_browser_at(
+        &mut self,
+        url: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(url) = url {
+            self.browser.page.url = url.to_owned();
+        }
+        self.open_browser(window, cx);
+    }
+
+    /// Save an annotation without the mouse, through the page script's own save path.
+    pub(super) fn browser_automate(&mut self, area: bool, rect: [f64; 4], comment: &str) -> bool {
+        let next = self.next_annotation_number();
+        let Some(host) = &self.browser.host else {
+            return false;
+        };
+        self.browser.annotating = true;
+        host.set_annotating(true, next);
+        host.automate(area, rect, comment);
+        true
+    }
+
+    pub(super) fn open_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.browser_enabled() || self.browser.is_open() {
+            return;
+        }
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let start = if self.browser.page.url.is_empty() {
+            browser::START_PAGE.to_owned()
+        } else {
+            self.browser.page.url.clone()
+        };
+        match WebHost::open(window, &start, sender, self.benchmark.is_some()) {
+            Ok(host) => {
+                self.browser.host = Some(Rc::new(host));
+                self.browser.error = None;
+                self.browser.page = PageState {
+                    url: start.clone(),
+                    loading: true,
+                    ..Default::default()
+                };
+            }
+            Err(error) => {
+                self.browser.error = Some(error);
+                cx.notify();
+                return;
+            }
+        }
+        // Ends by itself when the host (which owns the sender) is dropped.
+        self.browser._events = Some(cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = receiver.recv().await {
+                if this
+                    .update_in(cx, |this, window, cx| this.browser_event(event, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        let address = self.browser.address.get_or_insert_with(|| {
+            let editor = cx.new(Composer::new_single_line);
+            editor.update(cx, |e, _| {
+                e.set_placeholder("Search or enter address");
+                e.set_font_size(13.);
+            });
+            cx.subscribe(&editor, |this, editor, _: &composer::Submitted, cx| {
+                let text = editor.read(cx).content();
+                if let (Some(url), Some(host)) =
+                    (browser::address_to_url(&text), this.browser.host.as_ref())
+                {
+                    host.load(&url);
+                    this.browser.error = None;
+                }
+                cx.notify();
+            })
+            .detach();
+            editor
+        });
+        let blank = start == browser::START_PAGE;
+        address.update(cx, |e, cx| e.set_content(shown_address(&start), window, cx));
+        if blank {
+            address.focus_handle(cx).focus(window, cx);
+        }
+        self.browser.pins_for = None;
+        self.benchmark_browser("opened", cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_browser(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = self.browser.host.take() else {
+            return;
+        };
+        // The pane's canvas may still hold a clone until the next frame; drop ours first.
+        drop(host);
+        self.browser._events = None;
+        self.browser.annotating = false;
+        self.browser.resizing = false;
+        self.browser.pins_for = None;
+        // Close discards the page but remembers its address (in memory only), so the next
+        // open reloads it.
+        self.browser.page = PageState {
+            url: std::mem::take(&mut self.browser.page.url),
+            ..Default::default()
+        };
+        self.browser.error = None;
+        // The address editor is ours, not WebKit's, but nothing needs it while closed.
+        self.browser.address = None;
+        self.focus_composer = true;
+        self.benchmark_browser("closed", cx);
+        cx.notify();
+    }
+
+    fn browser_event(&mut self, event: HostEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host) = self.browser.host.clone() else {
+            return;
+        };
+        match event {
+            HostEvent::Committed => {
+                // The blank start page would only paint the pane white.
+                let url = host.state().url;
+                if !url.is_empty() && url != crate::browser::START_PAGE {
+                    host.mark_committed();
+                }
+            }
+            HostEvent::Navigated => {
+                let page = host.state();
+                if page.url != self.browser.page.url
+                    && let Some(address) = &self.browser.address
+                    && !address.focus_handle(cx).is_focused(window)
+                {
+                    let url = shown_address(&page.url);
+                    address.update(cx, |e, cx| e.set_content(url, window, cx));
+                }
+                if !page.loading {
+                    self.browser.error = self.browser.error.take().filter(|_| page.url.is_empty());
+                }
+                self.browser.page = page;
+            }
+            HostEvent::Loaded => {
+                // A new document has no overlay; put it back if the mode is on.
+                self.browser.pins_for = None;
+                if self.browser.annotating {
+                    host.set_annotating(true, self.next_annotation_number());
+                }
+                self.benchmark_browser("loaded", cx);
+            }
+            HostEvent::Failed(error) => self.browser.error = Some(error),
+            HostEvent::Annotation(body) => self.annotation_saved(&host, &body, cx),
+            HostEvent::Snapshot(mark, result) => self.snapshot_taken(mark, result, cx),
+        }
+        cx.notify();
+    }
+
+    /// The number the active chat's next comment gets: one past the highest in use, so
+    /// numbers are never shared and never change.
+    fn next_annotation_number(&self) -> usize {
+        self.active()
+            .and_then(|id| self.states.get(&id))
+            .and_then(|s| s.annotations.iter().map(|a| a.number).max())
+            .map_or(1, |n| n + 1)
+    }
+
+    fn annotation_saved(&mut self, host: &WebHost, body: &str, cx: &mut Context<Self>) {
+        // Only a comment the user just made in annotation mode counts. The script and its
+        // handler are out of the page's reach; this is a second check.
+        if !self.browser.annotating {
+            self.browser.pins_for = None;
+            return;
+        }
+        let Some(mut annotation) = Annotation::from_message(body) else {
+            return;
+        };
+        let Some(id) = self.active().filter(|id| self.states.contains_key(id)) else {
+            self.browser.error = Some("Open a chat to collect annotations.".into());
+            host.sync_marks(&[], 1);
+            return;
+        };
+        let next = self.next_annotation_number();
+        let state = self.states.get_mut(&id).expect("checked above");
+        // The pin is removed by the next sync, since the mark is not kept.
+        self.browser.pins_for = None;
+        if state.annotations.len() >= browser::MAX_ANNOTATIONS {
+            self.browser.error = Some(format!(
+                "A message can carry up to {} annotations. Send or delete some first.",
+                browser::MAX_ANNOTATIONS
+            ));
+            return;
+        }
+        if annotation.number == 0
+            || state
+                .annotations
+                .iter()
+                .any(|a| a.number == annotation.number)
+        {
+            // The pin is relabelled by the next sync.
+            annotation.number = next;
+        } else {
+            self.browser.pins_for = Some(id);
+        }
+        let mark = annotation.mark.clone();
+        state.annotations.push(annotation);
+        self.browser.saving.insert(mark.clone());
+        host.snapshot(mark);
+        self.benchmark_browser("annotated", cx);
+    }
+
+    fn snapshot_taken(
+        &mut self,
+        mark: String,
+        result: Result<browser::image::Snapshot, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let slot = self.services.attachments.reserve_png();
+        cx.spawn(async move |this, cx| {
+            let written = cx
+                .background_spawn(async move {
+                    let snapshot = result?;
+                    let slot = slot.ok_or("Attachment storage is unavailable")?;
+                    let (path, preview) = (slot.path.clone(), slot.preview_path.clone());
+                    let written = snapshot
+                        .write_png(&path, &preview, THUMBNAIL)
+                        .and_then(|()| {
+                            slot.into_attachment("Browser comment.png".into())
+                                .map_err(|e| e.to_string())
+                        });
+                    if written.is_err() {
+                        let _ = std::fs::remove_file(path);
+                        let _ = std::fs::remove_file(preview);
+                    }
+                    written
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.browser.saving.remove(&mark);
+                match written {
+                    Ok(image) => {
+                        if let Some(a) = this
+                            .states
+                            .values_mut()
+                            .flat_map(|s| s.annotations.iter_mut())
+                            .find(|a| a.mark == mark)
+                        {
+                            a.image = Some(image);
+                        } else {
+                            // Deleted while saving.
+                            let _ = std::fs::remove_file(&image.path);
+                            if let Some(preview) = image.preview_path {
+                                let _ = std::fs::remove_file(preview);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        this.browser.error = Some(format!("Couldn’t save the screenshot: {error}"))
+                    }
+                }
+                this.benchmark_browser("snapshot_saved", cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Make the page's pins match the focused chat's annotations.
+    fn sync_pins(&mut self) {
+        let Some(host) = &self.browser.host else {
+            return;
+        };
+        let active = self.active();
+        if self.browser.pins_for == active {
+            return;
+        }
+        self.browser.pins_for = active;
+        let annotations = active
+            .and_then(|id| self.states.get(&id))
+            .map(|s| s.annotations.as_slice())
+            .unwrap_or_default();
+        let keep: Vec<_> = annotations
+            .iter()
+            .map(|a| (a.mark.clone(), a.number))
+            .collect();
+        let next = annotations.iter().map(|a| a.number).max().unwrap_or(0) + 1;
+        host.sync_marks(&keep, next);
+    }
+
+    pub(super) fn delete_annotation(&mut self, id: Uuid, mark: &str, cx: &mut Context<Self>) {
+        let Some(state) = self.states.get_mut(&id) else {
+            return;
+        };
+        let Some(index) = state.annotations.iter().position(|a| a.mark == mark) else {
+            return;
+        };
+        let removed = state.annotations.remove(index);
+        if state.annotations.is_empty() && self.browser.list_open == Some(id) {
+            self.browser.list_open = None;
+        }
+        if self
+            .browser
+            .editing
+            .as_ref()
+            .is_some_and(|(_, m, _)| m == mark)
+        {
+            self.browser.editing = None;
+        }
+        // Unsent screenshots are ours; sent ones are referenced by messages.
+        if let Some(image) = removed.image {
+            let _ = std::fs::remove_file(&image.path);
+            if let Some(preview) = image.preview_path {
+                let _ = std::fs::remove_file(preview);
+            }
+        }
+        if self.browser.pins_for == Some(id) {
+            self.browser.pins_for = None;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn edit_annotation(
+        &mut self,
+        id: Uuid,
+        mark: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(comment) = self
+            .states
+            .get(&id)
+            .and_then(|s| s.annotations.iter().find(|a| a.mark == mark))
+            .map(|a| a.comment.clone())
+        else {
+            return;
+        };
+        let editor = cx.new(Composer::new_single_line);
+        editor.update(cx, |e, cx| {
+            e.set_font_size(13.);
+            e.set_content(comment, window, cx);
+        });
+        let submitted = mark.clone();
+        cx.subscribe(&editor, move |this, editor, _: &composer::Submitted, cx| {
+            let text = editor.read(cx).content().trim().to_owned();
+            if !text.is_empty()
+                && let Some(a) = this
+                    .states
+                    .get_mut(&id)
+                    .and_then(|s| s.annotations.iter_mut().find(|a| a.mark == submitted))
+            {
+                a.comment = text;
+            }
+            this.browser.editing = None;
+            this.focus_composer = true;
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&editor, |this, _, _: &composer::Canceled, cx| {
+            this.browser.editing = None;
+            this.focus_composer = true;
+            cx.notify();
+        })
+        .detach();
+        editor.focus_handle(cx).focus(window, cx);
+        self.browser.editing = Some((id, mark, editor));
+        cx.notify();
+    }
+
+    /// Fold the chat's annotations into an outgoing draft and remember which were sent.
+    pub(super) fn attach_annotations(&mut self, id: Uuid, draft: &mut Draft) {
+        let Some(state) = self.states.get_mut(&id) else {
+            return;
+        };
+        if state.annotations.is_empty() {
+            return;
+        }
+        let (text, images) = browser::outgoing(&draft.text, &state.annotations);
+        state.annotations_sent = Some((
+            draft.text.clone(),
+            state.annotations.iter().map(|a| a.mark.clone()).collect(),
+        ));
+        draft.text = text;
+        draft.attachments.extend(images);
+    }
+
+    /// After a send was queued (or failed): drop the annotations that went out. Returns the
+    /// text the user typed, for comparing with the composer.
+    pub(super) fn annotations_enqueued(&mut self, id: Uuid, ok: bool) -> Option<String> {
+        let state = self.states.get_mut(&id)?;
+        let (typed, marks) = state.annotations_sent.take()?;
+        if ok {
+            state.annotations.retain(|a| !marks.contains(&a.mark));
+            if self.browser.list_open == Some(id) && state.annotations.is_empty() {
+                self.browser.list_open = None;
+            }
+            if self.browser.pins_for == Some(id) {
+                self.browser.pins_for = None;
+            }
+        }
+        Some(typed)
+    }
+
+    /// Whether GPUI is drawing something the web view would cover.
+    fn browser_covered(&self, overlays: bool) -> bool {
+        overlays
+            || self.popup.is_some()
+            || self.settings_open
+            || self.management.is_some()
+            || self.browser.resizing
+    }
+
+    /// Show or hide the web view for this frame and keep its pins in step with the chat.
+    pub(super) fn sync_browser(&mut self, overlays: bool, window: &Window, cx: &gpui::App) {
+        let covered = self.browser_covered(overlays);
+        let focus = window.focused(cx);
+        let moved = focus != self.browser.gpui_focus;
+        self.browser.gpui_focus = focus;
+        if let Some(host) = &self.browser.host {
+            host.set_hidden(covered);
+            if moved && self.browser.gpui_focus.is_some() {
+                host.release_focus();
+            }
+        }
+        self.sync_pins();
+    }
+
+    /// A mouse-down outside the web view gives the keys back to GPUI. One over the web view
+    /// is the page's own click, which GPUI sees as well; taking focus then would leave the
+    /// page's comment box unable to receive typing.
+    pub(super) fn browser_pointer_down(&self, position: Option<gpui::Point<gpui::Pixels>>) {
+        if let Some(host) = &self.browser.host
+            && !position.is_some_and(|p| host.covers(p))
+        {
+            host.release_focus();
+        }
+    }
+
+    /// Benchmark focus check: focus the page, then click GPUI. Returns whether the page held
+    /// focus before and after.
+    pub(super) fn browser_focus_check(&self) -> Option<(bool, bool)> {
+        let host = self.browser.host.as_ref()?;
+        host.focus_page();
+        let before = host.focused();
+        self.browser_pointer_down(None);
+        Some((before, host.focused()))
+    }
+
+    /// The widest the pane may be while the chat keeps a usable width beside the sidebar.
+    fn browser_max_width(&self, window_width: f32) -> f32 {
+        let sidebar = if self.session.sidebar_collapsed {
+            SIDEBAR_RAIL_WIDTH
+        } else {
+            SIDEBAR_WIDTH
+        };
+        (window_width - MIN_CHAT_WIDTH - sidebar).max(MIN_WIDTH)
+    }
+
+    pub(super) fn render_browser(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let host = self.browser.host.clone()?;
+        let window_width = f32::from(window.viewport_size().width);
+        if self.browser.width <= 0. {
+            self.browser.width = (window_width * 0.42).max(MIN_WIDTH);
+        }
+        let max = self.browser_max_width(window_width);
+        let width = self.browser.width.clamp(MIN_WIDTH, max);
+        let page = self.browser.page.clone();
+        let count = self
+            .active()
+            .and_then(|id| self.states.get(&id))
+            .map_or(0, |s| s.annotations.len());
+        let nav = |id: &'static str, label: &'static str, enabled: bool| {
+            compact_button(id, label)
+                .flex_shrink_0()
+                .when(!enabled, |b| b.opacity(0.4))
+        };
+        let toolbar = row()
+            .h(px(40.))
+            .flex_shrink_0()
+            .px_2()
+            .gap_1()
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .child(
+                nav("browser-back", "‹", page.can_back).on_click(cx.listener(|this, _, _, _| {
+                    if let Some(host) = &this.browser.host {
+                        host.back();
+                    }
+                })),
+            )
+            .child(
+                nav("browser-forward", "›", page.can_forward).on_click(cx.listener(
+                    |this, _, _, _| {
+                        if let Some(host) = &this.browser.host {
+                            host.forward();
+                        }
+                    },
+                )),
+            )
+            .child(
+                nav("browser-reload", if page.loading { "×" } else { "↻" }, true).on_click(
+                    cx.listener(|this, _, _, _| {
+                        if let Some(host) = &this.browser.host {
+                            host.reload();
+                        }
+                    }),
+                ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(COMPOSER))
+                    .text_size(px(13.))
+                    .children(self.browser.address.clone()),
+            )
+            .child(
+                compact_button(
+                    "browser-annotate",
+                    if self.browser.annotating {
+                        format!("Annotating · {count}")
+                    } else {
+                        "Annotate".into()
+                    },
+                )
+                .flex_shrink_0()
+                .when(self.browser.annotating, |b| {
+                    b.bg(rgb(ACCENT)).text_color(rgb(TEXT))
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.browser.annotating = !this.browser.annotating;
+                    let next = this.next_annotation_number();
+                    if let Some(host) = &this.browser.host {
+                        host.set_annotating(this.browser.annotating, next);
+                    }
+                    this.browser.pins_for = None;
+                    cx.notify();
+                })),
+            )
+            .child(
+                icon_button("browser-close", "close")
+                    .flex_shrink_0()
+                    .on_click(cx.listener(|this, _, _, cx| this.close_browser(cx))),
+            );
+        let notice = self.browser.error.clone().map(|error| {
+            row()
+                .px_3()
+                .py_1()
+                .flex_shrink_0()
+                .bg(rgb(PANEL))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_xs()
+                        .text_color(rgb(DANGER))
+                        .child(error),
+                )
+                .child(
+                    icon_button("browser-dismiss-error", "close")
+                        .size(px(20.))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.browser.error = None;
+                            cx.notify();
+                        })),
+                )
+        });
+        let weak = cx.entity().downgrade();
+        // GPUI paints this area; the web view sits on top of it once placed.
+        let placeholder = div()
+            .flex_1()
+            .min_h(px(0.))
+            .relative()
+            .bg(rgb(BACKGROUND))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(muted(if page.loading { "Loading…" } else { "" })),
+            )
+            .child(
+                gpui::canvas(
+                    move |bounds, window, _| {
+                        let first = !host.placed();
+                        host.set_bounds(bounds);
+                        if first {
+                            // It stays hidden until placed; show it on the next frame.
+                            let weak = weak.clone();
+                            window.on_next_frame(move |_, cx| {
+                                let _ = weak.update(cx, |_, cx| cx.notify());
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            );
+        let divider = div()
+            .id("browser-divider")
+            .w(px(5.))
+            .h_full()
+            .flex_shrink_0()
+            .cursor_col_resize()
+            .border_l_1()
+            .border_color(rgb(BORDER))
+            .hover(|s| s.bg(rgb(PANEL_HOVER)))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.browser.resizing = true;
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            );
+        Some(
+            row()
+                .gap_0()
+                .h_full()
+                .flex_shrink_0()
+                .items_stretch()
+                .child(divider)
+                .child(
+                    div()
+                        .w(px(width))
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .child(toolbar)
+                        .children(notice)
+                        .child(placeholder),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Resize from the divider; called from the window's mouse move.
+    pub(super) fn browser_drag(
+        &mut self,
+        event: &gpui::MouseMoveEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.browser.resizing {
+            return;
+        }
+        if event.pressed_button != Some(gpui::MouseButton::Left) {
+            self.browser.resizing = false;
+            cx.notify();
+            return;
+        }
+        let window_width = f32::from(window.viewport_size().width);
+        let width = window_width - f32::from(event.position.x);
+        let max = self.browser_max_width(window_width);
+        self.browser.width = width.clamp(MIN_WIDTH, max);
+        cx.notify();
+    }
+
+    pub(super) fn browser_drag_end(&mut self, cx: &mut Context<Self>) {
+        if self.browser.resizing {
+            self.browser.resizing = false;
+            cx.notify();
+        }
+    }
+
+    /// The "N annotations" chip and, when expanded, the list, for a chat's composer.
+    pub(super) fn render_annotations(
+        &self,
+        id: Uuid,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let annotations = &self.states.get(&id)?.annotations;
+        if annotations.is_empty() {
+            return None;
+        }
+        let open = self.browser.list_open == Some(id);
+        let saving = annotations
+            .iter()
+            .any(|a| self.browser.saving.contains(&a.mark));
+        let chip = compact_button(
+            element_id("annotations-chip", id),
+            format!(
+                "{}{}",
+                browser::annotation_count_label(annotations.len()),
+                if saving { " · saving…" } else { "" }
+            ),
+        )
+        .flex_shrink_0()
+        .bg(rgb(PANEL_HOVER))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.browser.list_open = if this.browser.list_open == Some(id) {
+                None
+            } else {
+                Some(id)
+            };
+            cx.notify();
+        }));
+        let mut list = div()
+            .id(element_id("annotation-list", id))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .max_h(px(196.))
+            .overflow_y_scroll();
+        if open {
+            for a in annotations {
+                let mark = a.mark.clone();
+                let edit_mark = a.mark.clone();
+                let editing = self
+                    .browser
+                    .editing
+                    .as_ref()
+                    .filter(|(chat, m, _)| *chat == id && *m == a.mark)
+                    .map(|(_, _, editor)| editor.clone());
+                let comment = match editing {
+                    Some(editor) => div()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(FOCUS))
+                        .text_size(px(13.))
+                        .child(editor)
+                        .into_any_element(),
+                    None => div()
+                        .text_size(px(13.))
+                        .child(a.comment.clone())
+                        .into_any_element(),
+                };
+                list = list.child(
+                    row()
+                        .flex_shrink_0()
+                        .items_start()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgb(PANEL))
+                        .child(
+                            div()
+                                .w(px(64.))
+                                .h(px(44.))
+                                .flex_shrink_0()
+                                .rounded_sm()
+                                .bg(rgb(PANEL_HOVER))
+                                .children(
+                                    a.image.as_ref().and_then(|i| i.preview_path.clone()).map(
+                                        |path| {
+                                            thumbnail(
+                                                element_id("annotation-thumb", &a.mark),
+                                                path,
+                                                64.,
+                                                44.,
+                                            )
+                                        },
+                                    ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(div().text_xs().text_color(rgb(MUTED)).truncate().child(
+                                    format!("{} · {} · {}", a.number, a.label(), a.excerpt()),
+                                ))
+                                .child(comment),
+                        )
+                        .child(
+                            icon_button(element_id("edit-annotation", &a.mark), "pencil")
+                                .size(px(22.))
+                                .flex_shrink_0()
+                                .tooltip(hint("Edit comment"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.edit_annotation(id, edit_mark.clone(), window, cx)
+                                })),
+                        )
+                        .child(
+                            icon_button(element_id("delete-annotation", &a.mark), "trash")
+                                .size(px(22.))
+                                .flex_shrink_0()
+                                .tooltip(hint("Delete annotation"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.delete_annotation(id, &mark, cx)
+                                })),
+                        ),
+                );
+            }
+        }
+        // Never shrinks into the editor below it; a long list scrolls inside its own box.
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .flex_shrink_0()
+                .child(row().child(chip))
+                .when(open, |column| column.child(list))
+                .into_any_element(),
+        )
+    }
+}
+
+/// What the address field shows for `url`: empty for the blank start page.
+fn shown_address(url: &str) -> String {
+    if url == browser::START_PAGE {
+        String::new()
+    } else {
+        url.to_owned()
+    }
+}
+
+/// Put a sent (or failed) message back in the composer for a retry: the typed text and every
+/// attachment, images included, but not the browser comments block, which is kept aside in
+/// `retry_comments` and added back on send.
+pub(super) fn restore_sent_draft(state: &mut ChatViewState, mut draft: Draft, cx: &mut gpui::App) {
+    let typed = browser::split_comments(&draft.text).0.len();
+    state.retry_comments = (typed < draft.text.len()).then(|| {
+        let block = draft.text.split_off(typed);
+        let images = draft
+            .attachments
+            .iter()
+            .filter(|a| a.name.starts_with("Browser comment "))
+            .map(|a| a.id.clone())
+            .collect();
+        (block, images)
+    });
+    draft.selection_start = draft.selection_start.min(typed);
+    draft.selection_end = draft.selection_end.min(typed);
+    state.attachments = draft.attachments.clone();
+    state.composer.update(cx, |s, cx| s.load_draft(&draft, cx));
+}
+
+/// The text to send for `draft`: with a restored message's comments block put back while
+/// any of its images are still attached and no new annotations were made.
+pub(super) fn with_retry_comments(state: &ChatViewState, draft: &Draft) -> String {
+    match &state.retry_comments {
+        Some((block, images))
+            if state.annotations.is_empty()
+                && draft.attachments.iter().any(|a| images.contains(&a.id)) =>
+        {
+            format!("{}{block}", draft.text)
+        }
+        _ => draft.text.clone(),
+    }
+}

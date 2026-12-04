@@ -1,7 +1,9 @@
 use std::{collections::HashSet, path::PathBuf};
 
 use async_trait::async_trait;
-use smaller_talk_application::{AttachmentStorage, ExecutionError};
+use smaller_talk_application::{
+    AttachmentStorage, ExecutionError, IMAGE_ATTACHMENT_LIMIT, ImageSlot,
+};
 use smaller_talk_domain::Attachment;
 use uuid::Uuid;
 
@@ -16,6 +18,16 @@ impl LocalAttachments {
 
 #[async_trait]
 impl AttachmentStorage for LocalAttachments {
+    fn reserve_png(&self) -> Option<ImageSlot> {
+        std::fs::create_dir_all(&self.root).ok()?;
+        let id = Uuid::new_v4().to_string();
+        Some(ImageSlot {
+            path: self.root.join(format!("{id}.png")),
+            preview_path: self.root.join(format!("{id}.thumb.png")),
+            id,
+        })
+    }
+
     async fn import(&self, paths: Vec<PathBuf>) -> Result<Vec<Attachment>, ExecutionError> {
         if paths.len() > 100 {
             return Err(ExecutionError::new("Attach at most 100 files to a message"));
@@ -62,7 +74,7 @@ impl AttachmentStorage for LocalAttachments {
                 };
                 let image = mime.starts_with("image/");
                 let limit = if image {
-                    10 * 1024 * 1024
+                    IMAGE_ATTACHMENT_LIMIT
                 } else {
                     50 * 1024 * 1024
                 };

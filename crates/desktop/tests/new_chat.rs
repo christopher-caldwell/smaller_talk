@@ -77,6 +77,7 @@ async fn first_send_atomically_creates_one_named_chat_with_settings_and_queued_c
         chat_id: id,
         preferences: draft.preferences.clone(),
         draft: draft.draft.clone(),
+        title: None,
     };
     let service = ChatService::new(db.clone(), db.clone()).with_setup_writes(db.clone());
     let chat = service.start_chat(input.clone()).await.unwrap();
@@ -127,6 +128,7 @@ async fn project_draft_and_first_send_keep_the_project_and_working_folder_after_
             chat_id: id,
             preferences: draft.preferences.clone(),
             draft: draft.draft.clone(),
+            title: None,
         })
         .await
         .unwrap();
@@ -161,6 +163,7 @@ async fn whitespace_first_send_creates_nothing_but_attachment_only_input_is_vali
             text: " \n\t ".into(),
             ..Default::default()
         },
+        title: None,
     };
     assert!(matches!(
         service.start_chat(input.clone()).await,
@@ -200,9 +203,30 @@ async fn failed_settings_or_queue_write_rolls_back_creation_and_keeps_the_unsent
             chat_id: Uuid::parse_str(&draft.id).unwrap(),
             preferences: draft.preferences,
             draft: draft.draft,
+            title: None,
         };
         assert!(service.start_chat(input).await.is_err());
         assert!(db.list_chats().await.unwrap().is_empty());
         assert_eq!(db.session().await.unwrap(), session);
     }
+}
+
+#[tokio::test]
+async fn a_title_hint_names_the_chat_instead_of_the_message() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = store(&temp.path().join("db.sqlite3")).await;
+    let service = ChatService::new(db.clone(), db.clone()).with_setup_writes(db.clone());
+    let chat = service
+        .start_chat(StartChatInput {
+            chat_id: Uuid::new_v4(),
+            preferences: ChatPreferences::default(),
+            draft: Draft {
+                text: "# Browser comments:\n\n## User Comment 1\nComment:\nMake it bigger\n".into(),
+                ..Default::default()
+            },
+            title: Some("Make it bigger".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(chat.title, "Make it bigger");
 }

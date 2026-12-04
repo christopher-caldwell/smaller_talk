@@ -1,4 +1,5 @@
 mod benchmark;
+mod browser;
 mod composer;
 mod interactions;
 mod markdown;
@@ -52,10 +53,35 @@ actions!(
         ClosePane,
         ToggleSidebar,
         SearchChats,
-        OpenSettings
+        OpenSettings,
+        ToggleBrowser
     ]
 );
 struct Root(gpui::Entity<shell::ChatsView>);
+
+/// The app menu. The browser item exists only while its setting is on.
+pub(crate) fn set_menus(cx: &mut App, browser: bool) {
+    let mut items = vec![
+        MenuItem::action("Settings…", OpenSettings),
+        MenuItem::separator(),
+        MenuItem::action("New Chat", NewChat),
+        MenuItem::action("Search Chats", SearchChats),
+        MenuItem::action("Toggle Sidebar", ToggleSidebar),
+    ];
+    if browser {
+        items.push(MenuItem::action("Toggle Browser", ToggleBrowser));
+    }
+    items.extend([
+        MenuItem::action("Close Tab", CloseTab),
+        MenuItem::separator(),
+        MenuItem::action("Quit Smaller Talk", Quit),
+    ]);
+    cx.set_menus(vec![Menu {
+        name: "Smaller Talk".into(),
+        disabled: false,
+        items,
+    }]);
+}
 impl Global for Root {}
 
 fn open_window(cx: &mut App) {
@@ -312,21 +338,13 @@ fn main() -> anyhow::Result<()> {
             KeyBinding::new("cmd-shift-bracketleft", PreviousTab, None),
             KeyBinding::new("cmd-b", ToggleSidebar, None),
             KeyBinding::new("cmd-f", SearchChats, None),
+            // Handled only while the browser setting is on.
+            KeyBinding::new("cmd-shift-b", ToggleBrowser, None),
         ]);
-        cx.set_menus(vec![Menu {
-            name: "Smaller Talk".into(),
-            disabled: false,
-            items: vec![
-                MenuItem::action("Settings…", OpenSettings),
-                MenuItem::separator(),
-                MenuItem::action("New Chat", NewChat),
-                MenuItem::action("Search Chats", SearchChats),
-                MenuItem::action("Toggle Sidebar", ToggleSidebar),
-                MenuItem::action("Close Tab", CloseTab),
-                MenuItem::separator(),
-                MenuItem::action("Quit Smaller Talk", Quit),
-            ],
-        }]);
+        set_menus(
+            cx,
+            app_settings.browser_enabled && browser::host::supported(),
+        );
         let view = cx.new(|cx| {
             shell::ChatsView::new(
                 services,

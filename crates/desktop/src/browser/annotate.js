@@ -199,11 +199,19 @@
       hide(hover);
     }
     function reposition() {
+      var pins = [];
       saved.forEach(function (m) {
         var r = m.el && m.el.isConnected ? rectOf(m.el) : {
           x: m.page.x - window.scrollX, y: m.page.y - window.scrollY, w: m.page.w, h: m.page.h
         };
         place(m.node, r);
+        // Annotations that share a corner get their pins side by side, not stacked.
+        var at = { x: r.x, y: r.y };
+        while (pins.some(function (p) {
+          return Math.abs(p.x - at.x) < 20 && Math.abs(p.y - at.y) < 20;
+        })) at.x += 22;
+        pins.push(at);
+        m.pin.style.left = (at.x - r.x - 11) + 'px';
       });
     }
     function label(m, n) {
@@ -365,6 +373,7 @@
           return true;
         });
         api.setNext(n);
+        reposition();
         return saved.length;
       }
     };

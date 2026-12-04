@@ -168,8 +168,12 @@ impl ChatsView {
         self.browser.annotating = false;
         self.browser.resizing = false;
         self.browser.pins_for = None;
-        // Close discards the page: the next open starts blank.
-        self.browser.page = PageState::default();
+        // Close discards the page but remembers its address (in memory only), so the next
+        // open reloads it.
+        self.browser.page = PageState {
+            url: std::mem::take(&mut self.browser.page.url),
+            ..Default::default()
+        };
         self.browser.error = None;
         // The address editor is ours, not WebKit's, but nothing needs it while closed.
         self.browser.address = None;

@@ -187,6 +187,13 @@ impl ChatsView {
             return;
         };
         match event {
+            HostEvent::Committed => {
+                // The blank start page would only paint the pane white.
+                let url = host.state().url;
+                if !url.is_empty() && url != crate::browser::START_PAGE {
+                    host.mark_committed();
+                }
+            }
             HostEvent::Navigated => {
                 let page = host.state();
                 if page.url != self.browser.page.url
@@ -505,6 +512,16 @@ impl ChatsView {
         Some((before, host.focused()))
     }
 
+    /// The widest the pane may be while the chat keeps a usable width beside the sidebar.
+    fn browser_max_width(&self, window_width: f32) -> f32 {
+        let sidebar = if self.session.sidebar_collapsed {
+            SIDEBAR_RAIL_WIDTH
+        } else {
+            SIDEBAR_WIDTH
+        };
+        (window_width - MIN_CHAT_WIDTH - sidebar).max(MIN_WIDTH)
+    }
+
     pub(super) fn render_browser(
         &mut self,
         window: &mut Window,
@@ -515,7 +532,7 @@ impl ChatsView {
         if self.browser.width <= 0. {
             self.browser.width = (window_width * 0.42).max(MIN_WIDTH);
         }
-        let max = (window_width - MIN_CHAT_WIDTH - SIDEBAR_RAIL_WIDTH).max(MIN_WIDTH);
+        let max = self.browser_max_width(window_width);
         let width = self.browser.width.clamp(MIN_WIDTH, max);
         let page = self.browser.page.clone();
         let count = self
@@ -709,7 +726,7 @@ impl ChatsView {
         }
         let window_width = f32::from(window.viewport_size().width);
         let width = window_width - f32::from(event.position.x);
-        let max = (window_width - MIN_CHAT_WIDTH - SIDEBAR_RAIL_WIDTH).max(MIN_WIDTH);
+        let max = self.browser_max_width(window_width);
         self.browser.width = width.clamp(MIN_WIDTH, max);
         cx.notify();
     }

@@ -59,6 +59,8 @@ const STORE: &str = "6F1D2C3A-4B5E-4F60-8A7B-9C0D1E2F3A4B";
 
 /// What the page tells the shell. Sent on the main thread.
 pub(crate) enum HostEvent {
+    /// The first bytes of a page arrived and it is about to show.
+    Committed,
     /// The page, title or history changed; re-read `WebHost::state`.
     Navigated,
     /// A navigation finished: the annotation script must be injected again if the mode is on.
@@ -127,6 +129,7 @@ define_class!(
 
         #[unsafe(method(webView:didCommitNavigation:))]
         fn did_commit(&self, _web: &WKWebView, _navigation: Option<&WKNavigation>) {
+            self.send(HostEvent::Committed);
             self.send(HostEvent::Navigated);
         }
 
@@ -199,6 +202,8 @@ pub(crate) struct WebHost {
     /// Where the web view sits in GPUI window coordinates.
     bounds: Cell<Option<Bounds<Pixels>>>,
     hidden: Cell<bool>,
+    /// Whether any page has started to show. Until then the view would paint plain white.
+    committed: Cell<bool>,
 }
 
 impl WebHost {
@@ -262,6 +267,7 @@ impl WebHost {
             frame: Cell::new(None),
             bounds: Cell::new(None),
             hidden: Cell::new(true),
+            committed: Cell::new(false),
         };
         this.load(url);
         Ok(this)
@@ -342,6 +348,11 @@ impl WebHost {
         !self.hidden.get() && self.bounds.get().is_some_and(|b| b.contains(&point))
     }
 
+    /// The first page has started to show, so the view may appear.
+    pub fn mark_committed(&self) {
+        self.committed.set(true);
+    }
+
     /// Whether the view has been given a frame yet.
     pub fn placed(&self) -> bool {
         self.frame.get().is_some()
@@ -350,7 +361,7 @@ impl WebHost {
     /// Hide while GPUI draws something that would overlap the pane: GPUI cannot draw over
     /// the web view. Hiding a focused web view returns keyboard focus to GPUI.
     pub fn set_hidden(&self, hidden: bool) {
-        let hidden = hidden || self.frame.get().is_none();
+        let hidden = hidden || self.frame.get().is_none() || !self.committed.get();
         if self.hidden.replace(hidden) == hidden {
             return;
         }

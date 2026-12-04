@@ -47,6 +47,8 @@ pub(crate) enum Target {
         rect: [f64; 4],
         /// Selector and text of the elements the area covers.
         contains: Vec<(String, String)>,
+        /// Selector and opening tag of the closest element holding all of them.
+        container: (String, String),
     },
 }
 
@@ -117,6 +119,7 @@ impl Annotation {
                         rect["w"].as_f64()?,
                         rect["h"].as_f64()?,
                     ],
+                    container: (capped("container", 600), capped("containerHtml", 500)),
                     contains: value["contains"]
                         .as_array()
                         .map(|items| {
@@ -257,7 +260,11 @@ pub(crate) fn comments_block(annotations: &[Annotation]) -> String {
                     ));
                 }
             }
-            Target::Area { rect, contains } => {
+            Target::Area {
+                rect,
+                contains,
+                container,
+            } => {
                 out.push_str("Target: \"Selected browser region\"\nTarget path: browser region\n");
                 out.push_str(&format!(
                     "Area rectangle: x={}, y={}, width={}, height={}\n",
@@ -271,6 +278,13 @@ pub(crate) fn comments_block(annotations: &[Annotation]) -> String {
                     for (selector, text) in contains {
                         out.push_str(&format!("- {} {text:?}\n", one_line(selector)));
                     }
+                }
+                if !container.0.is_empty() {
+                    out.push_str(&format!(
+                        "Their container: {}\nContainer HTML: {}\n",
+                        one_line(&container.0),
+                        one_line(&container.1)
+                    ));
                 }
                 if a.image.is_some() {
                     out.push_str(&format!(
@@ -500,6 +514,7 @@ Test note two: tighten this area
             r##"{"id":"m2","n":2,"kind":"area","url":"https://a.test/x","viewport":{"w":375,"h":812},
             "rect":{"x":1,"y":2,"w":3,"h":4},
             "contains":[{"selector":"p#one","text":"First"},{"selector":"a.cta","text":""}],
+            "container":"div.row","containerHtml":"<div class=\"row sm:flex-row\">",
             "comment":"tidy"}"##,
         )
         .unwrap();
@@ -513,6 +528,7 @@ Test note two: tighten this area
             "Target box: x=10, y=20, width=300, height=40",
             "Target computed styles (pointer over it): display: inline; color: rgb(1, 2, 3)",
             "Elements in the area:\n- p#one \"First\"\n- a.cta \"\"",
+            "Their container: div.row\nContainer HTML: <div class=\"row sm:flex-row\">",
         ] {
             assert!(block.contains(line), "missing {line:?} in:\n{block}");
         }

@@ -137,13 +137,16 @@
     // The element's own markup: its opening tag in full, its content cut short. Values the
     // user typed are not attributes, so they are not included; a password or hidden input's
     // value attribute is removed.
-    function markup(el) {
+    function openTag(el) {
       var html = el.outerHTML || '';
       var open = html.slice(0, html.indexOf('>') + 1).replace(/\s+/g, ' ');
       if (el.localName === 'input' && /^(password|hidden)$/i.test(el.getAttribute('type') || '')) {
         open = open.replace(/\svalue=("[^"]*"|'[^']*'|[^\s>]*)/i, ' value="…"');
       }
-      if (open.length > 400) open = open.slice(0, 400) + '…>';
+      return open.length > 400 ? open.slice(0, 400) + '…>' : open;
+    }
+    function markup(el) {
+      var open = openTag(el);
       var inner = clean(el.innerHTML, 300);
       if ((el.innerHTML || '').replace(/\s+/g, ' ').trim().length > 300) inner += '…';
       return inner ? open + inner + '</' + el.localName + '>' : open;
@@ -176,11 +179,21 @@
           if (el && found.indexOf(el) < 0) found.push(el);
         }
       }
-      return found.filter(function (el) {
+      var leaves = found.filter(function (el) {
         return !found.some(function (other) { return other !== el && el.contains(other); });
-      }).slice(0, 8).map(function (el) {
-        return { selector: selector(el), text: textOf(el, 60) };
       });
+      // The closest element that holds everything the area covers: its classes usually carry
+      // the layout (gap, direction) a comment about spacing is really about.
+      var holder = leaves.length ? leaves[0].parentElement : null;
+      while (holder && !leaves.every(function (el) { return holder.contains(el); })) {
+        holder = holder.parentElement;
+      }
+      return {
+        items: leaves.slice(0, 8).map(function (el) {
+          return { selector: selector(el), text: textOf(el, 60) };
+        }),
+        holder: holder
+      };
     }
     function showInput(r) {
       var left = Math.max(4, Math.min(r.x, window.innerWidth - 244));
@@ -268,7 +281,12 @@
         }
       } else {
         message.rect = { x: p.rect.x, y: p.rect.y, w: p.rect.w, h: p.rect.h };
-        message.contains = within(p.rect);
+        var inside = within(p.rect);
+        message.contains = inside.items;
+        if (inside.holder) {
+          message.container = selector(inside.holder);
+          message.containerHtml = openTag(inside.holder);
+        }
       }
       message.comment = comment;
       cancel();

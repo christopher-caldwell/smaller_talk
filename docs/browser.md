@@ -39,7 +39,7 @@ The block follows ChatGPT's browser-comment format and adds what an agent needs 
 - its box in the viewport;
 - a few computed styles (display, position, font, colors, margin, padding, radius), read while the pointer is over it, so hover styles apply.
 
-An area gets its rectangle and the selector and text of up to eight elements inside it.
+An area gets its rectangle and the selector and text of up to eight elements inside it. It also gets the selector and opening tag of the closest element that holds all of them, whose classes usually carry the layout a comment about spacing refers to.
 
 Clicking a shape inside an `<svg>` selects the svg, and an icon inside a link or button selects that link or button. Elements inside open shadow roots can be selected; a closed shadow root is selected as its host, and a frame as the frame element with the address it shows. The value of a password or hidden input is left out of the markup. Every page-supplied string is length-capped and kept on one line.
 

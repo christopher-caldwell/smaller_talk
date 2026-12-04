@@ -369,7 +369,108 @@ impl ChatsView {
             );
             body = body.child(content);
         }
-        for file in files {
+        // Images are small tiles in one row; clicking one shows it larger below the row.
+        let mut files = files;
+        files.sort_by(|a, b| (a.name.len(), &a.name).cmp(&(b.name.len(), &b.name)));
+        let expanded = self.states[&chat].expanded_image.clone();
+        let (images, others): (Vec<_>, Vec<_>) =
+            files.into_iter().partition(|f| f.preview_path.is_some());
+        if !images.is_empty() {
+            let mut tiles = row().flex_wrap().max_w_full();
+            if message.role == MessageRole::User {
+                tiles = tiles.justify_end();
+            }
+            for file in &images {
+                let Some(path) = file.preview_path.clone() else {
+                    continue;
+                };
+                let key = (message.id, file.id.clone());
+                let open = expanded.as_ref() == Some(&key);
+                tiles = tiles.child(
+                    div()
+                        .id(element_id(
+                            "sent-image",
+                            format!("{}:{}", message.id, file.id),
+                        ))
+                        .flex_shrink_0()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(if open { rgb(ACCENT) } else { quiet_border() })
+                        .bg(rgb(PANEL))
+                        .overflow_hidden()
+                        .cursor_pointer()
+                        .tooltip(hint(format!(
+                            "{} · {} KiB",
+                            file.name,
+                            file.byte_len.div_ceil(1024)
+                        )))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(state) = this.states.get_mut(&chat) {
+                                state.expanded_image = (state.expanded_image.as_ref()
+                                    != Some(&key))
+                                .then(|| key.clone());
+                            }
+                            cx.notify();
+                        }))
+                        .child(thumbnail(
+                            element_id("sent-image-cache", format!("{}:{}", message.id, file.id)),
+                            path,
+                            100.,
+                            100.,
+                        )),
+                );
+            }
+            body = body.child(tiles);
+            if let Some(file) = images.iter().find(|f| {
+                expanded
+                    .as_ref()
+                    .is_some_and(|e| e.0 == message.id && e.1 == f.id)
+            }) {
+                let key = (message.id, file.id.clone());
+                body = body.child(
+                    div()
+                        .id(element_id(
+                            "sent-image-large",
+                            format!("{}:{}", message.id, file.id),
+                        ))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .max_w_full()
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(state) = this.states.get_mut(&chat)
+                                && state.expanded_image.as_ref() == Some(&key)
+                            {
+                                state.expanded_image = None;
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            // The full image is decoded only while it is shown.
+                            gpui::image_cache(gpui::retain_all(element_id(
+                                "sent-image-large-cache",
+                                format!("{}:{}", message.id, file.id),
+                            )))
+                            .child(
+                                gpui::img(file.path.clone())
+                                    .max_w_full()
+                                    .max_h(px(480.))
+                                    .rounded_md()
+                                    .object_fit(gpui::ObjectFit::Contain),
+                            ),
+                        )
+                        .child(format!(
+                            "{} · {} KiB",
+                            file.name,
+                            file.byte_len.div_ceil(1024)
+                        )),
+                );
+            }
+        }
+        for file in others {
             body = body.child(
                 div()
                     .max_w(px(360.))
@@ -381,19 +482,8 @@ impl ChatsView {
                     .border_1()
                     .border_color(quiet_border())
                     .bg(rgb(PANEL))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
                     .text_size(px(12.))
                     .text_color(rgb(MUTED))
-                    .when_some(file.preview_path.clone(), |chip, path| {
-                        chip.child(thumbnail(
-                            element_id("sent-image-cache", format!("{}:{}", message.id, file.id)),
-                            path,
-                            160.,
-                            120.,
-                        ))
-                    })
                     .child(format!(
                         "{} · {} KiB",
                         file.name,

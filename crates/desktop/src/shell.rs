@@ -79,6 +79,8 @@ pub(crate) struct ChatViewState {
     pub error: Option<String>,
     pub error_details: bool,
     pub copied: Option<Uuid>,
+    /// The sent image shown large in the transcript: (message, attachment).
+    pub expanded_image: Option<(Uuid, String)>,
     pub copied_code: Option<(Uuid, usize)>,
     pub pending: Option<PendingInteraction>,
     pub submitted: Option<Draft>,
@@ -906,6 +908,7 @@ impl ChatsView {
                     error: None,
                     error_details: false,
                     copied: None,
+                    expanded_image: None,
                     copied_code: None,
                     pending: None,
                     submitted: None,

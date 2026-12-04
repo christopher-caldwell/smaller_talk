@@ -206,10 +206,18 @@
         };
         place(m.node, r);
         // Annotations that share a corner get their pins side by side, not stacked.
-        var at = { x: r.x, y: r.y };
-        while (pins.some(function (p) {
-          return Math.abs(p.x - at.x) < 20 && Math.abs(p.y - at.y) < 20;
-        })) at.x += 22;
+        // They step right, or left where the viewport's right edge is in the way.
+        var at = { x: r.x, y: r.y }, max = window.innerWidth - 11;
+        function taken(x) {
+          return pins.some(function (p) {
+            return Math.abs(p.x - x) < 20 && Math.abs(p.y - at.y) < 20;
+          });
+        }
+        while (taken(at.x) && at.x + 22 <= max) at.x += 22;
+        if (taken(at.x)) {
+          at.x = r.x;
+          while (taken(at.x) && at.x - 22 >= 11) at.x -= 22;
+        }
         pins.push(at);
         m.pin.style.left = (at.x - r.x - 11) + 'px';
       });
@@ -320,6 +328,8 @@
       showInput(pending.rect);
     }
     function onClick(e) { if (e.isTrusted && !ours(e)) block(e); }
+    // The pointer left the page: nothing is under it any more.
+    function onOut(e) { if (e.isTrusted && !e.relatedTarget && !pending && !down) hide(hover); }
     function onPointer(e) { if (e.isTrusted && !ours(e)) e.stopImmediatePropagation(); }
     function onKey(e) {
       if (!e.isTrusted) return;
@@ -337,6 +347,7 @@
 
     var modal = [
       ['mousedown', onDown], ['mousemove', onMove], ['mouseup', onUp],
+      ['mouseout', onOut],
       ['click', onClick], ['dblclick', onClick], ['auxclick', onClick], ['contextmenu', onClick],
       ['pointerdown', onPointer], ['pointerup', onPointer], ['pointermove', onPointer],
       ['keydown', onKey], ['keyup', onKey], ['keypress', onKey]

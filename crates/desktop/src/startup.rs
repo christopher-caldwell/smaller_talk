@@ -13,6 +13,13 @@ pub fn database_path() -> anyhow::Result<PathBuf> {
     Ok(PathBuf::from(home).join("Library/Application Support/SmallerTalk/chats.sqlite3"))
 }
 
+/// The shell that commands run from a reply use.
+pub fn login_shell() -> PathBuf {
+    std::env::var_os("SHELL")
+        .filter(|shell| !shell.is_empty())
+        .map_or_else(|| PathBuf::from("/bin/zsh"), PathBuf::from)
+}
+
 pub fn codex_executable() -> PathBuf {
     resolve_codex_executable_from(
         std::env::var_os("SMALLER_TALK_CODEX_BIN"),

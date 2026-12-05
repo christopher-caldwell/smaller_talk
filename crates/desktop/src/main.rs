@@ -4,6 +4,7 @@ mod composer;
 mod interactions;
 mod markdown;
 mod rich_text;
+mod run;
 mod selection;
 mod shell;
 mod startup;
@@ -303,6 +304,10 @@ fn main() -> anyhow::Result<()> {
             "git".into(),
             "gh".into(),
         )),
+        runner: Arc::new(smaller_talk_infrastructure::PtyCommandRunner::new(
+            runtime.handle().clone(),
+            startup::login_shell(),
+        )),
         launch_folder: std::env::current_dir()?,
         chats,
         conversation,
@@ -364,7 +369,11 @@ fn main() -> anyhow::Result<()> {
         cx.set_global(Root(view));
         let root = cx.global::<Root>().0.clone();
         cx.on_app_quit(move |cx| {
-            let receiver = root.update(cx, |view, cx| view.persist_all(cx));
+            let receiver = root.update(cx, |view, cx| {
+                // First, and at once: nothing else ends them with the app.
+                view.kill_commands();
+                view.persist_all(cx)
+            });
             async move {
                 let _ = receiver.await;
             }

@@ -37,6 +37,16 @@ impl ChatsView {
         }
     }
 
+    /// Command run milestones, for the commands scenario.
+    pub(super) fn benchmark_command_event(&self, chat: Uuid, event: &str, detail: Value) {
+        if let Some(benchmark) = &self.benchmark {
+            benchmark.log.emit(
+                &format!("command_{event}"),
+                json!({"chat_id":chat.to_string(),"detail":detail}),
+            );
+        }
+    }
+
     pub(crate) fn attach_benchmark(&mut self, session: Session, cx: &mut Context<Self>) {
         let Session { log, mut commands } = session;
         self.benchmark = Some(State {

@@ -15,9 +15,11 @@ mod panes;
 mod polish;
 mod repository;
 mod rewriting;
+mod run_blocks;
 mod settings;
 mod skills;
 use polish::*;
+pub(crate) use run_blocks::RunBlock;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -56,6 +58,7 @@ pub struct Services {
     pub settings: Arc<SettingsService>,
     pub providers: Arc<dyn ProviderControl>,
     pub repositories: Arc<dyn RepositoryReader>,
+    pub runner: Arc<dyn CommandRunner>,
     pub launch_folder: PathBuf,
     pub chats: Arc<ChatService>,
     pub conversation: Arc<ConversationService>,
@@ -111,6 +114,10 @@ pub(crate) struct ChatViewState {
     pub delegations: ChatDelegations,
     /// Runs whose report is open.
     pub expanded_runs: HashSet<String>,
+    /// Commands run from replies, kept until the app quits or the chat is deleted.
+    pub runs: HashMap<crate::run::RunKey, run_blocks::CommandRun>,
+    /// The commands in the original text of responses shown shortened.
+    pub run_sources: HashMap<Uuid, (String, Arc<[crate::run::Candidate]>)>,
 }
 
 impl ChatViewState {
@@ -248,6 +255,8 @@ enum UiEvent {
     SettingsResult(Uuid, ChatPreferences, Result<(), String>),
     ExecutionPreferences(Uuid, ChatPreferences),
     BindingReloaded(Uuid, Option<ExecutionBinding>),
+    Command(Uuid, crate::run::RunKey, u64, RunEvent),
+    CommandResultQueued(Uuid, crate::run::RunKey, u64, Result<(), String>),
 }
 
 pub struct ChatsView {
@@ -265,6 +274,8 @@ pub struct ChatsView {
     activity_generation: u64,
     project_activity: BTreeMap<Uuid, chrono::DateTime<chrono::Utc>>,
     benchmark: Option<benchmark::State>,
+    /// Numbers command runs, so that a replaced run's late events are ignored.
+    runs_started: u64,
     browser: browser_pane::BrowserUi,
     /// The sent image shown large over the window: (file, caption).
     pub(crate) lightbox: Option<(std::path::PathBuf, String)>,
@@ -574,6 +585,7 @@ impl ChatsView {
             project_activity: Default::default(),
             activity_generation: 0,
             benchmark: None,
+            runs_started: 0,
             browser: Default::default(),
             lightbox: None,
             instructions: instructions::InstructionUi::new(cx),
@@ -939,6 +951,8 @@ impl ChatsView {
                     retry_comments: None,
                     delegations: ChatDelegations::default(),
                     expanded_runs: HashSet::new(),
+                    runs: HashMap::new(),
+                    run_sources: HashMap::new(),
                 },
             );
         }
@@ -1418,10 +1432,15 @@ impl ChatsView {
             }
             UiEvent::Search(_, _) => {}
             UiEvent::Started(id, draft, result) => self.started_chat(id, draft, result, cx),
+            UiEvent::Command(chat, key, id, event) => self.command_event(chat, key, id, event, cx),
+            UiEvent::CommandResultQueued(chat, key, id, result) => {
+                self.command_result_queued(chat, key, id, result)
+            }
             UiEvent::Deleted(id) => {
                 self.refresh_project_activity();
                 self.search_changed(cx);
                 self.chats.retain(|c| c.id != id);
+                self.kill_chat_commands(id);
                 // Deletion already removed the persisted draft; do not save it on close.
                 self.release_response_display(id);
                 self.states.remove(&id);
@@ -1566,18 +1585,20 @@ impl ChatsView {
                     if completed {
                         self.maybe_shorten_latest(id, cx);
                     }
-                    if !self.session.open_tabs.contains(&id.to_string()) {
-                        self.release_response_display(id);
-                    }
-                    if !self.session.open_tabs.contains(&id.to_string())
-                        && let Some(state) = self.states.get_mut(&id)
-                    {
+                }
+                // A running command keeps a closed chat's transcript until it ends.
+                if !self.session.open_tabs.contains(&id.to_string())
+                    && self.states.get(&id).is_some_and(|s| !s.command_running())
+                {
+                    self.release_response_display(id);
+                    if let Some(state) = self.states.get_mut(&id) {
                         state.messages.clear();
                         state.list.reset(0);
                         state.files.clear();
                         state.rich.clear();
                         state.selection.borrow_mut().clear();
                         state.horizontal.clear();
+                        state.run_sources.clear();
                         state.markdown = MarkdownCache::default();
                         state.loaded = false;
                     }
@@ -1640,8 +1661,11 @@ impl ChatsView {
             }
             ConversationEvent::UserMessage(message) => {
                 self.previews.entry(id).or_insert_with(|| {
-                    let (text, _) = crate::browser::split_comments(&message.body);
-                    display_title("Untitled", Some(text))
+                    let text = match crate::run::parse_result(&message.body) {
+                        Some(result) => result.label(),
+                        None => crate::browser::split_comments(&message.body).0.to_owned(),
+                    };
+                    display_title("Untitled", Some(&text))
                 });
                 dismiss_deferred(state);
                 state.submitted_user = Some(message.id);
@@ -1895,13 +1919,15 @@ impl ChatsView {
     /// Drop an idle chat's loaded transcript and display state; it reloads when shown again.
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     fn release_transcript(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        if self.states.get(&id).is_some_and(|s| s.activity.is_none()) {
+        // A running command keeps its chat's transcript, so its panel has a row.
+        let idle = |s: &ChatViewState| s.activity.is_none() && !s.command_running();
+        if self.states.get(&id).is_some_and(idle) {
             self.release_response_display(id);
         }
         #[cfg(target_os = "macos")]
         let mut reclaim_memory = false;
         if let Some(state) = self.states.get_mut(&id)
-            && state.activity.is_none()
+            && idle(state)
         {
             #[cfg(target_os = "macos")]
             {
@@ -1915,6 +1941,7 @@ impl ChatsView {
             state.files.clear();
             state.markdown = MarkdownCache::default();
             state.horizontal.clear();
+            state.run_sources.clear();
             state.loaded = false;
         }
         #[cfg(target_os = "macos")]

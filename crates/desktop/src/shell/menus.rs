@@ -255,7 +255,10 @@ impl ChatsView {
                 }
             }
             Popup::Chat(id) => {
-                let busy = self.states.get(&id).is_some_and(|s| s.activity.is_some());
+                let busy = self
+                    .states
+                    .get(&id)
+                    .is_some_and(|s| s.activity.is_some() || s.command_running());
                 let eligible = self.archive_eligible(id);
                 content =
                     content.child(

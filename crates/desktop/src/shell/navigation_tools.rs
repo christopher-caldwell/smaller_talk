@@ -93,6 +93,7 @@ impl ChatsView {
             && !self.command_pending.contains(&id)
             && self.states.get(&id).is_none_or(|s| {
                 s.activity.is_none()
+                    && !s.command_running()
                     && !s.enqueue_pending
                     && !s.queue_edit_pending
                     && !s.settings_pending

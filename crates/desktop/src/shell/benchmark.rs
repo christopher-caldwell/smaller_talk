@@ -1,6 +1,10 @@
 //! Drives existing UI handlers and records semantic events only in explicit benchmark mode.
 use super::*;
-use crate::benchmark::{EventLog, Session};
+use crate::{
+    benchmark::{EventLog, Session},
+    markdown::parse_markdown,
+    run::{Candidate, candidates},
+};
 use serde_json::{Value, json};
 
 pub(super) struct State {
@@ -43,6 +47,45 @@ impl ChatsView {
             benchmark.log.emit(
                 &format!("command_{event}"),
                 json!({"chat_id":chat.to_string(),"detail":detail}),
+            );
+        }
+    }
+
+    /// The `index`th command block of the replies in the active chat.
+    fn benchmark_candidate(&self, index: usize) -> Option<(Uuid, Candidate)> {
+        let chat = self.panes.active()?;
+        let candidate = self
+            .states
+            .get(&chat)?
+            .messages
+            .iter()
+            .filter(|m| m.role == MessageRole::Assistant)
+            .flat_map(|m| candidates(m.id, &parse_markdown(&m.body)))
+            .nth(index)?;
+        Some((chat, candidate))
+    }
+
+    /// Press Run, Stop or Send to chat on a command block, for the commands scenario.
+    fn benchmark_run_command(&mut self, command: &Value, cx: &mut Context<Self>) {
+        let index = command["index"].as_u64().unwrap_or(0) as usize;
+        let accepted = match self.benchmark_candidate(index) {
+            None => false,
+            Some((chat, candidate)) => {
+                let key = candidate.key;
+                match command["command"].as_str() {
+                    Some("run_command") => self.run_command(chat, &candidate, cx),
+                    Some("stop_command") => self.stop_command(chat, key, cx),
+                    _ => self.send_result(chat, key, cx),
+                }
+                self.states
+                    .get(&chat)
+                    .is_some_and(|s| s.runs.contains_key(&key))
+            }
+        };
+        if !accepted && let Some(benchmark) = &self.benchmark {
+            benchmark.log.emit(
+                "error",
+                json!({"message":"no such benchmark command","request":command["id"]}),
             );
         }
     }
@@ -122,6 +165,9 @@ impl ChatsView {
                 }
                 self.benchmark.as_mut().unwrap().frame_pending =
                     Some(json!({"request":request,"action":"close"}));
+            }
+            Some("run_command" | "stop_command" | "send_result") => {
+                self.benchmark_run_command(&command, cx);
             }
             Some("browser_open" | "browser_close") => {
                 benchmark.browser_request = Some(command);

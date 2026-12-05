@@ -141,6 +141,30 @@ handler, calling the annotation API, synthesizing clicks and Enter); the run fai
 the sent message contains its text or an extra comment.
 `--browser-cycles` and `--browser-annotations` shorten the run for debugging.
 
+## Commands run from replies
+
+Run the Run button scenario on its own with:
+
+```sh
+just bench --commands
+```
+
+It runs one playback-backed launch per build and skips the history trials. The app
+opens a seeded reply and runs its commands through the same handlers as the Run,
+Stop and Send to chat buttons: a short command, a command that prints 100,000 lines,
+and a command with a background child that is stopped while running. The large
+command is then run again until it has run `--command-cycles` times (default 3). The
+run fails unless the stopped command's shell and child have exited, no owned process
+remains, a stopped result is sent only on request, and every result is stored within
+the size limit and answered by the Codex playback fixture.
+
+The report adds a table of app footprint and two descriptive checks: repeated large
+runs add at most 8 MiB, and closing the reply's tab returns to within 12 MiB of a
+"before open" sample taken in the same window state. The app's idle footprint is
+bimodal, about 55 MiB apart, so either check can be moved by that alone. Keep the
+benchmark window uncovered: macOS stops drawing a covered window, and the scenario
+waits for drawn frames.
+
 ## Original interactive workflow
 
 ```sh

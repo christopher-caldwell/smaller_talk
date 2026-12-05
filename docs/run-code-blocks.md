@@ -1,0 +1,39 @@
+# Run button on shell code blocks
+
+Run a command from a reply and send its output back to the agent, without copying either. The feature is off by default.
+
+## Use
+
+1. Turn on **Settings → Commands → Run button on shell commands**.
+2. A **Run** button appears beside Copy on a code block in a reply when the block is marked `bash`, `sh`, `zsh` or `shell` and holds exactly one command. Comment lines are ignored, backslash continuations are joined, and a leading `$ ` is dropped. Blocks over 8 KiB, blocks with several commands, and blocks containing control or text-direction characters are not offered. A reply that is still arriving offers a block only once text follows it.
+3. Click **Run**. The command starts at once in a fresh shell, in the chat's folder, on its own pseudo-terminal. One command runs per chat at a time.
+4. A panel under the block shows the status and the last 15 lines of output. **Show more** shows up to the last 200 lines. While the command runs, **Yes** and **No** answer a yes-or-no prompt, and the line beside them sends anything else you type when you press Return.
+5. When the command exits, its result is sent to the chat as your next message: the command, folder, exit status, duration and output. If the agent is working, it waits in the queue. The transcript shows it as a short **Command result** chip.
+6. **Stop** sends Ctrl+C, and after two seconds kills the command's whole process group. A stopped command's result is sent only if you click **Send to chat**. If sending fails, the output stays in the panel and can be sent again.
+
+Closing the chat's tab or pane leaves its command running. While a command runs, the chat cannot be archived or deleted. Quitting Smaller Talk kills every running command. Turning the setting off removes the buttons; running commands finish and can still be stopped.
+
+## Security
+
+A command you run has your full access. The agent's sandbox and approval settings apply only to its own tools. Read a command before you run it: it comes from a model's reply. The command is always taken from the original reply, never from a shortened version of it.
+
+The output is sent to the agent, including any secrets it prints. Whatever you type to a running command appears in the output if the program echoes it, and a password is hidden only when the program turns echo off; the line you type into always shows plain text.
+
+## The shell
+
+The command runs as `$SHELL -c` (`/bin/zsh` if `SHELL` is unset). Its environment is captured once at launch from an interactive login shell, with a ten second limit, so tools found through your shell startup files are on `PATH`, also when the app is started from the Finder. If the capture fails, the app's own environment is used. Aliases and shell functions are not available, and nothing carries over from one run to the next: `cd` or `export` in one block does not affect another.
+
+## Result message
+
+Output is limited to 32 KiB: the first 8 KiB and the end are kept, cut at line boundaries, with a note of what was omitted. The terminal keeps 5,000 lines of scrollback; when more was printed, the message says that earlier output was not kept. The text is what a terminal would show, so progress lines that rewrite themselves appear once.
+
+## Benchmark
+
+`just bench --commands` runs the scenario on its own. See [Memory benchmark framework](memory-benchmark.md#commands-run-from-replies).
+
+## Limits
+
+- Run state and unsent output are kept in memory only and are lost when the app quits.
+- A process that starts its own session leaves the command's process group, and Stop does not reach it.
+- Programs that need a full-screen terminal interface are not usable: there is no cursor, resizing or key input beyond a typed line.
+- `console` and `shell-session` blocks are not offered, because they mix commands with output.

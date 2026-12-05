@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT delegations FROM chat_delegations WHERE chat_id = ?;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "delegations",
+        "ordinal": 0,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "aecb6dc8a08a1eb0594b623e0168847d13b8324909ef0956c46d109c5baf7288"
+}

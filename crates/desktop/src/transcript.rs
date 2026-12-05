@@ -3,7 +3,9 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, ScrollHandle, Styled, Window, canvas, div, list, prelude::*, px,
     rgb,
 };
-use smaller_talk_domain::{ChatPlan, Message, MessageRole, StepStatus};
+use smaller_talk_domain::{
+    ChatDelegations, ChatPlan, Delegation, DelegationStatus, Message, MessageRole, StepStatus,
+};
 use std::{ops::Range, sync::Arc};
 use uuid::Uuid;
 
@@ -21,13 +23,71 @@ pub(crate) fn plan_host(plan: &ChatPlan, messages: &[Message]) -> Option<usize> 
     if plan.is_empty() {
         return None;
     }
-    let anchor = plan.anchor?;
+    turn_end(plan.anchor?, messages)
+}
+
+/// The last row of the turn of user message `anchor`, which ends where the next user message
+/// begins.
+fn turn_end(anchor: Uuid, messages: &[Message]) -> Option<usize> {
     let start = messages.iter().position(|m| m.id == anchor)?;
     let end = messages[start + 1..]
         .iter()
         .position(|m| m.role == MessageRole::User)
         .map_or(messages.len(), |offset| start + 1 + offset);
     Some(end - 1)
+}
+
+/// The user message whose turn ends at row `index`, if one does there.
+pub(crate) fn turn_ending_at(index: usize, messages: &[Message]) -> Option<Uuid> {
+    if messages
+        .get(index + 1)
+        .is_some_and(|next| next.role != MessageRole::User)
+    {
+        return None;
+    }
+    messages
+        .get(..=index)?
+        .iter()
+        .rev()
+        .find(|m| m.role == MessageRole::User)
+        .map(|m| m.id)
+}
+
+/// The rows that show delegated runs: each run after the last message of the turn that
+/// started it, so several turns can each show their own.
+/// The id a run's report is shown under, apart from every message's.
+fn report_id(anchor: Uuid, run: &str) -> Uuid {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    run.hash(&mut hasher);
+    let hash = hasher.finish() as u128;
+    Uuid::from_u128(anchor.as_u128() ^ (hash << 64 | hash))
+}
+
+pub(crate) fn delegation_hosts(delegations: &ChatDelegations, messages: &[Message]) -> Vec<usize> {
+    let mut hosts: Vec<_> = delegations
+        .runs()
+        .iter()
+        .filter_map(|run| turn_end(run.anchor, messages))
+        .collect();
+    hosts.sort_unstable();
+    hosts.dedup();
+    hosts
+}
+
+/// "12.3k tokens · 2.8 s", from whichever figures a run has.
+pub(crate) fn delegation_figures(run: &Delegation) -> Option<String> {
+    let tokens = run.usage.tokens.map(|tokens| match tokens {
+        0..1_000 => format!("{tokens} tokens"),
+        1_000..1_000_000 => format!("{:.1}k tokens", tokens as f64 / 1_000.),
+        _ => format!("{:.1}M tokens", tokens as f64 / 1_000_000.),
+    });
+    let duration = run.usage.duration_ms.map(|ms| match ms / 1_000 {
+        0..60 => format!("{:.1} s", ms as f64 / 1_000.),
+        seconds => format!("{}m {}s", seconds / 60, seconds % 60),
+    });
+    let figures: Vec<_> = tokens.into_iter().chain(duration).collect();
+    (!figures.is_empty()).then(|| figures.join(" · "))
 }
 
 /// Tracks transcript drags at the window level, so a selection keeps following the pointer
@@ -226,13 +286,22 @@ impl ChatsView {
 
     /// The parsed blocks of a message as the transcript currently displays it.
     fn transcript_blocks(&mut self, chat: Uuid, message: Uuid) -> Option<Arc<[MarkdownBlock]>> {
-        let mut shown = self
-            .states
-            .get(&chat)?
-            .messages
-            .iter()
-            .find(|m| m.id == message)?
-            .clone();
+        let state = self.states.get(&chat)?;
+        let Some(shown) = state.messages.iter().find(|m| m.id == message) else {
+            // A delegated run's report is shown, and selected, as a message of its own.
+            let report = state.delegations.runs().iter().find_map(|run| {
+                (report_id(run.anchor, &run.id) == message)
+                    .then(|| run.report.clone())
+                    .flatten()
+            })?;
+            return Some(
+                self.states
+                    .get_mut(&chat)?
+                    .markdown
+                    .get_or_parse(message, &report),
+            );
+        };
+        let mut shown = shown.clone();
         shown.body = self.displayed_response_body(&shown);
         Some(
             self.states
@@ -304,7 +373,7 @@ impl ChatsView {
             .flex_col()
             .gap_2()
             .py_3();
-        let content = self.render_message_markdown(chat, &message, window, cx);
+        let content = self.render_markdown(chat, message.id, &message.body, window, cx);
         if message.role == MessageRole::User {
             let has_text = !message.body.trim().is_empty();
             body = body.items_end().when(has_text, |body| {
@@ -484,6 +553,16 @@ impl ChatsView {
                     .child(self.render_rewrite_controls(chat, message.id, cx)),
             );
         }
+        if let Some(anchor) = turn_ending_at(index, &self.states[&chat].messages) {
+            let runs: Vec<_> = self.states[&chat]
+                .delegations
+                .anchored_to(anchor)
+                .cloned()
+                .collect();
+            if !runs.is_empty() {
+                body = body.child(self.render_delegations(chat, anchor, runs, window, cx));
+            }
+        }
         if self.states[&chat].plan_host() == Some(index) {
             body = body.child(self.render_plan(chat));
         }
@@ -574,10 +653,151 @@ impl ChatsView {
         card.into_any_element()
     }
 
-    fn render_message_markdown(
+    /// One compact row per run of a turn; a row with a report opens to show it.
+    fn render_delegations(
         &mut self,
         chat: Uuid,
-        message: &Message,
+        anchor: Uuid,
+        runs: Vec<Delegation>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut list = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .text_size(px(13.))
+            .line_height(px(20.));
+        for run in runs {
+            let expanded = self.states[&chat].expanded_runs.contains(&run.id);
+            let ring = div()
+                .size(px(12.))
+                .flex_shrink_0()
+                .rounded_full()
+                .border_1()
+                .flex()
+                .items_center()
+                .justify_center();
+            let (marker, outcome) = match run.status {
+                DelegationStatus::Running => (
+                    ring.border_color(rgb(ACCENT))
+                        .child(div().size(px(6.)).rounded_full().bg(rgb(ACCENT))),
+                    None,
+                ),
+                DelegationStatus::Completed => (
+                    ring.border_color(rgb(ACCENT)).bg(rgb(ACCENT)).child(
+                        div()
+                            .text_size(px(9.))
+                            .line_height(px(12.))
+                            .text_color(rgb(SELECTED_INK))
+                            .child("✓"),
+                    ),
+                    None,
+                ),
+                DelegationStatus::Failed => (ring.border_color(rgb(DANGER)), Some("Failed")),
+                DelegationStatus::Stopped => (ring.border_color(rgb(MUTED)), Some("Stopped")),
+            };
+            let details = [
+                outcome.map(str::to_owned),
+                run.model.clone(),
+                delegation_figures(&run),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            let id = run.id.clone();
+            let header = div()
+                .id(element_id("delegation", format!("{anchor}:{}", run.id)))
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w(px(0.))
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .child(marker)
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .flex_shrink(1.)
+                        .truncate()
+                        .text_color(rgb(TEXT))
+                        .child(run.label.clone()),
+                )
+                .when(!details.is_empty(), |row| {
+                    row.child(
+                        div()
+                            .min_w(px(0.))
+                            .flex_shrink(1.)
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(rgb(MUTED))
+                            .child(details),
+                    )
+                })
+                .when(run.report.is_some(), |row| {
+                    row.cursor_pointer()
+                        .hover(|row| row.bg(rgb(PANEL_HOVER)))
+                        .tooltip(hint(if expanded {
+                            "Hide report"
+                        } else {
+                            "Show report"
+                        }))
+                        .child(div().flex_1())
+                        .child(
+                            icon(if expanded { "chevron-down" } else { "chevron" })
+                                .size(px(12.))
+                                .flex_shrink_0()
+                                .text_color(rgb(MUTED)),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_delegation_report(chat, &id, cx)
+                        }))
+                });
+            let mut entry = div().w_full().flex().flex_col().gap_1().child(header);
+            if expanded && let Some(report) = run.report.clone() {
+                // Rendered like the reply above it, as the report is usually markdown too.
+                let view =
+                    self.render_markdown(chat, report_id(anchor, &run.id), &report, window, cx);
+                entry = entry.child(
+                    div()
+                        .ml(px(28.))
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .bg(rgb(PANEL))
+                        .border_1()
+                        .border_color(quiet_border())
+                        .child(view),
+                );
+            }
+            list = list.child(entry);
+        }
+        list.into_any_element()
+    }
+
+    fn toggle_delegation_report(&mut self, chat: Uuid, id: &str, cx: &mut Context<Self>) {
+        let Some(state) = self.states.get_mut(&chat) else {
+            return;
+        };
+        if !state.expanded_runs.remove(id) {
+            state.expanded_runs.insert(id.to_owned());
+        }
+        for host in state.delegation_hosts() {
+            state.list.remeasure_items(host..host + 1);
+        }
+        cx.notify();
+    }
+
+    /// Markdown shown as message `message` of the transcript: its blocks are selectable and
+    /// copied together.
+    fn render_markdown(
+        &mut self,
+        chat: Uuid,
+        message: Uuid,
+        body: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
@@ -586,7 +806,7 @@ impl ChatsView {
             .get_mut(&chat)
             .expect("chat exists")
             .markdown
-            .get_or_parse(message.id, &message.body);
+            .get_or_parse(message, body);
         let mut content = div().w_full().min_w(px(0.)).flex().flex_col();
         // Numbers selectable blocks in the order `selection::segments` lists them.
         let mut selectable = 0;
@@ -601,7 +821,7 @@ impl ChatsView {
                 _ => 10.,
             };
             content = content.child(div().w_full().min_w(px(0.)).mt(px(gap)).child(
-                self.render_block(chat, message.id, index, &mut selectable, block, window, cx),
+                self.render_block(chat, message, index, &mut selectable, block, window, cx),
             ));
         }
         content
@@ -1003,6 +1223,75 @@ mod tests {
             plan_host(&plan, &messages),
             None,
             "a missing turn shows nowhere"
+        );
+    }
+
+    #[test]
+    fn each_turn_shows_its_own_runs_after_its_last_message() {
+        use smaller_talk_domain::{DelegationChange, DelegationUsage};
+        let message = |n: u128, role| Message {
+            id: Uuid::from_u128(n),
+            chat_id: Uuid::nil(),
+            role,
+            body: String::new(),
+            created_at: chrono::Utc::now(),
+        };
+        let mut messages = vec![
+            message(1, MessageRole::User),
+            message(2, MessageRole::Assistant),
+            message(3, MessageRole::Assistant),
+            message(4, MessageRole::User),
+            message(5, MessageRole::User),
+        ];
+        let start = |id: &str| DelegationChange::Started {
+            id: id.into(),
+            label: id.into(),
+            model: None,
+        };
+        let mut runs = ChatDelegations::default();
+        assert!(delegation_hosts(&runs, &messages).is_empty());
+        runs.apply(Uuid::from_u128(1), start("a"));
+        runs.apply(Uuid::from_u128(1), start("b"));
+        // A turn with no reply yet shows its runs under the user's message.
+        runs.apply(Uuid::from_u128(4), start("c"));
+        runs.apply(Uuid::from_u128(9), start("lost"));
+        assert_eq!(delegation_hosts(&runs, &messages), [2, 3]);
+        let anchors: Vec<_> = (0..messages.len())
+            .map(|index| turn_ending_at(index, &messages))
+            .collect();
+        assert_eq!(
+            anchors,
+            [
+                None,
+                None,
+                Some(Uuid::from_u128(1)),
+                Some(Uuid::from_u128(4)),
+                Some(Uuid::from_u128(5)),
+            ]
+        );
+        // A reply moves the turn's end, and its runs with it.
+        messages.insert(4, message(6, MessageRole::Assistant));
+        assert_eq!(delegation_hosts(&runs, &messages), [2, 4]);
+
+        let mut run = runs.get("a").unwrap().clone();
+        assert_eq!(delegation_figures(&run), None);
+        run.usage = DelegationUsage {
+            tokens: Some(26_245),
+            tool_calls: Some(2),
+            duration_ms: Some(2_807),
+        };
+        assert_eq!(
+            delegation_figures(&run).as_deref(),
+            Some("26.2k tokens · 2.8 s")
+        );
+        run.usage = DelegationUsage {
+            tokens: Some(950),
+            tool_calls: None,
+            duration_ms: Some(125_000),
+        };
+        assert_eq!(
+            delegation_figures(&run).as_deref(),
+            Some("950 tokens · 2m 5s")
         );
     }
 

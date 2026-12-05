@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 use futures_util::TryStreamExt;
 use smaller_talk_application::{
-    AcceptedInputWrites, PersistenceError, PlanStore, WorkspaceQueries, WorkspaceWrites,
+    AcceptedInputWrites, DelegationStore, PersistenceError, PlanStore, WorkspaceQueries,
+    WorkspaceWrites,
 };
 use smaller_talk_domain::*;
 use uuid::Uuid;
@@ -577,6 +578,33 @@ impl PlanStore for SqliteChatStore {
         let id = chat_id.to_string();
         let payload = encode(plan)?;
         sqlx::query_file!("src/workspace/sql/save_plan.sql", payload, id)
+            .execute(self.pool())
+            .await
+            .map_err(PersistenceError::new)?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl DelegationStore for SqliteChatStore {
+    async fn delegations(&self, chat_id: Uuid) -> Result<ChatDelegations, PersistenceError> {
+        let id = chat_id.to_string();
+        let row = sqlx::query_file_scalar!("src/workspace/sql/delegations.sql", id)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(PersistenceError::new)?;
+        row.map(|r| decode(&r))
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+    async fn save_delegations(
+        &self,
+        chat_id: Uuid,
+        delegations: &ChatDelegations,
+    ) -> Result<(), PersistenceError> {
+        let id = chat_id.to_string();
+        let payload = encode(delegations)?;
+        sqlx::query_file!("src/workspace/sql/save_delegations.sql", payload, id)
             .execute(self.pool())
             .await
             .map_err(PersistenceError::new)?;

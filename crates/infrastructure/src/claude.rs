@@ -22,6 +22,8 @@ use tokio::{
     time::{Instant, sleep_until, timeout},
 };
 
+mod delegation;
+mod inputs;
 mod plan;
 mod session;
 pub(crate) use session::ClaudeSessions;
@@ -29,6 +31,9 @@ use session::{ClaudeProcess, Startup};
 
 // Long silent tool calls are allowed, but a disconnected backend must leave the queue recoverable.
 const TURN_INACTIVITY_LIMIT: Duration = Duration::from_secs(10 * 60);
+// Claude starts a follow-up turn right after the `result` that precedes it. A run's end that
+// Claude took into the turn instead starts none, so the wait for it is bounded.
+const FOLLOW_UP_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct ClaudeAdapter {
@@ -280,6 +285,7 @@ impl ClaudeAdapter {
             Some(session) => Some(self.sessions.lease(session).await),
             None => None,
         };
+        let mut reused = false;
         let mut process = match self
             .sessions
             .take(request.chat_id, resume, Some(&startup))
@@ -292,6 +298,7 @@ impl ClaudeAdapter {
                     .fact("age_ms", process.started_at.elapsed().as_millis() as u64)
                     .fact("buffered_frames", process.incoming.len())
                     .record();
+                reused = true;
                 process
             }
             None => {
@@ -351,7 +358,8 @@ impl ClaudeAdapter {
         write(stdin, &json!({ "uuid": initial_id, "type": "user", "message": { "role": "user", "content": content }, "parent_tool_use_id": null, "session_id": request.binding.as_ref().map(|b| &b.native_session_id) })).await?;
         let _ = events.send(ExecutionEvent::Activity(Activity::Working));
         let mut streamed_ids = HashSet::new();
-        let mut outstanding_results = 1usize;
+        let mut inputs = inputs::Inputs::default();
+        inputs.wrote(initial_id.as_str());
         let mut pending_steer: Option<SteerCommand> = None;
         let mut controls_open = true;
         let mut replay_verified = false;
@@ -359,6 +367,17 @@ impl ClaudeAdapter {
         let mut interactions: VecDeque<(Interaction, Value)> = VecDeque::new();
         let mut last_progress = Instant::now();
         let mut saw_own_input = false;
+        // A parked process may have written frames after its last turn ended, such as a
+        // follow-up it started by itself. Until Claude acknowledges this turn's message, what
+        // it sends belongs to an earlier turn and must not become this turn's reply.
+        let mut acknowledged = !reused;
+        let mut runs = delegation::TurnRuns::default();
+        // Set once every message written is answered but delegated runs keep the turn open.
+        let mut waiting_for_runs = false;
+        let mut in_follow_up = false;
+        let mut follow_up_deadline: Option<Instant> = None;
+        let mut final_answer: Option<String> = None;
+        let mut text = ReplyText::default();
         DiagnosticEvent::new("claude", "input_sent")
             .chat(request.chat_id)
             .fact("uuid", initial_id.as_str())
@@ -375,12 +394,17 @@ impl ClaudeAdapter {
                         let transcript_answer = interaction.answered_questions(&response);
                         write_interaction_response(stdin, &request, &interaction, response).await?;
                         if let Some(answer) = transcript_answer {
+                            text.new_message();
                             let _ = events.send(ExecutionEvent::QuestionAnswered(answer));
                         }
                         crate::approvals::show_interaction(&events, interactions.front().map(|(request, _)| request))?;
                         last_progress = Instant::now();
                     }
                     continue;
+                }
+                _ = sleep_until(follow_up_deadline.unwrap_or(last_progress)), if follow_up_deadline.is_some() && interactions.is_empty() && pending_steer.is_none() => {
+                    DiagnosticEvent::new("claude", "follow_up_not_started").chat(request.chat_id).record();
+                    break;
                 }
                 _ = sleep_until(last_progress + TURN_INACTIVITY_LIMIT), if interactions.is_empty() => {
                     return Err(ExecutionError::new("Claude stopped sending progress for 10 minutes. Review any partial response before retrying."));
@@ -394,16 +418,58 @@ impl ClaudeAdapter {
                         Err(error) => { let _ = command.result.send(SteerOutcome::Rejected(error.to_string())); continue; }
                     };
                     write(stdin, &json!({"type":"user", "uuid":command.input.id.to_string(), "message":{"role":"user", "content":content}, "parent_tool_use_id":null})).await?;
-                    outstanding_results += 1;
+                    inputs.wrote(command.input.id.to_string());
+                    follow_up_deadline = None;
                     pending_steer = Some(command);
                     continue;
                 }
             };
             last_progress = Instant::now();
+            if !acknowledged {
+                acknowledged = (value["type"] == "command_lifecycle"
+                    && value["command_uuid"].as_str() == Some(initial_id.as_str()))
+                    || (value["type"] == "user"
+                        && value["uuid"].as_str() == Some(initial_id.as_str()));
+                // Questions still need answers, or Claude would never reach this message.
+                let question = matches!(
+                    value["type"].as_str(),
+                    Some("control_request" | "control_cancel_request")
+                );
+                if !acknowledged && !question {
+                    DiagnosticEvent::new("claude", "earlier_frame_skipped")
+                        .chat(request.chat_id)
+                        .fact("type", value["type"].as_str().unwrap_or(""))
+                        .fact("subtype", value["subtype"].as_str().unwrap_or(""))
+                        .record();
+                    continue;
+                }
+            }
             saw_own_input |=
                 value["type"] == "user" && value["uuid"].as_str() == Some(initial_id.as_str());
             for change in plan::plan_changes(&value) {
                 let _ = events.send(ExecutionEvent::PlanChanged(change));
+            }
+            inputs.observe(&value);
+            for change in runs.observe(&value, delegation::delegation_changes(&value)) {
+                let _ = events.send(ExecutionEvent::DelegationChanged(change));
+            }
+            if waiting_for_runs {
+                // A turn for a message the user wrote meanwhile is not a follow-up; it shows
+                // as its own message once its input is acknowledged.
+                if value["type"] == "system" && value["subtype"] == "init" && !inputs.in_progress()
+                {
+                    // Claude started a follow-up turn; its words continue the same reply.
+                    in_follow_up = true;
+                    follow_up_deadline = None;
+                    text.separate();
+                } else if follow_up_deadline.is_none()
+                    && !in_follow_up
+                    && inputs.done()
+                    && !runs.running()
+                    && runs.follow_up_owed()
+                {
+                    follow_up_deadline = Some(Instant::now() + FOLLOW_UP_GRACE);
+                }
             }
             if value["type"] != "stream_event" {
                 record_frame(
@@ -411,7 +477,7 @@ impl ClaudeAdapter {
                     request.chat_id,
                     &initial_id,
                     saw_own_input,
-                    outstanding_results,
+                    inputs.outstanding(),
                 );
             }
             if value["type"] == "system" && value["subtype"] == "init" {
@@ -443,6 +509,7 @@ impl ClaudeAdapter {
                     value["uuid"].as_str() == Some(command.input.id.to_string().as_str())
                 }) {
                     let command = pending_steer.take().expect("matching input");
+                    text.new_message();
                     let _ = events.send(ExecutionEvent::InputAccepted(command.input));
                     let _ = command.result.send(SteerOutcome::Accepted);
                 }
@@ -481,8 +548,8 @@ impl ClaudeAdapter {
                         Some("content_block_delta") => match event["delta"]["type"].as_str() {
                             Some("text_delta") => {
                                 let _ = events.send(ExecutionEvent::Activity(Activity::Responding));
-                                if let Some(text) = event["delta"]["text"].as_str() {
-                                    let _ = events.send(ExecutionEvent::TextDelta(text.into()));
+                                if let Some(delta) = event["delta"]["text"].as_str() {
+                                    text.send(&events, delta);
                                 }
                             }
                             Some("thinking_delta") => {
@@ -493,14 +560,16 @@ impl ClaudeAdapter {
                         _ => {}
                     }
                 }
-                Some("assistant") => {
+                // A subagent's frames carry the call that started it. Its words are how it
+                // worked, not part of the reply, and its failure is its run's, not the turn's.
+                Some("assistant") if value["parent_tool_use_id"].is_null() => {
                     let id = value["message"]["id"].as_str().unwrap_or("");
                     if !streamed_ids.contains(id) {
                         for block in value["message"]["content"].as_array().into_iter().flatten() {
                             if block["type"] == "text"
-                                && let Some(text) = block["text"].as_str()
+                                && let Some(block) = block["text"].as_str()
                             {
-                                let _ = events.send(ExecutionEvent::TextDelta(text.into()));
+                                text.send(&events, block);
                             }
                         }
                     }
@@ -546,8 +615,16 @@ impl ClaudeAdapter {
                                 .unwrap_or_else(|| value["errors"].to_string())
                         )));
                     }
-                    outstanding_results = outstanding_results.saturating_sub(1);
-                    if outstanding_results == 0 {
+                    let answered = inputs.result(&value);
+                    in_follow_up = false;
+                    if delegation::closes_follow_up(&value) || (!answered && waiting_for_runs) {
+                        runs.follow_up_ended();
+                    } else if !answered {
+                        DiagnosticEvent::new("claude", "unclaimed_result")
+                            .chat(request.chat_id)
+                            .record();
+                    }
+                    if inputs.done() {
                         if let Some(replay) = replay_inputs.pop_front() {
                             replay_verified = false;
                             replay_id = Some(replay.id.to_string());
@@ -564,15 +641,30 @@ impl ClaudeAdapter {
                                 )
                                 .await?;
                             write(stdin, &json!({"uuid":replay.id.to_string(),"type":"user","message":{"role":"user","content":content},"parent_tool_use_id":null})).await?;
-                            outstanding_results = 1;
+                            inputs.wrote(replay.id.to_string());
                             continue;
                         }
 
-                        if !request.settings.plan_mode
-                            && let Some(text) =
-                                value["result"].as_str().filter(|s| !s.trim().is_empty())
-                        {
-                            let _ = events.send(ExecutionEvent::FinalAnswerText(text.to_owned()));
+                        final_answer = value["result"]
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                            .map(str::to_owned);
+                        // Background runs end after this result; each end makes Claude start
+                        // a follow-up turn by itself. Read on, so they belong to this turn.
+                        if runs.running() || runs.follow_up_owed() {
+                            if !waiting_for_runs {
+                                let _ = events.send(ExecutionEvent::Activity(Activity::Working));
+                            }
+                            waiting_for_runs = true;
+                            if !runs.running() {
+                                follow_up_deadline = Some(Instant::now() + FOLLOW_UP_GRACE);
+                            }
+                            DiagnosticEvent::new("claude", "turn_waits_for_runs")
+                                .chat(request.chat_id)
+                                .fact("runs_running", runs.running())
+                                .fact("follow_up_owed", runs.follow_up_owed())
+                                .record();
+                            continue;
                         }
                         break;
                     }
@@ -583,12 +675,17 @@ impl ClaudeAdapter {
                 _ => {}
             }
         }
+        if !request.settings.plan_mode
+            && let Some(text) = final_answer
+        {
+            let _ = events.send(ExecutionEvent::FinalAnswerText(text));
+        }
         let settled = pending_steer.is_none() && interactions.is_empty();
         DiagnosticEvent::new("claude", "turn_frames_done")
             .chat(request.chat_id)
             .fact("settled", settled)
             .fact("saw_own_input", saw_own_input)
-            .fact("outstanding_results", outstanding_results)
+            .fact("outstanding_results", inputs.outstanding())
             .fact("open_interactions", interactions.len())
             .fact("pending_steer", pending_steer.is_some())
             .record();
@@ -609,6 +706,30 @@ impl ClaudeAdapter {
                 .await;
         }
         Ok(())
+    }
+}
+
+/// The reply's text as it is sent, so the words of a follow-up turn start a new paragraph.
+#[derive(Default)]
+struct ReplyText {
+    written: bool,
+    separate: bool,
+}
+
+impl ReplyText {
+    fn send(&mut self, events: &mpsc::UnboundedSender<ExecutionEvent>, text: &str) {
+        if std::mem::take(&mut self.separate) && self.written {
+            let _ = events.send(ExecutionEvent::TextDelta("\n\n".into()));
+        }
+        self.written |= !text.is_empty();
+        let _ = events.send(ExecutionEvent::TextDelta(text.into()));
+    }
+    fn separate(&mut self) {
+        self.separate = true;
+    }
+    /// The user wrote in the middle of the turn; what follows is a new message.
+    fn new_message(&mut self) {
+        *self = Self::default();
     }
 }
 

@@ -19,6 +19,8 @@ const CLIENT_NAME: &str = "smaller_talk";
 const CLIENT_TITLE: &str = "Smaller Talk";
 const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+mod delegation;
+
 const TURN_INACTIVITY_LIMIT: Duration = Duration::from_secs(10 * 60);
 const TERMINAL_NOTIFICATION_GRACE: Duration = Duration::from_secs(2);
 const TURN_STATUS_TIMEOUT: Duration = Duration::from_secs(5);
@@ -341,6 +343,7 @@ impl CodexAdapter {
         let mut verified_active = false;
         let mut reconcile_at = None;
         let mut status_requested = false;
+        let mut delegates = delegation::Delegates::default();
         while !turn_completed {
             let value = tokio::select! {
                 frame = incoming.recv() => frame.ok_or_else(|| ExecutionError::new("Codex disconnected"))??,
@@ -396,6 +399,16 @@ impl CodexAdapter {
                 }
             };
             let params = &value["params"];
+            // A sub-agent's thread reports on the same connection; its frames are its run's,
+            // and its words never join the reply.
+            let routed = delegates.route(&value, &thread_id);
+            if routed.delegate_frame {
+                last_progress = Instant::now();
+                for change in routed.changes {
+                    let _ = events.send(ExecutionEvent::DelegationChanged(change));
+                }
+                continue;
+            }
             if params["threadId"]
                 .as_str()
                 .is_some_and(|id| id != thread_id)
@@ -407,6 +420,9 @@ impl CodexAdapter {
                 continue;
             }
             last_progress = Instant::now();
+            for change in routed.changes {
+                let _ = events.send(ExecutionEvent::DelegationChanged(change));
+            }
             if let Some(method) = value["method"].as_str()
                 && !method.ends_with("/delta")
             {

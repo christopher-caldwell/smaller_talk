@@ -16,6 +16,17 @@ pub trait PlanStore: Send + Sync {
     async fn save_plan(&self, chat_id: Uuid, plan: &ChatPlan) -> Result<(), PersistenceError>;
 }
 
+/// Each chat's delegated runs.
+#[async_trait]
+pub trait DelegationStore: Send + Sync {
+    async fn delegations(&self, chat_id: Uuid) -> Result<ChatDelegations, PersistenceError>;
+    async fn save_delegations(
+        &self,
+        chat_id: Uuid,
+        delegations: &ChatDelegations,
+    ) -> Result<(), PersistenceError>;
+}
+
 #[async_trait]
 pub trait WorkspaceQueries: Send + Sync {
     async fn project_activity(

@@ -195,6 +195,8 @@ pub enum ExecutionEvent {
     InteractionResolved(String),
     /// The provider changed its step-by-step list.
     PlanChanged(PlanChange),
+    /// Something happened to work the agent handed to another agent.
+    DelegationChanged(DelegationChange),
 }
 
 #[derive(Debug, Error)]
@@ -334,6 +336,11 @@ pub enum ConversationEvent {
         chat_id: Uuid,
         plan: ChatPlan,
     },
+    /// The chat's delegated runs after a change, already saved.
+    Delegations {
+        chat_id: Uuid,
+        delegations: ChatDelegations,
+    },
 }
 
 #[derive(Debug, Error)]
@@ -441,6 +448,7 @@ pub struct ConversationService {
     instructions: Option<(Arc<InstructionService>, Arc<dyn TurnStartWrites>)>,
     skills: Option<(Arc<SkillService>, Arc<dyn SkillQueries>)>,
     plans: Option<Arc<dyn PlanStore>>,
+    delegations: Option<Arc<dyn DelegationStore>>,
     active: Arc<std::sync::Mutex<std::collections::HashSet<Uuid>>>,
 }
 
@@ -553,6 +561,7 @@ impl ConversationService {
             display_store: None,
             instructions: None,
             plans: None,
+            delegations: None,
             active: Arc::default(),
         }
     }
@@ -586,6 +595,22 @@ impl ConversationService {
             && let Err(error) = store.save_plan(chat_id, plan).await
         {
             DiagnosticEvent::new("plan", "save_failed")
+                .chat(chat_id)
+                .detail(error_chain(&error))
+                .record();
+        }
+    }
+    pub fn with_delegations(mut self, store: Arc<dyn DelegationStore>) -> Self {
+        self.delegations = Some(store);
+        self
+    }
+
+    /// Like the plan, lost runs are not worth failing the turn over.
+    async fn save_delegations(&self, chat_id: Uuid, delegations: &ChatDelegations) {
+        if let Some(store) = &self.delegations
+            && let Err(error) = store.save_delegations(chat_id, delegations).await
+        {
+            DiagnosticEvent::new("delegation", "save_failed")
                 .chat(chat_id)
                 .detail(error_chain(&error))
                 .record();
@@ -1068,7 +1093,27 @@ impl ConversationService {
         plan.forget_pending();
         let mut plan_session = binding.as_ref().map(|b| b.native_session_id.clone());
         // The latest user message in this turn; steering and answers move it.
-        let mut plan_anchor = turn.user_message_id;
+        let mut turn_anchor = turn.user_message_id;
+        let mut delegations = match &self.delegations {
+            Some(store) => store.delegations(chat_id).await.unwrap_or_else(|error| {
+                DiagnosticEvent::new("delegation", "load_failed")
+                    .chat(chat_id)
+                    .detail(error_chain(&error))
+                    .record();
+                ChatDelegations::default()
+            }),
+            None => ChatDelegations::default(),
+        };
+        delegations.forget_unstarted();
+        // No run outlives its turn; one still running here was left by a turn the app could
+        // not finish, such as one cut short by quitting.
+        if delegations.stop_running() {
+            self.save_delegations(chat_id, &delegations).await;
+            let _ = output.send(ConversationEvent::Delegations {
+                chat_id,
+                delegations: delegations.clone(),
+            });
+        }
         let (events, mut stream) = mpsc::unbounded_channel();
         let executor = self.executor.clone();
         let request = ExecutionRequest {
@@ -1227,7 +1272,7 @@ impl ConversationService {
                     };
                     let _ = output.send(event);
                     // The turn now ends after this message, and so does the list it changed.
-                    if plan.anchor == Some(plan_anchor) && !plan.is_empty() {
+                    if plan.anchor == Some(turn_anchor) && !plan.is_empty() {
                         plan.anchor = Some(latest);
                         self.save_plan(chat_id, &plan).await;
                         let _ = output.send(ConversationEvent::Plan {
@@ -1235,7 +1280,7 @@ impl ConversationService {
                             plan: plan.clone(),
                         });
                     }
-                    plan_anchor = latest;
+                    turn_anchor = latest;
                 }
                 ExecutionEvent::TextDelta(delta) => {
                     had_output |= !delta.is_empty();
@@ -1271,7 +1316,7 @@ impl ConversationService {
                         plan.reset_for(plan_session.clone());
                     }
                     if plan.apply(change) {
-                        plan.anchor = Some(plan_anchor);
+                        plan.anchor = Some(turn_anchor);
                         let steps = plan.steps();
                         DiagnosticEvent::new("plan", "changed")
                             .chat(chat_id)
@@ -1289,6 +1334,22 @@ impl ConversationService {
                         let _ = output.send(ConversationEvent::Plan {
                             chat_id,
                             plan: plan.clone(),
+                        });
+                    }
+                }
+                ExecutionEvent::DelegationChanged(change) => {
+                    // A run stays with the user message current when it started, even when
+                    // the user writes again before it ends.
+                    if delegations.apply(turn_anchor, change) {
+                        DiagnosticEvent::new("delegation", "changed")
+                            .chat(chat_id)
+                            .fact("runs", delegations.runs().len())
+                            .fact("running", delegations.has_running())
+                            .record();
+                        self.save_delegations(chat_id, &delegations).await;
+                        let _ = output.send(ConversationEvent::Delegations {
+                            chat_id,
+                            delegations: delegations.clone(),
                         });
                     }
                 }
@@ -1323,6 +1384,20 @@ impl ConversationService {
                 chat_id,
                 plan: plan.clone(),
             });
+        }
+        // Whatever ended the turn, its runs can no longer report back.
+        let had_unstarted = delegations.has_unstarted();
+        delegations.forget_unstarted();
+        if delegations.stop_running() {
+            self.save_delegations(chat_id, &delegations).await;
+            let _ = output.send(ConversationEvent::Delegations {
+                chat_id,
+                delegations: delegations.clone(),
+            });
+        } else if had_unstarted {
+            DiagnosticEvent::new("delegation", "unstarted_dropped")
+                .chat(chat_id)
+                .record();
         }
         let response_chars = response.chars().count();
         let final_answer = final_text.is_some();

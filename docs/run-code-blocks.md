@@ -15,6 +15,12 @@ If the response is shown shortened and the shortened text has no matching block,
 
 Closing the chat's tab or pane leaves its command running. While a command runs, the chat cannot be archived or deleted. Quitting Smaller Talk kills every running command. Turning the setting off removes the buttons; running commands finish and can still be stopped.
 
+## What the agent is told
+
+While the setting is on, Smaller Talk adds a short section to the instructions it gives the agent: the user can run a `bash` block with a Run button and gets the output back to it, so each command should go in its own block and need no interaction (IDs and explicit flags, no pickers or pagers), while a plain yes-or-no confirmation stays unless you asked to skip it. It reaches Codex as developer instructions and Claude Code as an appended system prompt, together with your saved [custom instructions](custom-instructions.md). It is not part of those, and does not appear in their settings or preview. The **Instructions** action under a sent message shows it as part of what that turn received.
+
+Because the effective instructions change, turning the setting on or off starts a new agent session, with your saved conversation, at each chat's next message; reasoning and tool state of the old session are not transferred. The same happens once to chats already open under an earlier build with the setting on. With the setting off, instructions and sessions are exactly as without this feature. A retried turn keeps its original saved preferences and follows the setting as it is now.
+
 ## Security
 
 A command you run has your full access. The agent's sandbox and approval settings apply only to its own tools. Read a command before you run it: it comes from a model's reply. The command is always taken from the original reply, never from a shortened version of it.

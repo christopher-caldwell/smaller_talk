@@ -26,6 +26,8 @@ pub struct InstructionSnapshot {
     pub global: String,
     pub project: String,
     pub project_id: Option<String>,
+    /// What Smaller Talk added of its own, ahead of the saved preferences in `text`.
+    pub app: String,
     pub text: String,
     pub fingerprint: Option<String>,
 }

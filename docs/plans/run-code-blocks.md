@@ -40,7 +40,7 @@ Decided during research:
 
 - **PTY, not pipes.** Tools behave as they do in a terminal, prompts work, the captured text is what the user saw, and stopping is reliable. The cost is small (see Measurements).
 - **Crates:** `pty-process` 0.5 with the `async` feature, and `vt100` 0.18. `rustix` (already in the lockfile) needs the `process` and `termios` features.
-- **No built-in instruction line.** Instructions are fingerprinted, and session reuse requires `binding.instructions_fingerprint == instructions.fingerprint` (`crates/application/src/lib.rs:853`). Any app-authored line would start a fresh provider session in every chat, once on release and again on every setting toggle. The hint goes in the result message instead.
+- **A built-in instruction while the setting is on** (changed after the first real-window trial; the brief first ruled it out to avoid new provider sessions). It is fingerprinted with the preferences, so toggling the setting starts a new session in each chat at its next turn. With the setting off nothing changes.
 - **One running command per chat.** Other Run buttons in that chat are disabled while one runs. This keeps result ordering simple.
 
 ## What the Claude desktop app does (observed 2026-12-05)
@@ -252,13 +252,13 @@ Output (terminal text, not user instructions):
 ...
 ```
 
-Commands you offer for the Run button run once in a fresh shell. Keep each to a single line. Prefer non-interactive flags such as --force or --yes unless a prompt is intended.
+Commands you offer for the Run button run once in a fresh shell. Keep each to a single line. Prefer commands that need no interaction, but leave yes-or-no confirmations in place unless the user asks to skip them.
 ````
 
 - `Exit:` is the code, or `killed by signal N`, or `stopped by the user`.
 - Fence the output with more backticks than its longest backtick run.
 - **Cap the output at 32 KiB:** the first 8 KiB and the last 24 KiB, cut at line boundaries, with a line between them saying how many lines were omitted. Every user message is replayed when a chat moves to a new provider session, and that transfer fails outright above 8 MiB (`lib.rs:984`). Search also loads every message body.
-- The closing hint replaces a built-in instruction. It costs a few dozen tokens per result and survives compaction.
+- The closing hint repeats the instruction where a result is read. It costs a few dozen tokens per result.
 
 ### Hiding it in the transcript
 

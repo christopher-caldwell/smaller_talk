@@ -255,6 +255,46 @@ async fn failed_snapshot_recording_rolls_back_the_user_message_before_execution(
 }
 
 #[tokio::test]
+async fn a_new_message_follows_a_reply_stamped_at_or_after_the_present() {
+    let (temp, db) = database().await;
+    let agent = Arc::new(Agent::default());
+    let service = ConversationService::new(
+        db.clone(),
+        db.clone(),
+        db.clone(),
+        db.clone(),
+        agent.clone(),
+        temp.path().into(),
+    );
+    let chat = ChatService::new(db.clone(), db.clone())
+        .create_empty_chat()
+        .await
+        .unwrap()
+        .id;
+    // A reply is stamped after its prompt, so a quick next message can share its
+    // millisecond. A reply further ahead makes that certain.
+    let reply = db
+        .append_message(NewMessage {
+            id: Uuid::new_v4(),
+            chat_id: chat,
+            role: MessageRole::Assistant,
+            body: "Earlier reply".into(),
+            created_at: std::time::SystemTime::now()
+                .checked_add(std::time::Duration::from_secs(60))
+                .unwrap()
+                .into(),
+        })
+        .await
+        .unwrap();
+    agent.fail.store(true, Ordering::SeqCst);
+    assert!(send(&service, chat, None).await.is_err());
+    let messages = db.list_messages(chat).await.unwrap();
+    assert_eq!(messages[0].id, reply.id);
+    assert_eq!(messages[1].role, MessageRole::User);
+    assert!(messages[1].created_at > reply.created_at);
+}
+
+#[tokio::test]
 #[ignore = "Requires authenticated Codex and Claude CLIs; set SMALLER_TALK_LIVE=1"]
 async fn authenticated_instructions_resume_edit_clear_and_plan_both_providers() {
     use smaller_talk_infrastructure::{AgentRouter, ClaudeAdapter, CodexAdapter};

@@ -1011,7 +1011,11 @@ impl ConversationService {
                 chat_id,
                 role: MessageRole::User,
                 body: input.prompt.clone(),
-                created_at: Utc::now(),
+                // Transcripts are ordered by time to the millisecond, and a quick
+                // reply can be stamped at or after the present.
+                created_at: history.last().map_or_else(Utc::now, |last| {
+                    Utc::now().max(last.created_at + chrono::Duration::milliseconds(1))
+                }),
             }),
         };
         let mut turn = TurnRecord {

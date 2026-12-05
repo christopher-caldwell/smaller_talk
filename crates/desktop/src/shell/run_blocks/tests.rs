@@ -46,8 +46,17 @@ struct StartedRun {
 #[derive(Default)]
 struct FakeRunner {
     started: Mutex<Vec<StartedRun>>,
+    prepared: Mutex<usize>,
+}
+impl FakeRunner {
+    fn prepared(&self) -> usize {
+        *self.prepared.lock().unwrap()
+    }
 }
 impl CommandRunner for FakeRunner {
+    fn prepare(&self) {
+        *self.prepared.lock().unwrap() += 1;
+    }
     fn start(&self, request: RunRequest, events: UnboundedSender<RunEvent>) -> RunHandle {
         let control = Arc::new(FakeControl::default());
         self.started.lock().unwrap().push(StartedRun {
@@ -71,6 +80,8 @@ struct Harness {
     queue_events: Option<UnboundedReceiver<QueueEvent>>,
     chat: Uuid,
     message: Uuid,
+    /// The Run button setting the view opens with.
+    enabled: bool,
 }
 
 impl Harness {
@@ -182,6 +193,7 @@ impl Harness {
             queue_events: Some(queue_events),
             chat,
             message: Uuid::new_v4(),
+            enabled: true,
         }
     }
 
@@ -204,7 +216,7 @@ impl Harness {
             ..Default::default()
         };
         let settings = AppSettings {
-            run_commands_enabled: true,
+            run_commands_enabled: self.enabled,
             ..Default::default()
         };
         let queue_events = self.queue_events.take().unwrap();
@@ -573,4 +585,121 @@ fn prompts_are_answered_with_the_buttons_and_the_input_line(cx: &mut TestAppCont
     exit(&run, RunStatus::Stopped, "");
     wait(&view, cx, |v| !v.states[&chat].command_running());
     assert!(cx.debug_bounds("run-input").is_none());
+}
+
+#[gpui::test]
+fn the_runner_is_not_prepared_while_the_setting_is_off(cx: &mut TestAppContext) {
+    let mut harness = Harness::new();
+    harness.enabled = false;
+    let (view, cx) = harness.open(REPLY, cx);
+    assert_eq!(harness.runner.prepared(), 0);
+    let mut settings = view.read_with(cx, |v, _| v.app_settings.clone());
+    settings.run_commands_enabled = true;
+    let failed = UiEvent::GlobalSaved(settings.clone(), Err("disk full".into()));
+    view.update(cx, |v, cx| v.apply_event(failed, cx));
+    assert_eq!(harness.runner.prepared(), 0);
+    view.update(cx, |v, cx| {
+        v.apply_event(UiEvent::GlobalSaved(settings, Ok(())), cx)
+    });
+    assert_eq!(harness.runner.prepared(), 1);
+}
+
+#[gpui::test]
+fn the_runner_is_prepared_at_launch_when_the_setting_is_on(cx: &mut TestAppContext) {
+    let mut harness = Harness::new();
+    harness.open(REPLY, cx);
+    assert_eq!(harness.runner.prepared(), 1);
+}
+
+#[gpui::test]
+fn a_command_whose_block_is_not_shown_keeps_its_stop_button(cx: &mut TestAppContext) {
+    let mut harness = Harness::new();
+    let (view, cx) = harness.open(REPLY, cx);
+    let (chat, message) = (harness.chat, harness.message);
+    let run = harness.run_first(&view, cx);
+    // The shortened response leaves both blocks out.
+    view.update(cx, |v, cx| {
+        let model = ExecutionSettings {
+            model: Some("short".into()),
+            ..Default::default()
+        };
+        v.rewriting.sources.insert(message, REPLY.into());
+        v.rewriting.variants.insert(
+            message,
+            ResponseVariant {
+                message_id: message,
+                source_hash: source_hash(REPLY),
+                provider: model.provider,
+                model: "short".into(),
+                prompt_version: REWRITE_PROMPT_VERSION,
+                text: "Run the two commands.".into(),
+            },
+        );
+        v.app_settings.rewrite_model = Some(model);
+        v.rewriting.displayed.insert(message);
+        assert!(v.showing_shortened(message));
+        v.remeasure_run(chat, message);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("run-panel").is_some());
+    click("run-button-Stop", cx);
+    assert_eq!(run.control.calls(), ["stop"]);
+    exit(&run, RunStatus::Stopped, "partial");
+    wait(&view, cx, |v| !v.states[&chat].command_running());
+    // A stopped result can still be sent from there, after which the panel goes.
+    let key = view.read_with(cx, |v, _| *v.states[&chat].runs.keys().next().unwrap());
+    assert!(cx.debug_bounds("run-panel").is_some());
+    view.update(cx, |v, cx| v.send_result(chat, key, cx));
+    wait(&view, cx, |v| run_of(v, &chat).delivery == Delivery::Sent);
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("run-panel").is_none());
+}
+
+#[gpui::test]
+fn a_failed_turn_leaves_a_command_result_out_of_the_composer(cx: &mut TestAppContext) {
+    let mut harness = Harness::new();
+    let (view, cx) = harness.open(REPLY, cx);
+    let chat = harness.chat;
+    let run = harness.run_first(&view, cx);
+    exit(&run, RunStatus::Exited(0), "done");
+    wait(&view, cx, |v| run_of(v, &chat).delivery == Delivery::Sent);
+    // There is no provider, so the turn the result starts fails.
+    let failed = |v: &ChatsView| {
+        let state = &v.states[&chat];
+        state.loaded && state.activity.is_none() && state.error.is_some()
+    };
+    wait(&view, cx, failed);
+    let untouched = |view: &Entity<ChatsView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, cx| {
+            let state = &v.states[&chat];
+            assert!(
+                state
+                    .messages
+                    .iter()
+                    .any(|m| crate::run::parse_result(&m.body).is_some()),
+                "the result was stored"
+            );
+            assert_eq!(state.composer.read(cx).content(), "");
+            assert_eq!(state.retry_of, None);
+        });
+    };
+    untouched(&view, cx);
+    // The failed entry stays queued. Once it is removed, loading the chat again finds a
+    // failed turn whose message is no longer queued, which is put back if it was typed.
+    let entry = view.read_with(cx, |v, _| v.queues[&chat].entries[0].id);
+    harness.services.queue.remove(RemoveQueueInput {
+        chat_id: chat,
+        entry_id: entry,
+    });
+    wait(&view, cx, |v| v.queues[&chat].entries.is_empty());
+    view.update(cx, |v, cx| v.close_tab(chat, cx));
+    wait(&view, cx, |v| !v.states[&chat].loaded);
+    view.update(cx, |v, cx| {
+        v.states.get_mut(&chat).unwrap().error = None;
+        v.open_chat(chat, None, cx);
+    });
+    wait(&view, cx, failed);
+    untouched(&view, cx);
 }

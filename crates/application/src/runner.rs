@@ -71,6 +71,9 @@ impl RunHandle {
 }
 
 pub trait CommandRunner: Send + Sync {
+    /// Get ready to run, because the user may soon ask to. Safe to call repeatedly. Nothing
+    /// is set up before this or the first [`start`](Self::start).
+    fn prepare(&self);
     /// Start the command. Events arrive in order and end with one [`RunEvent::Exited`].
     /// Dropping the handle leaves the command running.
     fn start(&self, request: RunRequest, events: mpsc::UnboundedSender<RunEvent>) -> RunHandle;

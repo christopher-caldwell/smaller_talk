@@ -844,7 +844,7 @@ impl ChatsView {
                 ),
             ));
         }
-        content
+        content.children(self.render_hidden_runs(chat, message, &runs, window, cx))
     }
 
     #[allow(clippy::too_many_arguments)]

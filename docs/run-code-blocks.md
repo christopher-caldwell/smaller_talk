@@ -9,7 +9,9 @@ Run a command from a reply and send its output back to the agent, without copyin
 3. Click **Run**. The command starts at once in a fresh shell, in the chat's folder, on its own pseudo-terminal. One command runs per chat at a time.
 4. A panel under the block shows the status and the last 15 lines of output. **Show more** shows up to the last 200 lines. While the command runs, **Yes** and **No** answer a yes-or-no prompt, and the line beside them sends anything else you type when you press Return.
 5. When the command exits, its result is sent to the chat as your next message: the command, folder, exit status, duration and output. If the agent is working, it waits in the queue. The transcript shows it as a short **Command result** chip.
-6. **Stop** sends Ctrl+C, and after two seconds kills the command's whole process group. A stopped command's result is sent only if you click **Send to chat**. If sending fails, the output stays in the panel and can be sent again.
+6. **Stop** sends Ctrl+C, and after two seconds kills the command's whole process group. A stopped command's result is sent only if you click **Send to chat**. If sending fails, the output stays in the panel and can be sent again. If the agent's turn on a result fails, the result is not put back in the composer.
+
+If the response is shown shortened and the shortened text has no matching block, the running command, with its output and **Stop**, is shown at the end of the response. A finished result you have not sent stays there too.
 
 Closing the chat's tab or pane leaves its command running. While a command runs, the chat cannot be archived or deleted. Quitting Smaller Talk kills every running command. Turning the setting off removes the buttons; running commands finish and can still be stopped.
 
@@ -21,7 +23,7 @@ The output is sent to the agent, including any secrets it prints. Whatever you t
 
 ## The shell
 
-The command runs as `$SHELL -c` (`/bin/zsh` if `SHELL` is unset). Its environment is captured once at launch from an interactive login shell, with a ten second limit, so tools found through your shell startup files are on `PATH`, also when the app is started from the Finder. If the capture fails, the app's own environment is used. Aliases and shell functions are not available, and nothing carries over from one run to the next: `cd` or `export` in one block does not affect another.
+The command runs as `$SHELL -c` (`/bin/zsh` if `SHELL` is unset). Its environment is captured once from an interactive login shell, with a ten second limit: at launch if the setting is on, otherwise when you turn it on. With the setting off, no shell is started. This way tools found through your shell startup files are on `PATH`, also when the app is started from the Finder. A command run before the capture finishes waits for it. If the capture fails, the app's own environment is used. Aliases and shell functions are not available, and nothing carries over from one run to the next: `cd` or `export` in one block does not affect another.
 
 ## Result message
 

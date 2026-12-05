@@ -654,6 +654,9 @@ impl ChatsView {
         view.management_search
             .update(cx, |e, _| e.set_placeholder("Search…"));
         view.refresh_project_activity();
+        if view.app_settings.run_commands_enabled {
+            view.services.runner.prepare();
+        }
         view.model_search
             .update(cx, |editor, _| editor.set_placeholder("Search models…"));
         cx.subscribe(
@@ -1310,7 +1313,10 @@ impl ChatsView {
                         .filter(|m| !live && !loaded.queued_ids.contains(&m.id))
                     {
                         state.error = Some(loaded.last_turn.as_ref().and_then(|t| t.error.clone()).unwrap_or_else(|| "The previous response did not complete. Your saved message is still here.".into()));
-                        if loaded.draft.text.is_empty() && state.attachments.is_empty() {
+                        // A command result was never typed, so it does not go back into
+                        // the composer to be sent again.
+                        let typed = crate::run::parse_result(&last.body).is_none();
+                        if typed && loaded.draft.text.is_empty() && state.attachments.is_empty() {
                             let draft = Draft {
                                 skills: loaded.skills.get(&last.id).cloned().unwrap_or_default(),
                                 text: last.body.clone(),
@@ -1321,7 +1327,8 @@ impl ChatsView {
                             let last_id = last.id;
                             browser_pane::restore_sent_draft(state, draft, cx);
                             state.retry_of = Some(last_id);
-                        } else if loaded.draft.text == last.body
+                        } else if typed
+                            && loaded.draft.text == last.body
                             && loaded.draft.skills
                                 == loaded.skills.get(&last.id).cloned().unwrap_or_default()
                         {
@@ -1404,6 +1411,9 @@ impl ChatsView {
                         let browser = settings.browser_enabled;
                         let browser_changed = self.app_settings.browser_enabled != browser;
                         self.app_settings = settings;
+                        if self.app_settings.run_commands_enabled {
+                            self.services.runner.prepare();
+                        }
                         if browser_changed {
                             if !self.browser_enabled() {
                                 self.close_browser(cx);

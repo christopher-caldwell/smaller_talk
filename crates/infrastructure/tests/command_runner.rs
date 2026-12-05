@@ -386,3 +386,46 @@ async fn a_failed_capture_falls_back_to_the_apps_environment_and_runs_wait_for_i
     assert_eq!(status, RunStatus::Exited(0));
     assert_eq!(text, std::env::var("HOME").unwrap());
 }
+
+#[tokio::test]
+async fn the_shell_is_not_started_until_needed_and_is_asked_only_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let asked = folder.path().join("asked");
+    let shell = script(
+        folder.path(),
+        &format!(
+            r#"if [ "$1" = -lic ]; then echo asked >> "{}"; fi; exec /bin/sh "$@""#,
+            asked.display()
+        ),
+    );
+    let runner = PtyCommandRunner::new(tokio::runtime::Handle::current(), shell);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!asked.exists(), "making a runner started the shell");
+    for _ in 0..2 {
+        let (status, _) = Running::start(&runner, folder.path(), "true").exit().await;
+        assert_eq!(status, RunStatus::Exited(0));
+    }
+    runner.prepare();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(std::fs::read_to_string(&asked).unwrap(), "asked\n");
+}
+
+#[tokio::test]
+async fn preparing_asks_the_shell_before_the_first_run() {
+    let folder = tempfile::tempdir().unwrap();
+    let asked = folder.path().join("asked");
+    let shell = script(
+        folder.path(),
+        &format!(r#"echo asked >> "{}"; exec /bin/sh "$@""#, asked.display()),
+    );
+    let runner = PtyCommandRunner::new(tokio::runtime::Handle::current(), shell);
+    runner.prepare();
+    runner.prepare();
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while !asked.exists() {
+        assert!(std::time::Instant::now() < deadline, "the shell never ran");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(std::fs::read_to_string(&asked).unwrap(), "asked\n");
+}

@@ -52,24 +52,21 @@ pub struct PtyCommandRunner {
     runtime: tokio::runtime::Handle,
     shell: PathBuf,
     environment: watch::Receiver<Option<Arc<Environment>>>,
+    /// Taken by whoever starts the capture, so that it happens at most once.
+    capture: Mutex<Option<watch::Sender<Option<Arc<Environment>>>>>,
 }
 
 impl PtyCommandRunner {
-    /// Reads the environment of the user's login shell once, in the background. An app
-    /// started from Finder otherwise has a minimal `PATH`.
+    /// Runs commands with the environment of the user's login shell: an app started from
+    /// Finder otherwise has a minimal `PATH`. The shell is not started until
+    /// [`CommandRunner::prepare`] or the first run.
     pub fn new(runtime: tokio::runtime::Handle, shell: PathBuf) -> Self {
-        let (captured, environment) = watch::channel(None);
-        let program = shell.clone();
-        runtime.spawn(async move {
-            let environment = capture_environment(&program, CAPTURE_LIMIT)
-                .await
-                .unwrap_or_else(own_environment);
-            let _ = captured.send(Some(Arc::new(environment)));
-        });
+        let (capture, environment) = watch::channel(None);
         Self {
             runtime,
             shell,
             environment,
+            capture: Mutex::new(Some(capture)),
         }
     }
 
@@ -84,12 +81,32 @@ impl PtyCommandRunner {
             runtime,
             shell,
             environment,
+            capture: Mutex::new(None),
         }
     }
 }
 
 impl CommandRunner for PtyCommandRunner {
+    fn prepare(&self) {
+        let capture = self
+            .capture
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(captured) = capture else {
+            return;
+        };
+        let shell = self.shell.clone();
+        self.runtime.spawn(async move {
+            let environment = capture_environment(&shell, CAPTURE_LIMIT)
+                .await
+                .unwrap_or_else(own_environment);
+            let _ = captured.send(Some(Arc::new(environment)));
+        });
+    }
+
     fn start(&self, request: RunRequest, events: mpsc::UnboundedSender<RunEvent>) -> RunHandle {
+        self.prepare();
         let (control, commands) = mpsc::unbounded_channel();
         let process = Arc::new(Mutex::new(Process::default()));
         let run = Run {

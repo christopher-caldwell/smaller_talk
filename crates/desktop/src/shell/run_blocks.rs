@@ -87,10 +87,11 @@ impl CommandRun {
     }
 
     /// Everything that decides the panel's height.
-    fn shape(&self) -> (usize, bool, bool) {
+    fn shape(&self) -> (usize, bool, bool, bool) {
         (
             self.shown_lines(),
             self.running(),
+            self.sendable(),
             matches!(self.delivery, Delivery::Failed(_)),
         )
     }
@@ -603,6 +604,78 @@ impl ChatsView {
             })
             .into_any_element(),
         )
+    }
+
+    /// Panels for runs of `message` that none of the displayed blocks in `shown` carries,
+    /// as when the shortened text leaves a block out. A running command must always have
+    /// its Stop button, and an unsent result its way to be sent.
+    pub(crate) fn render_hidden_runs(
+        &mut self,
+        chat: Uuid,
+        message: Uuid,
+        shown: &[(usize, RunBlock)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(state) = self.states.get(&chat) else {
+            return Vec::new();
+        };
+        let mut hidden: Vec<_> = state
+            .runs
+            .iter()
+            .filter(|(key, run)| {
+                key.message == message
+                    && (run.running() || run.sendable())
+                    && !shown.iter().any(|(_, block)| block.candidate.key == **key)
+            })
+            .map(|(key, run)| {
+                let block = RunBlock {
+                    candidate: Candidate {
+                        block: 0,
+                        key: *key,
+                        command: run.command.clone(),
+                        last: false,
+                    },
+                    button: run.running().then_some(RunButton::Stop),
+                };
+                (run.id, block)
+            })
+            .collect();
+        hidden.sort_by_key(|(id, _)| *id);
+        hidden
+            .into_iter()
+            .map(|(_, block)| {
+                let button = self.render_run_button(chat, &block, cx);
+                let panel = self.render_run_panel(chat, block.candidate.key, window, cx);
+                div()
+                    .w_full()
+                    .min_w(px(0.))
+                    .mt(px(10.))
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(quiet_border())
+                    .bg(rgb(PANEL))
+                    .child(
+                        row()
+                            .px_3()
+                            .h(px(30.))
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .font_family("Menlo")
+                                    .text_size(px(11.))
+                                    .text_color(rgb(MUTED))
+                                    .child(block.candidate.command),
+                            )
+                            .children(button),
+                    )
+                    .children(panel)
+                    .into_any_element()
+            })
+            .collect()
     }
 
     /// The output panel under a command block, if it has been run.

@@ -1,6 +1,6 @@
 # Plan: a Run button on shell code blocks
 
-Research brief, written 2026-12-05. No issue number yet. Nothing here is built.
+Research brief, written 2026-12-05. No issue number yet. Nothing here is built. Line references are as of `eeb5c36`; each also names its function, so search by name if they have moved.
 
 The goal is to close a copy-paste loop. Today the agent offers a command, the user copies it into a terminal, runs it, and pastes the output back. With this feature the user reviews the command in the chat, clicks Run, sees the output under the block, and the agent receives the result.
 
@@ -40,7 +40,7 @@ Decided during research:
 
 - **PTY, not pipes.** Tools behave as they do in a terminal, prompts work, the captured text is what the user saw, and stopping is reliable. The cost is small (see Measurements).
 - **Crates:** `pty-process` 0.5 with the `async` feature, and `vt100` 0.18. `rustix` (already in the lockfile) needs the `process` and `termios` features.
-- **No built-in instruction line.** Instructions are fingerprinted, and session reuse requires `binding.instructions_fingerprint == instructions.fingerprint` (`crates/application/src/lib.rs:828`). Any app-authored line would start a fresh provider session in every chat, once on release and again on every setting toggle. The hint goes in the result message instead.
+- **No built-in instruction line.** Instructions are fingerprinted, and session reuse requires `binding.instructions_fingerprint == instructions.fingerprint` (`crates/application/src/lib.rs:853`). Any app-authored line would start a fresh provider session in every chat, once on release and again on every setting toggle. The hint goes in the result message instead.
 - **One running command per chat.** Other Run buttons in that chat are disabled while one runs. This keeps result ordering simple.
 
 ## What the Claude desktop app does (observed 2026-12-05)
@@ -179,7 +179,7 @@ Follow the Git review feature.
 
 - **Port** in `crates/application`: a `CommandRunner` trait. `start(RunRequest, mpsc::UnboundedSender<RunEvent>) -> RunHandle`. The handle offers `stop()` and `send_input(bytes)`.
 - **Adapter** in `crates/infrastructure`: owns the environment capture, the PTY, the parser and the read loop.
-- **Wiring:** an `Arc<dyn CommandRunner>` field on `Services` (`crates/desktop/src/shell.rs:47`), built in `crates/desktop/src/main.rs` beside `repositories` (line 300).
+- **Wiring:** an `Arc<dyn CommandRunner>` field on `Services` (`crates/desktop/src/shell.rs:47`), built in `crates/desktop/src/main.rs` beside `repositories` (line 302).
 - **Events:** relay `RunEvent` into a new `UiEvent` variant, as queue events are relayed in `ChatsView::new`.
 
 `RunEvent`:
@@ -192,20 +192,20 @@ The parser stays in the adapter task. The UI only ever receives strings.
 
 ## The output panel
 
-- **State:** a `runs` map on `ChatViewState` (`shell.rs:67`), keyed by run identity. Each entry holds the status, the latest tail, the cached maximum line width, and the `RunHandle`.
-- **Render:** in the `MarkdownBlockKind::Code` arm (`crates/desktop/src/transcript.rs:712`), under the code. Use `text_view` (`transcript.rs:161`), not `block_view`. `block_view` joins the shared selection, and extra segments would break cross-block copy and select-all.
+- **State:** a `runs` map on `ChatViewState` (`shell.rs:68`), keyed by run identity. Each entry holds the status, the latest tail, the cached maximum line width, and the `RunHandle`.
+- **Render:** in the `MarkdownBlockKind::Code` arm (`crates/desktop/src/transcript.rs:932`), under the code. Use `text_view` (`transcript.rs:221`), not `block_view`. `block_view` joins the shared selection, and extra segments would break cross-block copy and select-all.
 - **Scroll:** wrap in `horizontal_scroller`. `ChatViewState.horizontal` is keyed by `(message, index)` and the code block already uses that key, so the panel needs its own map or key type.
 - **Height:** show the last 15 lines. After the run finishes, a "Show more" control expands to the 200-line tail. No inner vertical scrolling; vertical gestures over a block must keep scrolling the transcript.
 - **Width:** update a cached maximum line width as text arrives. The code block re-shapes every line on every frame; do not copy that for output.
-- **Header controls:** Run becomes Stop while running. Add `play.svg` and `stop.svg` to `crates/desktop/assets/icons` and to the match in `crates/desktop/src/theme.rs:221`. For the running indicator use an inline pulsing dot with `with_animation`, 20 frames a second at most, static under reduced motion, as `shell/activity.rs` does. The existing `ActivityIndicator` cache is keyed per chat, not per block.
+- **Header controls:** Run becomes Stop while running. Add `play.svg` and `stop.svg` to `crates/desktop/assets/icons` and to the match in `crates/desktop/src/theme.rs:222`. For the running indicator use an inline pulsing dot with `with_animation`, 20 frames a second at most, static under reduced motion, as `shell/activity.rs` does. The existing `ActivityIndicator` cache is keyed per chat, not per block.
 - **After exit:** show the exit status and duration in the panel header.
 
 ### Row height
 
-The transcript uses GPUI's list with `measure_all` (`shell.rs:880`).
+The transcript uses GPUI's list with `measure_all` (`shell.rs:889`).
 
 - A row inside the viewport is re-rendered and re-measured every frame. A panel growing there needs only `cx.notify()`.
-- A row outside the viewport keeps its cached height. Call `state.list.remeasure_items(ix..ix + 1)`, as the plan card does (`shell.rs:1682`). Do not use `splice`; it drops the old height and resets the scroll offset. Throttle these calls.
+- A row outside the viewport keeps its cached height. Call `state.list.remeasure_items(ix..ix + 1)`, as the plan card does (`shell.rs:1704`). Do not use `splice`; it drops the old height and resets the scroll offset. Throttle these calls.
 - In follow mode the last rows stay pinned to the bottom as they grow.
 - **Known limitation:** if the panel grows in the part of the top visible row that is already scrolled above the viewport, the visible text shifts down. GPUI keeps the row's offset, not the visible content.
 
@@ -228,7 +228,7 @@ self.services.runtime.spawn(async move {
 });
 ```
 
-Answering a deferred question is the existing precedent for enqueueing text the user did not type (`shell.rs:2308`). The composer draft is safe: it is cleared only when it exactly equals the queued payload.
+Answering a deferred question is the existing precedent for enqueueing text the user did not type (`shell.rs:2344`). The composer draft is safe: it is cleared only when it exactly equals the queued payload.
 
 Delivery follows queue rules. If a turn or compaction is running, the result waits. If the queue is paused after a failure, it waits for Resume. It never steers. Enqueue fails for an archived chat or a full queue (100 entries); on failure show the error in the panel and keep the "Send to chat" button.
 
@@ -257,7 +257,7 @@ Commands you offer for the Run button run once in a fresh shell. Keep each to a 
 
 - `Exit:` is the code, or `killed by signal N`, or `stopped by the user`.
 - Fence the output with more backticks than its longest backtick run.
-- **Cap the output at 32 KiB:** the first 8 KiB and the last 24 KiB, cut at line boundaries, with a line between them saying how many lines were omitted. Every user message is replayed when a chat moves to a new provider session, and that transfer fails outright above 8 MiB (`lib.rs:959`). Search also loads every message body.
+- **Cap the output at 32 KiB:** the first 8 KiB and the last 24 KiB, cut at line boundaries, with a line between them saying how many lines were omitted. Every user message is replayed when a chat moves to a new provider session, and that transfer fails outright above 8 MiB (`lib.rs:984`). Search also loads every message body.
 - The closing hint replaces a built-in instruction. It costs a few dozen tokens per result and survives compaction.
 
 ### Hiding it in the transcript
@@ -275,10 +275,10 @@ Today these paths look only at provider activity. Each must also consider runnin
 
 | Event | Where | Behaviour |
 | --- | --- | --- |
-| Tab or pane closed | `close_tab` (`shell.rs:1821`), `release_transcript` (`shell.rs:1861`) | The command keeps running. Do not release the transcript while a command runs; add this to the existing `activity.is_none()` guard |
+| Tab or pane closed | `close_tab` (`shell.rs:1857`), `release_transcript` (`shell.rs:1897`) | The command keeps running. Do not release the transcript while a command runs; add this to the existing `activity.is_none()` guard |
 | Archive | `archive_eligible` (`shell/navigation_tools.rs:91`), `QueueCoordinator::set_archived` | Not eligible while a command runs |
-| Delete | `UiEvent::Deleted` (`shell.rs:1401`); the menu hides Delete while `activity.is_some()` | Hide Delete while a command runs, and kill the group in the handler |
-| Quit | `cx.on_app_quit` (`main.rs:364`) | Kill every running group |
+| Delete | `UiEvent::Deleted` (`shell.rs:1421`); the menu hides Delete while `activity.is_some()` | Hide Delete while a command runs, and kill the group in the handler |
+| Quit | `cx.on_app_quit` (`main.rs:366`) | Kill every running group |
 | Setting turned off | `GlobalSaved` handler | Running commands finish; buttons disappear |
 
 `kill_on_drop` alone is not enough for quit. Provider CLIs exit when their input closes; `npm run dev` does not.

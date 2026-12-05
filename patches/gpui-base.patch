@@ -1,3 +1,342 @@
+--- a/src/input/base/blink_cursor.rs
++++ b/src/input/base/blink_cursor.rs
+@@ -1,272 +1,143 @@
+-use gpui::{Context, Pixels, Task, px};
+-use instant::Duration;
++use gpui::{Context, Pixels, px};
+ 
+-static INTERVAL: Duration = Duration::from_millis(500);
+-static PAUSE_DELAY: Duration = Duration::from_millis(300);
+-
+ pub(super) const CURSOR_WIDTH: Pixels = px(1.);
+ 
+-/// To manage the Input cursor blinking.
++/// Whether the Input cursor is shown.
+ ///
+-/// It will start blinking with a interval of 500ms.
+-/// Every loop will notify the view to update the `visible`, and Input will observe this update to touch repaint.
++/// The cursor is steady: it shows while the input is focused and hides when
++/// the input is blurred. It does not blink. Each blink would repaint the
++/// window, and on Apple GPUs a repaint every 500 ms keeps about 54 MiB of
++/// driver memory wired for as long as a focused window sits idle.
+ ///
+-/// The input painter will check if this in visible state, then it will draw the cursor.
++/// The input painter draws the cursor only while it is visible.
+ pub(crate) struct BlinkCursor {
+     visible: bool,
+-    paused: bool,
+-    epoch: usize,
+-
+-    _task: Task<()>,
+ }
+ 
+ impl BlinkCursor {
+     pub(crate) fn new() -> Self {
+-        Self {
+-            visible: false,
+-            paused: false,
+-            epoch: 0,
+-            _task: Task::ready(()),
+-        }
++        Self { visible: false }
+     }
+ 
+-    /// Start the blinking from a visible cursor.
++    /// Show the cursor.
+     ///
+     /// A single focus can start the cursor more than once: `InputState::focus`
+     /// starts it and then the focus observer starts it again, and window
+-    /// activation starts it too. Resuming the running cycle would toggle the
+-    /// cursor that was just shown off again, so every start restarts the cycle.
++    /// activation starts it too. Only the first start repaints.
+     pub(crate) fn start(&mut self, cx: &mut Context<Self>) {
+-        self.paused = false;
+-        self.visible = false;
+-        let epoch = self.next_epoch();
+-        self.blink(epoch, cx);
++        self.set_visible(true, cx);
+     }
+ 
+-    /// Stop the blinking and clear the blink state, so the next [`Self::start`]
+-    /// begins from a visible cursor instead of resuming a stale pause.
++    /// Hide the cursor.
+     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
+-        self.epoch = 0;
+-        self.paused = false;
+-        self.visible = false;
+-        self._task = Task::ready(());
+-        cx.notify();
++        self.set_visible(false, cx);
+     }
+ 
+-    fn next_epoch(&mut self) -> usize {
+-        self.epoch += 1;
+-        self.epoch
+-    }
++    /// Keep the cursor visible after input.
++    ///
++    /// A steady cursor is already visible whenever input can reach it, so
++    /// there is nothing to do. A cursor that was never started stays hidden:
++    /// a programmatic `set_value` on an unfocused input pauses it.
++    pub(crate) fn pause(&mut self, _: &mut Context<Self>) {}
+ 
+-    fn blink(&mut self, epoch: usize, cx: &mut Context<Self>) {
+-        // A task from an earlier blink lifecycle must not mutate the current state.
+-        if epoch != self.epoch {
+-            return;
+-        }
+-
+-        if self.paused {
+-            self.visible = true;
+-            return;
+-        }
+-
+-        self.visible = !self.visible;
+-        cx.notify();
+-
+-        // Schedule the next blink
+-        let epoch = self.next_epoch();
+-        self._task = cx.spawn(async move |this, cx| {
+-            cx.background_executor().timer(INTERVAL).await;
+-            if let Some(this) = this.upgrade() {
+-                this.update(cx, |this, cx| this.blink(epoch, cx));
+-            }
+-        });
+-    }
+-
+     pub(crate) fn visible(&self) -> bool {
+-        // Keep showing the cursor if paused
+-        self.paused || self.visible
++        self.visible
+     }
+ 
+-    /// Show the cursor immediately and restart the idle delay before blinking resumes.
+-    ///
+-    /// This is a no-op on a cursor that is not blinking. `epoch` is zero only
+-    /// before the first [`Self::start`] and after [`Self::stop`], so a zero
+-    /// epoch means the input is not focused, and there is no cursor on screen
+-    /// to keep visible. Pausing it anyway would start a blink loop that no blur
+-    /// is left to stop, and every blink repaints the view that the input is in.
+-    pub(crate) fn pause(&mut self, cx: &mut Context<Self>) {
+-        if self.epoch == 0 {
+-            return;
++    fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
++        if self.visible != visible {
++            self.visible = visible;
++            cx.notify();
+         }
+-
+-        self.paused = true;
+-        self.visible = true;
+-        cx.notify();
+-
+-        // Every pause replaces the pending timer, keeping repeated input visible.
+-        let epoch = self.next_epoch();
+-        self._task = cx.spawn(async move |this, cx| {
+-            cx.background_executor().timer(PAUSE_DELAY).await;
+-
+-            if let Some(this) = this.upgrade() {
+-                this.update(cx, |this, cx| {
+-                    if epoch != this.epoch {
+-                        return;
+-                    }
+-
+-                    this.paused = false;
+-                    this.blink(epoch, cx);
+-                });
+-            }
+-        });
+     }
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use gpui::{AppContext as _, TestAppContext};
++    use gpui::{AppContext as _, Entity, TestAppContext};
++    use instant::Duration;
+     use std::{cell::Cell, rc::Rc};
+ 
+-    #[gpui::test]
+-    fn repeated_pauses_keep_cursor_visible_until_idle(cx: &mut TestAppContext) {
+-        let cursor = cx.new(|_| BlinkCursor::new());
+-        assert!(!cursor.read_with(cx, |cursor, _| cursor.visible()));
+-        // Only a focused input blinks, and only a blinking cursor pauses.
+-        cursor.update(cx, |cursor, cx| cursor.start(cx));
++    fn count_notifications(
++        cursor: &Entity<BlinkCursor>,
++        cx: &mut TestAppContext,
++    ) -> (Rc<Cell<usize>>, gpui::Subscription) {
++        let notifications = Rc::new(Cell::new(0usize));
++        let count = notifications.clone();
++        let observer = cx.update(|cx| cx.observe(cursor, move |_, _| count.set(count.get() + 1)));
+         cx.run_until_parked();
+-        for _ in 0..5 {
+-            cursor.update(cx, |cursor, cx| cursor.pause(cx));
+-            cx.run_until_parked();
+-            cx.executor().advance_clock(Duration::from_millis(200));
+-            cx.run_until_parked();
+-            assert!(cursor.read_with(cx, |cursor, _| cursor.visible()));
+-        }
+-        cx.executor().advance_clock(Duration::from_millis(100));
+-        cx.run_until_parked();
+-        assert!(!cursor.read_with(cx, |cursor, _| cursor.visible()));
+-        cx.executor().advance_clock(INTERVAL);
+-        cx.run_until_parked();
+-        assert!(cursor.read_with(cx, |cursor, _| cursor.visible()));
++        (notifications, observer)
+     }
+ 
+     #[gpui::test]
+-    fn starting_a_blinking_cursor_keeps_it_visible(cx: &mut TestAppContext) {
++    fn a_started_cursor_stays_visible_without_repainting(cx: &mut TestAppContext) {
+         let cursor = cx.new(|_| BlinkCursor::new());
+-
+-        // Clicking into an input starts the cursor from `focus` and again from
+-        // the focus observer; the second start must not hide the new cursor.
+         cursor.update(cx, |cursor, cx| cursor.start(cx));
+-        cursor.update(cx, |cursor, cx| cursor.start(cx));
+         cx.run_until_parked();
+         assert!(cursor.read_with(cx, |cursor, _| cursor.visible()));
+ 
+-        // The restart drops the first cycle's timer, so the cursor stays
+-        // visible for a full interval before it blinks off.
+-        cx.executor()
+-            .advance_clock(INTERVAL - Duration::from_millis(1));
++        let (notifications, _observer) = count_notifications(&cursor, cx);
++        cx.executor().advance_clock(Duration::from_secs(10));
+         cx.run_until_parked();
+-        assert!(cursor.read_with(cx, |cursor, _| cursor.visible()));
+-        cx.executor().advance_clock(Duration::from_millis(1));
+-        cx.run_until_parked();
+-        assert!(!cursor.read_with(cx, |cursor, _| cursor.visible()));
+-    }
+ 
+-    #[gpui::test]
+-    fn pausing_a_cursor_that_is_not_blinking_does_not_start_it(cx: &mut TestAppContext) {
+-        // Never focused, so `start` was never called: the epoch is still zero.
+-        let cursor = cx.new(|_| BlinkCursor::new());
+-
+-        // What a programmatic `set_value` on an unfocused input does.
+-        cursor.update(cx, |cursor, cx| cursor.pause(cx));
+-        cx.run_until_parked();
+-        cx.executor().advance_clock(PAUSE_DELAY);
+-        cx.run_until_parked();
+-        assert!(!cursor.read_with(cx, |cursor, _| cursor.visible()));
+-
+-        let notifies = Rc::new(Cell::new(0usize));
+-        let counter = notifies.clone();
+-        let _observer =
+-            cx.update(|cx| cx.observe(&cursor, move |_, _| counter.set(counter.get() + 1)));
+-        cx.run_until_parked();
+-
+-        cx.executor().advance_clock(INTERVAL * 6);
+-        cx.run_until_parked();
+-
++        assert!(cursor.read_with(cx, |cursor, _| cursor.visible()));
+         assert_eq!(
+-            notifies.get(),
++            notifications.get(),
+             0,
+-            "a cursor that was never started is blinking, and every blink repaints the view"
++            "an idle focused cursor repainted; periodic repaints keep GPU driver memory wired"
+         );
+     }
+ 
+     #[gpui::test]
+-    fn blurring_a_paused_cursor_leaves_the_next_focus_blinking(cx: &mut TestAppContext) {
++    fn repeated_starts_and_input_repaint_only_once(cx: &mut TestAppContext) {
+         let cursor = cx.new(|_| BlinkCursor::new());
+-        cursor.update(cx, |cursor, cx| cursor.start(cx));
+-        cx.run_until_parked();
++        let (notifications, _observer) = count_notifications(&cursor, cx);
+ 
+-        // Typing pauses the blink, then the input is blurred before the pause
+-        // elapses: tabbing away right after a keystroke does exactly this.
+-        cursor.update(cx, |cursor, cx| cursor.pause(cx));
+-        cx.run_until_parked();
+-        cursor.update(cx, |cursor, cx| cursor.stop(cx));
+-        cx.run_until_parked();
+-        assert!(!cursor.read_with(cx, |cursor, _| cursor.visible()));
+-
+-        // Focusing again shows the cursor and blinks it, rather than leaving a
+-        // stale pause to swallow the start.
++        // Clicking into an input starts the cursor from `focus` and again from
++        // the focus observer, and typing pauses it on every keystroke.
+         cursor.update(cx, |cursor, cx| cursor.start(cx));
++        cursor.update(cx, |cursor, cx| cursor.start(cx));
++        for _ in 0..5 {
++            cursor.update(cx, |cursor, cx| cursor.pause(cx));
++        }
+         cx.run_until_parked();
++
+         assert!(cursor.read_with(cx, |cursor, _| cursor.visible()));
+-        cx.executor().advance_clock(INTERVAL);
+-        cx.run_until_parked();
+-        assert!(!cursor.read_with(cx, |cursor, _| cursor.visible()));
++        assert_eq!(notifications.get(), 1);
+     }
+ 
+     #[gpui::test]
+-    fn stopping_a_paused_cursor_ends_the_blink_loop(cx: &mut TestAppContext) {
++    fn pausing_a_cursor_that_was_never_started_keeps_it_hidden(cx: &mut TestAppContext) {
++        // Never focused, so `start` was never called.
+         let cursor = cx.new(|_| BlinkCursor::new());
+-        cursor.update(cx, |cursor, cx| cursor.start(cx));
+-        cx.run_until_parked();
+-        cursor.update(cx, |cursor, cx| cursor.pause(cx));
+-        cx.run_until_parked();
+-        cursor.update(cx, |cursor, cx| cursor.stop(cx));
+-        cx.run_until_parked();
++        let (notifications, _observer) = count_notifications(&cursor, cx);
+ 
+-        let notifications = Rc::new(Cell::new(0usize));
+-        let count = notifications.clone();
+-        let _observer = cx.update(|cx| cx.observe(&cursor, move |_, _| count.set(count.get() + 1)));
+-        cx.run_until_parked();
+-
++        // What a programmatic `set_value` on an unfocused input does.
++        cursor.update(cx, |cursor, cx| cursor.pause(cx));
+         cx.executor().advance_clock(Duration::from_secs(3));
+         cx.run_until_parked();
+ 
+         assert!(!cursor.read_with(cx, |cursor, _| cursor.visible()));
+-        assert_eq!(notifications.get(), 0, "a stopped cursor kept blinking");
+-
+-        cursor.update(cx, |cursor, cx| cursor.start(cx));
+-        cx.run_until_parked();
+-        assert!(cursor.read_with(cx, |cursor, _| cursor.visible()));
++        assert_eq!(notifications.get(), 0);
+     }
+ 
+     #[gpui::test]
+-    fn stopping_a_blinking_cursor_ends_the_blink_loop(cx: &mut TestAppContext) {
++    fn stopping_hides_the_cursor_until_the_next_start(cx: &mut TestAppContext) {
+         let cursor = cx.new(|_| BlinkCursor::new());
+         cursor.update(cx, |cursor, cx| cursor.start(cx));
+-        cx.run_until_parked();
+         cursor.update(cx, |cursor, cx| cursor.stop(cx));
+         cx.run_until_parked();
++        assert!(!cursor.read_with(cx, |cursor, _| cursor.visible()));
+ 
+-        let notifications = Rc::new(Cell::new(0usize));
+-        let count = notifications.clone();
+-        let _observer = cx.update(|cx| cx.observe(&cursor, move |_, _| count.set(count.get() + 1)));
+-        cx.run_until_parked();
+-
++        let (notifications, _observer) = count_notifications(&cursor, cx);
+         cx.executor().advance_clock(Duration::from_secs(3));
+         cx.run_until_parked();
+-
+         assert!(!cursor.read_with(cx, |cursor, _| cursor.visible()));
+-        assert_eq!(notifications.get(), 0, "a stopped cursor kept blinking");
++        assert_eq!(notifications.get(), 0, "a stopped cursor repainted");
++
++        cursor.update(cx, |cursor, cx| cursor.start(cx));
++        cx.run_until_parked();
++        assert!(cursor.read_with(cx, |cursor, _| cursor.visible()));
+     }
+ }
 --- a/src/input/base/element.rs
 +++ b/src/input/base/element.rs
 @@ -762,7 +762,12 @@
@@ -41,3 +380,164 @@
      /// Insert text at the current cursor position.
      ///
      /// And the cursor will be moved to the end of inserted text.
+@@ -9382,117 +9400,69 @@
+     }
+ 
+     #[gpui::test]
+-    fn test_consumed_keystrokes_keep_cursor_visible(cx: &mut TestAppContext) {
++    fn test_mouse_down_shows_cursor(cx: &mut TestAppContext) {
++        cx.update(crate::init);
+         let view = InputView::<EditorMode>::new(cx);
+         let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+-        setup_cursors(&mut cx, &view.input, "a|b");
+-        cx.update(|window, cx| {
+-            view.input.update(cx, |state, cx| {
+-                state.focus(window, cx);
+-                state.pause_blink_cursor(cx);
+-            });
++        setup_cursors(&mut cx, &view.input, "abcd|efgh");
++        let position = view.input.read_with(&cx, |state, _| {
++            let layout = state.last_layout.as_ref().unwrap();
++            state.last_bounds.unwrap().origin
++                + point(layout.line_number_width + px(2.), layout.line_height * 0.5)
+         });
+-        cx.run_until_parked();
+-        cx.executor()
+-            .advance_clock(std::time::Duration::from_millis(300));
+-        cx.run_until_parked();
+-        view.input.read_with(&cx, |state, cx| {
+-            assert!(!state.blink_cursor.read(cx).visible());
+-        });
+-        // Copy consumes its shortcut without editing text or moving selections.
+-        for _ in 0..5 {
+-            #[cfg(target_os = "macos")]
+-            cx.simulate_keystrokes("cmd-c");
+-            #[cfg(not(target_os = "macos"))]
+-            cx.simulate_keystrokes("ctrl-c");
+-            cx.run_until_parked();
+-            cx.executor()
+-                .advance_clock(std::time::Duration::from_millis(200));
+-            cx.run_until_parked();
+-            view.input.read_with(&cx, |state, cx| {
+-                assert!(state.blink_cursor.read(cx).visible());
+-            });
+-        }
++
++        // The press itself shows the caret, without waiting for the focus observer.
++        cx.simulate_mouse_down(position, MouseButton::Left, Default::default());
++        assert!(
++            view.input
++                .read_with(&cx, |state, cx| state.blink_cursor.read(cx).visible())
++        );
++        cx.simulate_mouse_up(position, MouseButton::Left, Default::default());
+     }
+ 
+     #[gpui::test]
+-    fn test_mouse_down_shows_cursor_like_a_cursor_move(cx: &mut TestAppContext) {
+-        cx.update(crate::init);
++    fn test_idle_focused_input_keeps_a_steady_cursor(cx: &mut TestAppContext) {
+         let view = InputView::<EditorMode>::new(cx);
+         let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+-        setup_cursors(&mut cx, &view.input, "abcd|efgh");
+-        let position = |offset: Pixels, cx: &mut VisualTestContext| {
+-            view.input.read_with(cx, |state, _| {
+-                let layout = state.last_layout.as_ref().unwrap();
+-                state.last_bounds.unwrap().origin
+-                    + point(layout.line_number_width + offset, layout.line_height * 0.5)
+-            })
+-        };
++        setup_cursors(&mut cx, &view.input, "ab\na|b\nab");
++        cx.update(|window, cx| {
++            view.input.update(cx, |state, cx| state.focus(window, cx));
++        });
++        cx.run_until_parked();
+         let visible = |cx: &mut VisualTestContext| {
+             view.input
+                 .read_with(cx, |state, cx| state.blink_cursor.read(cx).visible())
+         };
+-
+-        // The press itself shows the caret, without waiting for the focus
+-        // observer, and the idle delay holds it there like a cursor move.
+-        let first = position(px(2.), &mut cx);
+-        cx.simulate_mouse_down(first, MouseButton::Left, Default::default());
+         assert!(visible(&mut cx));
+-        cx.simulate_mouse_up(first, MouseButton::Left, Default::default());
+-        cx.run_until_parked();
+ 
+-        // Pressing elsewhere in the focused input, in the hidden phase of the
+-        // blink, shows the caret again at the press.
+-        cx.executor()
+-            .advance_clock(std::time::Duration::from_millis(400));
++        // An idle focused input must not repaint on a timer: on Apple GPUs,
++        // periodic repaints keep about 54 MiB of driver memory wired.
++        let notifications = std::rc::Rc::new(std::cell::Cell::new(0usize));
++        let count = notifications.clone();
++        let _observer =
++            cx.update(|_, cx| cx.observe(&view.input, move |_, _| count.set(count.get() + 1)));
+         cx.run_until_parked();
+-        assert!(!visible(&mut cx));
+-        let second = position(px(30.), &mut cx);
+-        cx.simulate_mouse_down(second, MouseButton::Left, Default::default());
+-        assert!(visible(&mut cx));
+         cx.executor()
+-            .advance_clock(std::time::Duration::from_millis(250));
++            .advance_clock(std::time::Duration::from_secs(10));
+         cx.run_until_parked();
++        assert_eq!(notifications.get(), 0, "an idle focused input repainted");
+         assert!(visible(&mut cx));
+-        cx.simulate_mouse_up(second, MouseButton::Left, Default::default());
+-    }
+ 
+-    #[gpui::test]
+-    fn test_multi_cursor_actions_reveal_hidden_carets(cx: &mut TestAppContext) {
+-        let view = InputView::<EditorMode>::new(cx);
+-        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+-        setup_cursors(&mut cx, &view.input, "ab\na|b\nab");
+-        // Start each action in the hidden phase without depending on a
+-        // key-down listener: actions and text input also arrive directly.
+-        for action in 0..6 {
+-            cx.update(|_, cx| {
+-                view.input.update(cx, |state, cx| {
+-                    state.blink_cursor = cx.new(|_| BlinkCursor::new());
+-                    state.blink_cursor.update(cx, |cursor, cx| cursor.start(cx));
+-                });
++        // Consumed shortcuts and multi-cursor actions keep the cursor shown.
++        #[cfg(target_os = "macos")]
++        cx.simulate_keystrokes("cmd-c");
++        #[cfg(not(target_os = "macos"))]
++        cx.simulate_keystrokes("ctrl-c");
++        cx.update(|window, cx| {
++            view.input.update(cx, |state, cx| {
++                state.add_cursor_below(&AddCursorBelow, window, cx)
+             });
+-            cx.run_until_parked();
+-            cx.executor()
+-                .advance_clock(std::time::Duration::from_millis(500));
+-            cx.run_until_parked();
+-            view.input.read_with(&cx, |state, cx| {
+-                assert!(!state.blink_cursor.read(cx).visible(), "action {action}");
+-            });
+-
+-            cx.update(|window, cx| {
+-                view.input.update(cx, |state, cx| {
+-                    match action {
+-                        0 => state.add_cursor_above(&AddCursorAbove, window, cx),
+-                        1 => state.add_cursor_below(&AddCursorBelow, window, cx),
+-                        2 => state.select_up(&SelectUp, window, cx),
+-                        3 => state.select_down(&SelectDown, window, cx),
+-                        4 => state.replace_text_in_range(None, "x", window, cx),
+-                        _ => state.backspace(&Backspace, window, cx),
+-                    }
+-                    assert!(state.blink_cursor.read(cx).visible(), "action {action}");
+-                });
+-            });
+-        }
++        });
++        cx.run_until_parked();
++        cx.executor()
++            .advance_clock(std::time::Duration::from_secs(2));
++        cx.run_until_parked();
++        assert!(visible(&mut cx));
+     }
+ 
+     #[gpui::test]

@@ -19,6 +19,8 @@ mod instructions;
 pub use instructions::*;
 mod repository;
 pub use repository::*;
+mod runner;
+pub use runner::*;
 
 /// An adapter failure with its original diagnostic retained behind an application-owned type.
 #[derive(Debug)]

@@ -15,6 +15,9 @@ mod approvals;
 mod repository;
 pub use repository::GitRepositoryReader;
 
+mod runner;
+pub use runner::{Environment, PtyCommandRunner, capture_environment};
+
 mod rewriting;
 pub use rewriting::CliTextGenerator;
 

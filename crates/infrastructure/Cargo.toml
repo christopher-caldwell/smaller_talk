@@ -15,6 +15,9 @@ smaller-talk-domain = { path = "../domain" }
 tokio = { workspace = true, features = ["process", "io-util", "time", "fs"] }
 base64 = "0.22"
 uuid = { workspace = true, features = ["v4"] }
+pty-process = { version = "0.5", features = ["async"] }
+vt100 = "0.18"
+rustix = { version = "1", features = ["process", "termios"] }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
 tempfile = "3"

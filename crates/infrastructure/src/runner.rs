@@ -283,7 +283,7 @@ impl Run {
                 }
                 _ = sleep_until(mode_at) => {
                     mode_at = Instant::now() + MODE_EVERY;
-                    if report.line_mode.is_some_and(|mode| mode != line_mode(&terminal)) {
+                    if report.line_mode.unwrap_or(true) != line_mode(&terminal) {
                         report_at.get_or_insert_with(|| report.earliest());
                     }
                 }

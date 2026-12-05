@@ -87,10 +87,12 @@ impl CommandRun {
     }
 
     /// Everything that decides the panel's height.
-    fn shape(&self) -> (usize, bool, bool, bool) {
+    fn shape(&self) -> (usize, bool, bool, bool, bool) {
         (
             self.shown_lines(),
             self.running(),
+            // The arrow keys can wrap the row below the output.
+            self.line_mode,
             self.sendable(),
             matches!(self.delivery, Delivery::Failed(_)),
         )
@@ -518,6 +520,15 @@ impl ChatsView {
         });
     }
 
+    /// Press a key for a prompt or picker that reads them.
+    pub(crate) fn press_command_key(&mut self, chat: Uuid, key: RunKey, pressed: TerminalKey) {
+        self.update_run(chat, key, |run| {
+            if let Some(handle) = &run.handle {
+                handle.press(pressed);
+            }
+        });
+    }
+
     pub(crate) fn type_into_command(&mut self, chat: Uuid, key: RunKey, cx: &mut Context<Self>) {
         let Some(run) = self.states.get(&chat).and_then(|s| s.runs.get(&key)) else {
             return;
@@ -751,6 +762,8 @@ impl ChatsView {
         let width = run.width;
         let scroll = run.scroll.clone();
         let input = run.input.clone();
+        // A terminal reading lines would only echo the arrows into the line.
+        let arrows = !run.line_mode;
         if expandable {
             header = header.child(
                 small(
@@ -809,8 +822,18 @@ impl ChatsView {
             );
         }
         if running {
+            let press = |id: &'static str, label: &'static str, pressed: TerminalKey| {
+                small(id, label).debug_selector(move || id.into()).on_click(
+                    cx.listener(move |this, _, _, _| this.press_command_key(chat, key, pressed)),
+                )
+            };
+            let up = arrows.then(|| press("run-up", "Up", TerminalKey::Up));
+            let down = arrows.then(|| press("run-down", "Down", TerminalKey::Down));
+            let enter =
+                press("run-enter", "Enter", TerminalKey::Enter).tooltip(hint("Press Return"));
             panel = panel.child(
                 row()
+                    .flex_wrap()
                     .px_3()
                     .py_1()
                     .border_t_1()
@@ -826,10 +849,13 @@ impl ChatsView {
                     .child(small("run-no", "No").tooltip(hint("Answer n")).on_click(
                         cx.listener(move |this, _, _, _| this.answer_command(chat, key, false)),
                     ))
+                    .children(up)
+                    .children(down)
+                    .child(enter)
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.))
+                            .min_w(px(160.))
                             .px_2()
                             .rounded_md()
                             .bg(rgb(COMPOSER))

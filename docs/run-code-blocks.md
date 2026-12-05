@@ -7,7 +7,7 @@ Run a command from a reply and send its output back to the agent, without copyin
 1. Turn on **Settings → Commands → Run button on shell commands**.
 2. A **Run** button appears beside Copy on a code block in a reply when the block is marked `bash`, `sh`, `zsh` or `shell` and holds exactly one command. Comment lines are ignored, backslash continuations are joined, and a leading `$ ` is dropped. Blocks over 8 KiB, blocks with several commands, and blocks containing control or text-direction characters are not offered. A reply that is still arriving offers a block only once text follows it.
 3. Click **Run**. The command starts at once in a fresh shell, in the chat's folder, on its own pseudo-terminal. One command runs per chat at a time.
-4. A panel under the block shows the status and the last 15 lines of output. **Show more** shows up to the last 200 lines. While the command runs, **Yes** and **No** answer a yes-or-no prompt, and the line beside them sends anything else you type when you press Return.
+4. A panel under the block shows the status and the last 15 lines of output. **Show more** shows up to the last 200 lines. While the command runs, **Yes** and **No** answer a yes-or-no prompt, **Enter** presses Return, and the line beside them sends what you type, or a bare Return if it is empty, when you press Return. When the program reads single keys, as pickers do, **Up** and **Down** appear too; they send the arrow keys in the form the program asked for.
 5. When the command exits, its result is sent to the chat as your next message: the command, folder, exit status, duration and output. If the agent is working, it waits in the queue. The transcript shows it as a short **Command result** chip.
 6. **Stop** sends Ctrl+C, and after two seconds kills the command's whole process group. A stopped command's result is sent only if you click **Send to chat**. If sending fails, the output stays in the panel and can be sent again. If the agent's turn on a result fails, the result is not put back in the composer.
 
@@ -37,5 +37,5 @@ Output is limited to 32 KiB: the first 8 KiB and the end are kept, cut at line b
 
 - Run state and unsent output are kept in memory only and are lost when the app quits.
 - A process that starts its own session leaves the command's process group, and Stop does not reach it.
-- Programs that need a full-screen terminal interface are not usable: there is no cursor, resizing or key input beyond a typed line.
+- Programs that need a full-screen terminal interface are not usable: the panel shows only the last lines, the terminal cannot be resized, and the only keys are those above. There is no Space, Tab or Escape button, so a picker that needs one to mark or leave a choice can only be stopped. A typed line is sent whole, with its Return.
 - `console` and `shell-session` blocks are not offered, because they mix commands with output.

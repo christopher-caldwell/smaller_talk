@@ -34,6 +34,9 @@ impl RunControl for FakeControl {
     fn send_input(&self, bytes: Vec<u8>) {
         self.record(format!("input {:?}", String::from_utf8_lossy(&bytes)));
     }
+    fn press(&self, key: TerminalKey) {
+        self.record(format!("press {key:?}"));
+    }
 }
 
 #[derive(Clone)]
@@ -585,6 +588,47 @@ fn prompts_are_answered_with_the_buttons_and_the_input_line(cx: &mut TestAppCont
     exit(&run, RunStatus::Stopped, "");
     wait(&view, cx, |v| !v.states[&chat].command_running());
     assert!(cx.debug_bounds("run-input").is_none());
+}
+
+#[gpui::test]
+fn pickers_get_arrows_when_reading_keys_and_enter_always(cx: &mut TestAppContext) {
+    let mut harness = Harness::new();
+    let (view, cx) = harness.open("```bash\necho one\n```", cx);
+    let chat = harness.chat;
+    click("run-button-Run", cx);
+    let run = harness.runner.started.lock().unwrap()[0].clone();
+    output(&run, 1, true);
+    wait(&view, cx, |v| run_of(v, &chat).total_lines == 1);
+    assert!(cx.debug_bounds("run-up").is_none());
+    assert!(cx.debug_bounds("run-down").is_none());
+    click("run-enter", cx);
+    // Return on the empty line answers a prompt with its default.
+    click("run-input", cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    output(&run, 2, false);
+    wait(&view, cx, |v| !run_of(v, &chat).line_mode);
+    click("run-up", cx);
+    click("run-down", cx);
+    click("run-enter", cx);
+    click("run-input", cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        run.control.calls(),
+        [
+            "press Enter",
+            r#"input "\n""#,
+            "press Up",
+            "press Down",
+            "press Enter",
+            r#"input "\r""#,
+        ]
+    );
+    exit(&run, RunStatus::Stopped, "");
+    wait(&view, cx, |v| !v.states[&chat].command_running());
+    assert!(cx.debug_bounds("run-enter").is_none());
 }
 
 #[gpui::test]

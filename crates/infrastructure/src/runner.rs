@@ -2,7 +2,7 @@
 //! the environment of the user's shell.
 
 use smaller_talk_application::{
-    CommandRunner, RunControl, RunEvent, RunHandle, RunRequest, RunStatus, cap_output,
+    CommandRunner, RunControl, RunEvent, RunHandle, RunRequest, RunStatus, TerminalKey, cap_output,
 };
 use std::{
     ffi::OsString,
@@ -163,6 +163,7 @@ fn lock(process: &Mutex<Process>) -> std::sync::MutexGuard<'_, Process> {
 enum Message {
     Stop,
     Input(Vec<u8>),
+    Key(TerminalKey),
 }
 
 struct Control {
@@ -185,6 +186,9 @@ impl RunControl for Control {
     }
     fn send_input(&self, bytes: Vec<u8>) {
         let _ = self.control.send(Message::Input(bytes));
+    }
+    fn press(&self, key: TerminalKey) {
+        let _ = self.control.send(Message::Key(key));
     }
 }
 
@@ -210,7 +214,7 @@ impl Run {
                     value = &mut captured => break value.ok().and_then(|v| v.clone()),
                     message = commands.recv(), if listening => match message {
                         Some(Message::Stop) => return Ok((RunStatus::Stopped, String::new())),
-                        Some(Message::Input(_)) => {}
+                        Some(Message::Input(_) | Message::Key(_)) => {}
                         None => listening = false,
                     },
                 }
@@ -298,8 +302,15 @@ impl Run {
                         }
                     }
                     Some(Message::Input(bytes)) => {
-                        if !stopped && input.len() + bytes.len() <= INPUT_LIMIT {
-                            input.extend_from_slice(&bytes);
+                        if !stopped {
+                            type_ahead(&mut input, &bytes);
+                        }
+                    }
+                    Some(Message::Key(key)) => {
+                        // Read here, where the mode the command last asked for is known.
+                        if !stopped {
+                            let application = screen.parser.screen().application_cursor();
+                            type_ahead(&mut input, key_bytes(key, application));
                         }
                     }
                     None => listening = false,
@@ -336,6 +347,25 @@ impl Run {
             exit_status(status?)
         };
         Ok((status, cap_output(&screen.all_text())))
+    }
+}
+
+fn type_ahead(input: &mut Vec<u8>, bytes: &[u8]) {
+    if input.len() + bytes.len() <= INPUT_LIMIT {
+        input.extend_from_slice(bytes);
+    }
+}
+
+/// What a terminal sends for `key`. A program that asks for application cursor keys
+/// expects the arrows in that form. Return is a carriage return in either mode, which a
+/// terminal reading lines turns into a newline.
+fn key_bytes(key: TerminalKey, application_cursor: bool) -> &'static [u8] {
+    match (key, application_cursor) {
+        (TerminalKey::Up, false) => b"\x1b[A",
+        (TerminalKey::Up, true) => b"\x1bOA",
+        (TerminalKey::Down, false) => b"\x1b[B",
+        (TerminalKey::Down, true) => b"\x1bOB",
+        (TerminalKey::Enter, _) => b"\r",
     }
 }
 
@@ -589,6 +619,22 @@ mod tests {
         assert_eq!(parse_environment(&output), None);
         output.extend_from_slice(ENV_END);
         assert!(parse_environment(&output).is_some());
+    }
+
+    #[test]
+    fn keys_follow_the_cursor_mode_the_command_asked_for() {
+        use TerminalKey::{Down, Enter, Up};
+        let mut screen = Screen::new();
+        let sent = |screen: &Screen| {
+            [Up, Down, Enter].map(|key| key_bytes(key, screen.parser.screen().application_cursor()))
+        };
+        let normal: [&[u8]; 3] = [b"\x1b[A", b"\x1b[B", b"\r"];
+        assert_eq!(sent(&screen), normal);
+        screen.process(b"\x1b[?1h");
+        let application: [&[u8]; 3] = [b"\x1bOA", b"\x1bOB", b"\r"];
+        assert_eq!(sent(&screen), application);
+        screen.process(b"\x1b[?1l");
+        assert_eq!(sent(&screen), normal);
     }
 
     #[test]

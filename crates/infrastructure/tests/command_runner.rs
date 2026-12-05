@@ -445,3 +445,60 @@ async fn memory_is_released_after_a_run_and_before_its_exit_is_reported() {
         assert_eq!(RELEASED.load(Ordering::SeqCst), runs);
     }
 }
+
+/// A picker like the ones that read single keys: it moves with the arrows, in either
+/// form, and takes the choice on Return. It prints the sequences it read.
+const PICKER: &str = r#"stty -icanon -echo -icrnl min 1 time 0
+ESC=$(printf '\033') CR=$(printf '\r')
+key() { c=$(dd bs=1 count=1 2>/dev/null; echo .); c=${c%.}; }
+echo pick
+n=1 seen=
+while :; do
+  key
+  case $c in
+    "$CR") break ;;
+    "$ESC") key; s=$c; key; s=$s$c; seen="$seen $s"
+      case $s in ?A) n=$((n - 1)) ;; ?B) n=$((n + 1)) ;; esac ;;
+  esac
+done
+echo "chose $n after$seen""#;
+
+#[tokio::test]
+async fn a_raw_mode_picker_is_driven_with_arrows_and_enter() {
+    let folder = tempfile::tempdir().unwrap();
+    for (setup, sent) in [
+        ("", "[B [B [A"),
+        // The picker asks for application cursor keys before it draws.
+        (r"printf '\033[?1h'; ", "OB OB OA"),
+    ] {
+        let command = format!("{setup}{PICKER}");
+        let mut running = Running::start(&runner("/bin/sh"), folder.path(), &command);
+        assert!(
+            !running.output("pick").await,
+            "the picker reads single keys"
+        );
+        for key in [
+            TerminalKey::Down,
+            TerminalKey::Down,
+            TerminalKey::Up,
+            TerminalKey::Enter,
+        ] {
+            running.handle.press(key);
+        }
+        let (status, text) = running.exit().await;
+        assert_eq!(status, RunStatus::Exited(0), "{text}");
+        assert!(text.ends_with(&format!("chose 2 after {sent}")), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn enter_ends_the_line_of_a_prompt_reading_lines() {
+    let folder = tempfile::tempdir().unwrap();
+    let command = r#"printf 'Name? '; read name; echo "got [$name]""#;
+    let mut running = Running::start(&runner("/bin/sh"), folder.path(), command);
+    assert!(running.output("Name?").await);
+    running.handle.press(TerminalKey::Enter);
+    let (status, text) = running.exit().await;
+    assert_eq!(status, RunStatus::Exited(0), "{text}");
+    assert!(text.ends_with("got []"), "{text}");
+}

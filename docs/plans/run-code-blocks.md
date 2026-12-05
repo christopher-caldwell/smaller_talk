@@ -20,7 +20,7 @@ Step 2, answering prompts:
 
 - Yes, No and a one-line input under a running command, sent as keystrokes.
 
-Not in either step: a persistent shell, terminal tabs, colour, a scrollback UI, arrow-key forwarding, an agent-callable "read terminal" tool, and keeping output across restarts.
+Not in either step: a persistent shell, terminal tabs, colour, a scrollback UI, an agent-callable "read terminal" tool, and keeping output across restarts.
 
 ## Decisions
 
@@ -291,7 +291,7 @@ The Run button bypasses the provider's sandbox and approvals; those apply only t
 
 ## Step 2: answering prompts
 
-While a command runs, show Yes, No and a one-line input under the panel.
+While a command runs, show Yes, No, Enter and a one-line input under the panel, and Up and Down when the terminal reads single keys.
 
 Prompts come in two kinds, and the terminal mode tells them apart. Read it from the PTY with `rustix::termios::tcgetattr(&pty)` and test `LocalModes::ICANON`:
 

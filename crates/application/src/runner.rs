@@ -42,6 +42,14 @@ pub enum RunEvent {
     },
 }
 
+/// A key that a prompt or picker reads and that has no character of its own.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TerminalKey {
+    Up,
+    Down,
+    Enter,
+}
+
 /// What a running command can be told.
 pub trait RunControl: Send + Sync {
     /// Interrupt it, then kill its process group if it does not exit.
@@ -50,6 +58,8 @@ pub trait RunControl: Send + Sync {
     fn kill(&self);
     /// Type into its terminal.
     fn send_input(&self, bytes: Vec<u8>);
+    /// Press a key, sending what the terminal's current mode calls for.
+    fn press(&self, key: TerminalKey);
 }
 
 #[derive(Clone)]
@@ -67,6 +77,9 @@ impl RunHandle {
     }
     pub fn send_input(&self, bytes: Vec<u8>) {
         self.0.send_input(bytes);
+    }
+    pub fn press(&self, key: TerminalKey) {
+        self.0.press(key);
     }
 }
 

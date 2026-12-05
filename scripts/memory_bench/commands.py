@@ -268,7 +268,7 @@ def trial(base: Path, binary: Path, args, build: str) -> dict:
     except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
         reason = f"{type(error).__name__}: {error}"
         if "_rendered" in str(error):
-            reason += " (keep the benchmark window uncovered: macOS stops drawing a covered window)"
+            reason += " (keep the benchmark window on screen: macOS stops drawing a hidden window)"
         result["outcome"] = "product_failure" if isinstance(error, (ScenarioFailure, ValueError)) else "harness_invalid"
         print(f"    {reason}", flush=True)
     finally:
@@ -318,7 +318,7 @@ def checks(metrics: dict, cycles: int) -> dict:
 def report_lines(trials: list[dict]) -> list[str]:
     lines = ["", "## Commands run from replies", "",
              "App-only footprint medians (MiB). Checks are descriptive on a busy host. The app's idle footprint "
-             "is bimodal, about 55 MiB apart. The benchmark window must stay uncovered.", "",
+             "is bimodal, about 55 MiB apart. The benchmark window must stay on the current space.", "",
              "| Build | Before open | Idle, nothing run | Closed, nothing run | After first large run | While running with a child | After last large run | All finished | Tab closed |",
              "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
     for t in trials:

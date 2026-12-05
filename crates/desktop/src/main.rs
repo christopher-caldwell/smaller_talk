@@ -242,7 +242,8 @@ fn main() -> anyhow::Result<()> {
         .with_instructions(instructions.clone(), store.clone())
         .with_skills(skills.clone(), store.clone())
         .with_display(store.clone())
-        .with_plans(store.clone()),
+        .with_plans(store.clone())
+        .with_delegations(store.clone()),
     );
     runtime.block_on(store.recover_queues())?;
     let (queue_output, queue_events) = tokio::sync::mpsc::unbounded_channel();
@@ -290,6 +291,7 @@ fn main() -> anyhow::Result<()> {
     let services = shell::Services {
         diagnostics,
         plans: store.clone(),
+        delegations: store.clone(),
         skills,
         skill_queries: store.clone(),
         display: store.clone(),

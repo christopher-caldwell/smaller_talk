@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_delegations (chat_id, delegations)\nSELECT id, ? FROM chats WHERE id = ?\nON CONFLICT(chat_id) DO UPDATE SET delegations = excluded.delegations;\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "d4720afad10a21cea4f5e3aaf5e1ebb96deb0d0f0cde45b65312f7cdb5bb2f3e"
+}

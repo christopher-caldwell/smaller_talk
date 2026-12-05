@@ -815,3 +815,648 @@ for line in sys.stdin:
         "the question stays the final answer: {after:?}"
     );
 }
+
+/// A captured delegation, replayed by the fake CLIs below.
+fn delegation_fixture(name: &str) -> String {
+    format!(
+        "{}/tests/fixtures/delegation/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+/// The reply as the chat shows it.
+fn reply(events: &[ExecutionEvent]) -> String {
+    let mut visible = String::new();
+    for event in events {
+        match event {
+            ExecutionEvent::TextDelta(delta) => visible.push_str(delta),
+            ExecutionEvent::TextSnapshot(snapshot) => visible.clone_from(snapshot),
+            _ => {}
+        }
+    }
+    visible
+}
+
+fn delegation_changes(events: &[ExecutionEvent]) -> Vec<DelegationChange> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            ExecutionEvent::DelegationChanged(change) => Some(change.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn reports(changes: &[DelegationChange]) -> Vec<(String, String)> {
+    changes
+        .iter()
+        .filter_map(|change| match change {
+            DelegationChange::Finished {
+                id,
+                report: Some(report),
+                ..
+            } => Some((id.clone(), report.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A Claude CLI that answers its first message with the frames captured in `fixture`, all
+/// written at once as Claude does (pausing after the turn's own `result`, as background runs
+/// still take time), and any later message with a plain reply. Each start is counted in
+/// `spawns`, so a test can tell whether a later turn reused the process.
+fn replaying_claude(root: &std::path::Path, fixture: &str) -> (PathBuf, PathBuf) {
+    let spawns = root.join("spawns");
+    let script = executable(
+        root,
+        "claude-replay",
+        &format!(
+            r##"#!/usr/bin/env python3
+import json,sys,time
+open({spawns:?},'a').write('spawn\n')
+send=lambda v:print(json.dumps(v),flush=True)
+lines=open({fixture:?}).read().splitlines()
+own=lambda v:v['type']=='user' and v.get('parent_tool_use_id') is None and isinstance(v['message']['content'],list) and v['message']['content'][0].get('type')=='text'
+original=next((v.get('uuid') for v in map(json.loads,lines) if own(v)),None)
+session=json.loads(lines[0])['session_id']
+turn=0
+for line in sys.stdin:
+ r=json.loads(line)
+ if r.get('type')=='control_request':send({{'type':'control_response','response':{{'subtype':'success','request_id':'initialize','response':{{}}}}}})
+ elif r.get('type')=='user':
+  turn+=1
+  if turn==1:
+   results=0
+   for line in lines:
+    v=json.loads(line.replace(original,r['uuid']) if original else line)
+    if own(v):v['uuid']=r['uuid']
+    if v['type']=='command_lifecycle':v['command_uuid']=r['uuid']
+    send(v)
+    if v['type']=='result':
+     results+=1
+     if results==1:time.sleep(0.3)
+  else:
+   send({{'type':'system','subtype':'init','session_id':session}})
+   send({{'type':'user','uuid':r['uuid'],'message':r['message'],'session_id':session}})
+   send({{'type':'assistant','parent_tool_use_id':None,'message':{{'id':'next','content':[{{'type':'text','text':'Second turn'}}]}}}})
+   send({{'type':'result','is_error':False,'result':'Second turn','session_id':session}})
+"##,
+            spawns = spawns.display().to_string(),
+            fixture = delegation_fixture(fixture),
+        ),
+    );
+    (script, spawns)
+}
+
+#[tokio::test]
+async fn claude_foreground_run_reports_and_its_turn_ends_at_its_result() {
+    let temp = tempfile::tempdir().unwrap();
+    let (script, _) = replaying_claude(temp.path(), "claude-foreground.jsonl");
+    let events = run(
+        ClaudeAdapter::new(script),
+        request(temp.path(), Provider::Claude),
+    )
+    .await;
+    assert_eq!(
+        reply(&events),
+        "The subagent reported that hello.txt's first line is \"alpha line one.\""
+    );
+    let changes = delegation_changes(&events);
+    let id = "toolu_016D5U6thvu1LgTCLugwbSva";
+    assert!(changes.contains(&DelegationChange::ModelResolved {
+        id: id.into(),
+        model: "claude-haiku-5-5".into(),
+    }));
+    assert_eq!(
+        reports(&changes),
+        [(id.to_owned(), "alpha line one".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn claude_background_run_keeps_its_turn_open_until_the_follow_up_ends() {
+    let temp = tempfile::tempdir().unwrap();
+    let (script, spawns) = replaying_claude(temp.path(), "claude-background.jsonl");
+    let agent = ClaudeAdapter::new(script);
+    let first = request(temp.path(), Provider::Claude);
+    let chat = first.chat_id;
+    let events = run(agent.clone(), first).await;
+    // The follow-up's words join the reply as a new paragraph; the subagent's never do.
+    assert_eq!(
+        reply(&events),
+        "The background agent is running. I'll relay its report verbatim when it finishes.\
+         \n\nalpha line one\ngamma line one\nDONE"
+    );
+    assert!(!reply(&events).contains("I'll read hello.txt and other.txt"));
+    assert_eq!(
+        reports(&delegation_changes(&events)),
+        [(
+            "toolu_01Q4L3nnvvYjXbovPH3uGAzi".to_owned(),
+            "alpha line one\ngamma line one\nDONE".to_owned()
+        )]
+    );
+
+    // The next turn reuses the process and reads only its own frames.
+    let mut next = request(temp.path(), Provider::Claude);
+    next.chat_id = chat;
+    next.binding = Some(ExecutionBinding {
+        instructions_fingerprint: None,
+        adapter_key: "claude".into(),
+        native_session_id: "55d1d137-bf99-4ddd-9b4d-608133a04f6e".into(),
+    });
+    let events = run(agent, next).await;
+    assert_eq!(std::fs::read_to_string(spawns).unwrap(), "spawn\n");
+    assert_eq!(reply(&events), "Second turn");
+    assert!(delegation_changes(&events).is_empty());
+}
+
+#[tokio::test]
+async fn claude_reads_one_follow_up_per_background_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let (script, _) = replaying_claude(temp.path(), "claude-background-two.jsonl");
+    let started = std::time::Instant::now();
+    let events = run(
+        ClaudeAdapter::new(script),
+        request(temp.path(), Provider::Claude),
+    )
+    .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "the last follow-up ends the turn without waiting for another"
+    );
+    let reply = reply(&events);
+    assert!(
+        reply.ends_with(
+            "\n\nalpha line one\n\nThe other subagent (reading `other.txt`) hasn't reported yet.\
+             \n\ngamma line one"
+        ),
+        "{reply:?}"
+    );
+    assert_eq!(
+        reports(&delegation_changes(&events)),
+        [
+            (
+                "toolu_01424EBptkYVkRfZ6zhjQQcb".to_owned(),
+                "alpha line one".to_owned()
+            ),
+            (
+                "toolu_01GBG3uYtpKfyfpQoLraPKjo".to_owned(),
+                "gamma line one".to_owned()
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn codex_sub_agent_reports_without_joining_the_reply() {
+    let temp = tempfile::tempdir().unwrap();
+    let script = executable(
+        temp.path(),
+        "codex-replay",
+        &format!(
+            r##"#!/usr/bin/env python3
+import json,sys
+send=lambda v:print(json.dumps(v),flush=True)
+frames=[json.loads(l) for l in open({fixture:?})]
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method')
+ if m=='initialize':send({{'id':r['id'],'result':{{}}}})
+ elif m=='thread/start':send({{'id':r['id'],'result':{{'thread':{{'id':'01a24752-6309-7ce0-b076-27e9ea7b33ce'}}}}}})
+ elif m=='turn/start':
+  send({{'id':r['id'],'result':{{'turn':{{'id':'01a24752-6612-71d0-82a8-e92d08fa4f22'}}}}}})
+  for v in frames:send(v)
+"##,
+            fixture = delegation_fixture("codex-subagent.jsonl"),
+        ),
+    );
+    let mut input = request(temp.path(), Provider::Codex);
+    input.settings.plan_mode = false;
+    let events = run(CodexAdapter::new(script), input).await;
+    let reply = reply(&events);
+    assert_eq!(
+        reply,
+        "I’ll ask one sub-agent to read the first line and wait for its report.\
+         \n\nThe sub-agent reported “alpha line one.”"
+    );
+    let child = "01a24752-758a-7e60-8ed6-76c1cda45509";
+    let changes = delegation_changes(&events);
+    assert_eq!(
+        changes[0],
+        DelegationChange::Started {
+            id: child.into(),
+            label: "Read first line".into(),
+            model: Some("gpt-6.2-sol".into()),
+        }
+    );
+    assert!(changes.contains(&DelegationChange::Finished {
+        id: child.into(),
+        outcome: DelegationOutcome::Completed,
+        report: Some("alpha line one".into()),
+        usage: DelegationUsage {
+            duration_ms: Some(7127),
+            ..Default::default()
+        },
+    }));
+    assert!(events.contains(&ExecutionEvent::FinalAnswerText(
+        "The sub-agent reported “alpha line one.”".into()
+    )));
+}
+
+/// Synthetic: a background run whose end Claude took into the turn itself, so no follow-up
+/// turn comes. The turn must still end, after a short wait.
+#[tokio::test]
+async fn claude_ends_the_turn_when_an_owed_follow_up_never_starts() {
+    let temp = tempfile::tempdir().unwrap();
+    let script = executable(
+        temp.path(),
+        "claude-no-follow-up",
+        r##"#!/usr/bin/env python3
+import json,sys
+send=lambda v:print(json.dumps(v),flush=True)
+for line in sys.stdin:
+ r=json.loads(line)
+ if r.get('type')=='control_request':send({'type':'control_response','response':{'subtype':'success','request_id':'initialize','response':{}}})
+ elif r.get('type')=='user':
+  send({'type':'system','subtype':'init','session_id':'native'})
+  send({'type':'user','uuid':r['uuid'],'message':r['message'],'session_id':'native'})
+  send({'type':'assistant','parent_tool_use_id':None,'message':{'id':'m1','content':[{'type':'tool_use','id':'call','name':'Agent','input':{'description':'Look around','run_in_background':True}}]}})
+  send({'type':'system','subtype':'task_started','task_id':'t','tool_use_id':'call','description':'Look around','is_backgrounded':True})
+  send({'type':'system','subtype':'task_notification','task_id':'t','tool_use_id':'call','status':'completed','output_file':'/tmp/o','summary':'Found it','summary_is_report':True})
+  send({'type':'assistant','parent_tool_use_id':None,'message':{'id':'m2','content':[{'type':'text','text':'It found it.'}]}})
+  send({'type':'result','is_error':False,'result':'It found it.','session_id':'native'})
+"##,
+    );
+    let started = std::time::Instant::now();
+    let events = run(
+        ClaudeAdapter::new(script),
+        request(temp.path(), Provider::Claude),
+    )
+    .await;
+    let waited = started.elapsed();
+    assert!(
+        (Duration::from_secs(4)..Duration::from_secs(12)).contains(&waited),
+        "{waited:?}"
+    );
+    assert_eq!(reply(&events), "It found it.");
+    assert_eq!(
+        reports(&delegation_changes(&events)),
+        [("call".to_owned(), "Found it".to_owned())]
+    );
+}
+
+/// As captured with an unknown agent type: the call fails at once and no run ever starts.
+/// The run ends as failed with Claude's error, and the turn ends at its own result.
+#[tokio::test]
+async fn claude_ends_a_call_that_launched_no_run_as_failed() {
+    let temp = tempfile::tempdir().unwrap();
+    let (script, _) = replaying_claude(temp.path(), "claude-agent-failed.jsonl");
+    let started = std::time::Instant::now();
+    let events = run(
+        ClaudeAdapter::new(script),
+        request(temp.path(), Provider::Claude),
+    )
+    .await;
+    assert!(started.elapsed() < Duration::from_secs(4));
+    assert!(reply(&events).starts_with("The Agent call failed"));
+    let id = "toolu_01JsX58kRTEwYGHA1SjBTCtj";
+    let changes = delegation_changes(&events);
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert!(matches!(&changes[0], DelegationChange::Started { id: started, .. } if started == id));
+    assert!(matches!(
+        &changes[1],
+        DelegationChange::Finished {
+            id: ended,
+            outcome: DelegationOutcome::Failed,
+            report: Some(report),
+            ..
+        } if ended == id && report.starts_with("Agent type 'no-such-agent-type' not found.")
+    ));
+}
+
+/// A Claude CLI replaying `claude-steer-background.jsonl`. It sends the frames before
+/// `pause`, waits for the message the user writes, then sends the rest with `queued` (the
+/// lines of the message's own turn) moved to just after `pause`, or to the end when `last`.
+fn steered_claude(root: &std::path::Path, pause: usize, last: bool) -> PathBuf {
+    executable(
+        root,
+        "claude-steer-background",
+        &format!(
+            r##"#!/usr/bin/env python3
+import json,sys
+send=lambda v:print(json.dumps(v),flush=True)
+frames=[json.loads(l) for l in open({fixture:?})]
+first=frames[0]['command_uuid']
+steer=next(v['command_uuid'] for v in frames if v.get('command_uuid') not in (None,first))
+replays=[v for v in frames if v['type']=='user' and v.get('parent_tool_use_id') is None and v['message']['content'][0].get('type')=='text']
+replays[0]['uuid']=first;replays[1]['uuid']=steer
+own=[i for i,v in enumerate(frames) if v.get('command_uuid')==steer]
+turn=list(range(own[0],own[-1]+1))
+rest=[i for i in range(len(frames)) if i not in turn]
+before=[i for i in rest if i<{pause}]
+after=([] if {last} else turn)+[i for i in rest if i>={pause}]+(turn if {last} else [])
+stdin=iter(sys.stdin)
+for line in stdin:
+ r=json.loads(line)
+ if r.get('type')=='control_request':send({{'type':'control_response','response':{{'subtype':'success','request_id':'initialize','response':{{}}}}}})
+ elif r.get('type')=='user':mine=r['uuid'];break
+written=None
+for i in before+[None]+after:
+ if i is None:written=json.loads(next(stdin))['uuid'];continue
+ v=frames[i]
+ for old,new in ((first,mine),(steer,written)):
+  if v.get('command_uuid')==old:v['command_uuid']=new
+  if v['type']=='user' and v.get('uuid')==old:v['uuid']=new
+ send(v)
+"##,
+            fixture = delegation_fixture("claude-steer-background.jsonl"),
+            last = if last { "True" } else { "False" },
+        ),
+    )
+}
+
+/// Runs a turn against `script`, writing a message when `now` first holds for the events seen
+/// and the next one. Returns the events, the message's id and how long the turn took.
+async fn steer_when(
+    root: &std::path::Path,
+    script: PathBuf,
+    now: impl Fn(&[ExecutionEvent], &ExecutionEvent) -> bool,
+) -> (Vec<ExecutionEvent>, Uuid, Duration) {
+    use smaller_talk_application::{SteerCommand, SteerInput, SteerOutcome};
+    let agent = ClaudeAdapter::new(script);
+    let mut first = request(root, Provider::Claude);
+    first.attachments.clear();
+    let (events, mut receiver) = mpsc::unbounded_channel();
+    let (_, responses) = mpsc::unbounded_channel();
+    let (controls, control_rx) = mpsc::unbounded_channel();
+    let started = std::time::Instant::now();
+    let task = tokio::spawn(async move {
+        agent
+            .execute_controlled(first, events, responses, control_rx)
+            .await
+    });
+    let id = Uuid::new_v4();
+    let mut seen = Vec::new();
+    let mut submitted = false;
+    while let Some(event) = tokio::time::timeout(Duration::from_secs(10), receiver.recv())
+        .await
+        .unwrap()
+    {
+        if !submitted && now(&seen, &event) {
+            let (result, rx) = tokio::sync::oneshot::channel();
+            controls
+                .send(SteerCommand {
+                    input: SteerInput {
+                        skills: Vec::new(),
+                        id,
+                        prompt: "While that runs: what is 2 plus 2?".into(),
+                        attachments: Vec::new(),
+                    },
+                    result,
+                })
+                .unwrap_or_else(|_| panic!("steering channel closed"));
+            tokio::spawn(async move {
+                assert!(matches!(rx.await.unwrap(), SteerOutcome::Accepted));
+            });
+            submitted = true;
+        }
+        seen.push(event);
+    }
+    task.await.unwrap().unwrap();
+    assert!(submitted);
+    (seen, id, started.elapsed())
+}
+
+/// The reply shown from the moment the message `id` was acknowledged.
+fn reply_after(events: &[ExecutionEvent], id: Uuid) -> String {
+    let accepted = events
+        .iter()
+        .position(|event| matches!(event, ExecutionEvent::InputAccepted(input) if input.id == id))
+        .expect("the message is acknowledged");
+    reply(&events[accepted..])
+}
+
+const STEERED_RUN: &str = "toolu_0129NwVZVrkmt1CJY3tVCk6n";
+
+/// As captured: a message written after the turn's result, while a background run goes, gets
+/// a turn of its own (with its own command lifecycle) before the run's follow-ups, and the
+/// run wakes again for its own shell work after an interim report. The message's result is
+/// its own, the follow-ups are read as follow-ups, and the turn ends at the last one.
+#[tokio::test]
+async fn claude_steering_while_a_background_run_goes_keeps_the_accounting() {
+    let temp = tempfile::tempdir().unwrap();
+    // Line 32 is the first after the turn's result.
+    let script = steered_claude(temp.path(), 31, false);
+    let (events, id, took) = steer_when(temp.path(), script, |seen, event| {
+        // The result is read and the turn waits for its run.
+        *event == ExecutionEvent::Activity(Activity::Working) && reply(seen).ends_with("verbatim.")
+    })
+    .await;
+    assert!(took < Duration::from_secs(4), "{took:?}");
+    // The message's answer starts its own reply; each follow-up joins it as a paragraph.
+    let after = reply_after(&events, id);
+    assert!(
+        after.starts_with("4\n\nThe subagent's report is interim."),
+        "{after:?}"
+    );
+    assert!(
+        after.ends_with("\n\nThe subagent finished. Its report, verbatim:\n\n> alpha line one"),
+        "{after:?}"
+    );
+    assert_eq!(
+        reports(&delegation_changes(&events)),
+        [(STEERED_RUN.to_owned(), "alpha line one".to_owned())]
+    );
+}
+
+/// Synthetic order built from the same capture: the message is written during the first
+/// follow-up and Claude answers it only after the last one. The follow-ups' results answer
+/// no message, so the turn reads on to the message's own result.
+#[tokio::test]
+async fn claude_follow_up_results_do_not_answer_a_message_still_queued() {
+    let temp = tempfile::tempdir().unwrap();
+    // Line 81 is the follow-up's second text delta.
+    let script = steered_claude(temp.path(), 80, true);
+    let (events, id, took) = steer_when(temp.path(), script, |_, event| {
+        *event == ExecutionEvent::TextDelta("The sub".into())
+    })
+    .await;
+    assert!(took < Duration::from_secs(4), "{took:?}");
+    assert_eq!(reply_after(&events, id), "4");
+    let position = |wanted: &ExecutionEvent| events.iter().position(|event| event == wanted);
+    assert!(
+        position(&ExecutionEvent::TextDelta("pha line one".into()))
+            < events
+                .iter()
+                .position(|event| matches!(event, ExecutionEvent::InputAccepted(_))),
+        "the last follow-up is read before the message's turn"
+    );
+    assert_eq!(
+        reports(&delegation_changes(&events)),
+        [(STEERED_RUN.to_owned(), "alpha line one".to_owned())]
+    );
+}
+
+/// Shaped on a capture: a message written while the turn is still working joins that turn,
+/// and one result answers both. The turn must end there, not wait for a second result.
+#[tokio::test]
+async fn claude_steering_mid_turn_is_answered_by_the_same_result() {
+    let temp = tempfile::tempdir().unwrap();
+    let script = executable(
+        temp.path(),
+        "claude-steer-mid-turn",
+        r##"#!/usr/bin/env python3
+import json,sys
+send=lambda v:print(json.dumps(v),flush=True)
+life=lambda u,s:send({'type':'command_lifecycle','command_uuid':u,'state':s,'session_id':'native'})
+first=None
+for line in sys.stdin:
+ r=json.loads(line)
+ if r.get('type')=='control_request':send({'type':'control_response','response':{'subtype':'success','request_id':'initialize','response':{}}})
+ elif r.get('type')=='user' and first is None:
+  first=r['uuid']
+  life(first,'queued');life(first,'started')
+  send({'type':'system','subtype':'init','session_id':'native'})
+  send({'type':'user','uuid':first,'message':r['message'],'session_id':'native'})
+  send({'type':'assistant','parent_tool_use_id':None,'message':{'id':'before','content':[{'type':'text','text':'Before'}]}})
+ elif r.get('type')=='user':
+  life(r['uuid'],'queued')
+  send({'type':'user','uuid':r['uuid'],'message':r['message'],'session_id':'native','isReplay':True})
+  life(r['uuid'],'started')
+  send({'type':'assistant','parent_tool_use_id':None,'message':{'id':'after','content':[{'type':'text','text':'After'}]}})
+  life(r['uuid'],'completed')
+  send({'type':'result','is_error':False,'result':'After','session_id':'native'})
+  life(first,'completed')
+"##,
+    );
+    let started = std::time::Instant::now();
+    verify_steering(
+        ClaudeAdapter::new(script),
+        request(temp.path(), Provider::Claude),
+    )
+    .await;
+    assert!(started.elapsed() < Duration::from_secs(4));
+}
+
+/// As captured: both background runs ended before the turn's own result. Claude owes a
+/// follow-up for each end; the first ends at once with nothing to do and the second relays
+/// both reports. The turn must read both, so the next turn starts clean.
+#[tokio::test]
+async fn claude_reads_a_follow_up_for_each_end_before_the_result() {
+    let temp = tempfile::tempdir().unwrap();
+    let (script, _) = replaying_claude(temp.path(), "claude-background-ends-before-result.jsonl");
+    let agent = ClaudeAdapter::new(script);
+    let first = request(temp.path(), Provider::Claude);
+    let chat = first.chat_id;
+    let started = std::time::Instant::now();
+    let events = run(agent.clone(), first).await;
+    assert!(started.elapsed() < Duration::from_secs(4));
+    let shown = reply(&events);
+    assert!(
+        shown.ends_with(
+            "\n\nBoth reports are in:\n\n- **hello.txt:** `alpha line one`\n- **other.txt:** `gamma line one`"
+        ),
+        "{shown:?}"
+    );
+    let mut next = request(temp.path(), Provider::Claude);
+    next.chat_id = chat;
+    next.binding = Some(ExecutionBinding {
+        instructions_fingerprint: None,
+        adapter_key: "claude".into(),
+        native_session_id: "1531d9ac-3f3c-4e58-8872-af050e55a4be".into(),
+    });
+    assert_eq!(reply(&run(agent, next).await), "Second turn");
+}
+
+/// As captured: ends taken into the running turn get no follow-up, so the turn ends at its
+/// own result without waiting.
+#[tokio::test]
+async fn claude_ends_at_once_when_the_turn_took_its_runs_ends_in() {
+    let temp = tempfile::tempdir().unwrap();
+    let (script, _) = replaying_claude(temp.path(), "claude-background-taken-in.jsonl");
+    let started = std::time::Instant::now();
+    let events = run(
+        ClaudeAdapter::new(script),
+        request(temp.path(), Provider::Claude),
+    )
+    .await;
+    assert!(started.elapsed() < Duration::from_secs(4));
+    assert!(reply(&events).starts_with("Both reports have arrived"));
+    assert_eq!(reports(&delegation_changes(&events)).len(), 2);
+}
+
+/// A Claude CLI that answers each message, then, once parked, writes a follow-up turn of its
+/// own that no turn of the app is reading. With `lifecycle`, it reports its messages' command
+/// lifecycles and says which messages a result answered, as Claude 2.1.333 does.
+fn claude_with_a_late_follow_up(root: &std::path::Path, lifecycle: bool) -> PathBuf {
+    executable(
+        root,
+        "claude-late-follow-up",
+        &format!(
+            r##"#!/usr/bin/env python3
+import json,sys,threading,time
+send=lambda v:print(json.dumps(v),flush=True)
+lifecycle={lifecycle}
+turn=0
+def life(u,s):
+ if lifecycle:send({{'type':'command_lifecycle','command_uuid':u,'state':s,'session_id':'native'}})
+def late():
+ time.sleep(0.2)
+ send({{'type':'system','subtype':'init','session_id':'native'}})
+ send({{'type':'assistant','parent_tool_use_id':None,'message':{{'id':'late','content':[{{'type':'text','text':'Stale follow-up'}}]}}}})
+ send({{'type':'result','is_error':False,'result':'Stale follow-up','session_id':'native','origin':{{'kind':'task-notification'}}}})
+for line in sys.stdin:
+ r=json.loads(line)
+ if r.get('type')=='control_request':send({{'type':'control_response','response':{{'subtype':'success','request_id':'initialize','response':{{}}}}}})
+ elif r.get('type')=='user':
+  turn+=1
+  answer='First answer' if turn==1 else 'Fresh answer'
+  life(r['uuid'],'queued');life(r['uuid'],'started')
+  send({{'type':'system','subtype':'init','session_id':'native'}})
+  send({{'type':'user','uuid':r['uuid'],'message':r['message'],'session_id':'native','isReplay':True}})
+  send({{'type':'assistant','parent_tool_use_id':None,'message':{{'id':'m%d'%turn,'content':[{{'type':'text','text':answer}}]}}}})
+  done={{'type':'result','is_error':False,'result':answer,'session_id':'native'}}
+  if lifecycle:done['user_message_uuids']=[r['uuid']]
+  send(done)
+  life(r['uuid'],'completed')
+  if turn==1:threading.Thread(target=late).start()
+"##,
+            lifecycle = if lifecycle { "True" } else { "False" },
+        ),
+    )
+}
+
+async fn verify_no_stale_reply(lifecycle: bool) {
+    let temp = tempfile::tempdir().unwrap();
+    let agent = ClaudeAdapter::new(claude_with_a_late_follow_up(temp.path(), lifecycle));
+    let first = request(temp.path(), Provider::Claude);
+    let chat = first.chat_id;
+    assert_eq!(reply(&run(agent.clone(), first).await), "First answer");
+    // The parked process writes its follow-up meanwhile.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let mut next = request(temp.path(), Provider::Claude);
+    next.chat_id = chat;
+    next.binding = Some(ExecutionBinding {
+        instructions_fingerprint: None,
+        adapter_key: "claude".into(),
+        native_session_id: "native".into(),
+    });
+    let events = run(agent, next).await;
+    assert_eq!(reply(&events), "Fresh answer");
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        ExecutionEvent::FinalAnswerText(text) if text.contains("Stale")
+    )));
+}
+
+/// A parked process's follow-up, written after its turn ended, is not the next turn's reply.
+#[tokio::test]
+async fn claude_skips_frames_written_before_the_turn_was_acknowledged() {
+    verify_no_stale_reply(true).await;
+}
+
+/// The same with an older CLI that reports no command lifecycles: the replayed message is
+/// the acknowledgement.
+#[tokio::test]
+async fn claude_skips_earlier_frames_without_command_lifecycles() {
+    verify_no_stale_reply(false).await;
+}

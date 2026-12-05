@@ -20,7 +20,7 @@ mod skills;
 use polish::*;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
     time::Duration,
@@ -47,6 +47,7 @@ use crate::{
 pub struct Services {
     pub diagnostics: Arc<DiagnosticsService>,
     pub plans: Arc<dyn PlanStore>,
+    pub delegations: Arc<dyn DelegationStore>,
     pub skills: Arc<SkillService>,
     pub skill_queries: Arc<dyn SkillQueries>,
     pub instructions: Arc<InstructionService>,
@@ -106,11 +107,18 @@ pub(crate) struct ChatViewState {
     /// ids of its images. The composer shows only the typed text; the block is put back on
     /// send while those images are still attached, so a retry resends the same message.
     pub retry_comments: Option<(String, Vec<String>)>,
+    /// Work the agent handed to other agents, each run after the turn that started it.
+    pub delegations: ChatDelegations,
+    /// Runs whose report is open.
+    pub expanded_runs: HashSet<String>,
 }
 
 impl ChatViewState {
     pub fn plan_host(&self) -> Option<usize> {
         crate::transcript::plan_host(&self.plan, &self.messages)
+    }
+    pub fn delegation_hosts(&self) -> Vec<usize> {
+        crate::transcript::delegation_hosts(&self.delegations, &self.messages)
     }
 }
 
@@ -148,6 +156,7 @@ struct LoadedChat {
     files: Vec<(Uuid, Attachment)>,
     last_turn: Option<TurnSummary>,
     plan: ChatPlan,
+    delegations: ChatDelegations,
 }
 
 #[derive(Clone, Copy)]
@@ -928,6 +937,8 @@ impl ChatsView {
                     annotations: Vec::new(),
                     annotations_sent: None,
                     retry_comments: None,
+                    delegations: ChatDelegations::default(),
+                    expanded_runs: HashSet::new(),
                 },
             );
         }
@@ -1007,6 +1018,11 @@ impl ChatsView {
                         .map_err(|e| e.to_string())?,
                     last_turn,
                     plan: service.plans.plan(id).await.map_err(|e| e.to_string())?,
+                    delegations: service
+                        .delegations
+                        .delegations(id)
+                        .await
+                        .map_err(|e| e.to_string())?,
                 })
             }
             .await;
@@ -1244,6 +1260,10 @@ impl ChatsView {
                     // A plan that arrived live while loading is newer than the stored one.
                     if state.plan.anchor.is_none() {
                         state.plan = loaded.plan;
+                    }
+                    // Live runs arrive whole, so any are newer than the stored ones.
+                    if state.delegations.is_empty() {
+                        state.delegations = loaded.delegations;
                     }
                     state.files.clear();
                     for (message, file) in loaded.files {
@@ -1600,7 +1620,8 @@ impl ChatsView {
             | ConversationEvent::FinalAnswer { chat_id, .. }
             | ConversationEvent::Interaction { chat_id, .. }
             | ConversationEvent::InteractionResolved { chat_id, .. }
-            | ConversationEvent::Plan { chat_id, .. } => *chat_id,
+            | ConversationEvent::Plan { chat_id, .. }
+            | ConversationEvent::Delegations { chat_id, .. } => *chat_id,
         };
         let Some(state) = self.states.get_mut(&id) else {
             return;
@@ -1608,6 +1629,7 @@ impl ChatsView {
         let position = state.list.logical_scroll_top();
         let old_len = state.messages.len();
         let old_host = state.plan_host();
+        let old_run_hosts = state.delegation_hosts();
         let draft_changed = matches!(&event, ConversationEvent::UserMessage(_));
         let changed = match event {
             ConversationEvent::SkillsChanged { .. }
@@ -1679,6 +1701,13 @@ impl ChatsView {
             ConversationEvent::Plan { plan, .. } => {
                 state.plan = plan;
                 for host in [old_host, state.plan_host()].into_iter().flatten() {
+                    state.list.remeasure_items(host..host + 1);
+                }
+                return;
+            }
+            ConversationEvent::Delegations { delegations, .. } => {
+                state.delegations = delegations;
+                for host in old_run_hosts.into_iter().chain(state.delegation_hosts()) {
                     state.list.remeasure_items(host..host + 1);
                 }
                 return;
@@ -1756,6 +1785,13 @@ impl ChatsView {
         // A new message can end the plan's turn somewhere else; the old row loses the card.
         if let Some(host) = old_host.filter(|&host| Some(host) != state.plan_host()) {
             state.list.remeasure_items(host..host + 1);
+        }
+        // So can it end the turn of a run, whose rows move with it.
+        let run_hosts = state.delegation_hosts();
+        for host in old_run_hosts {
+            if !run_hosts.contains(&host) && host < new_len {
+                state.list.remeasure_items(host..host + 1);
+            }
         }
         if state.follow {
             state.list.scroll_to(ListOffset {

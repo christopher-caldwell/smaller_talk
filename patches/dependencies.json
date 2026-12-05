@@ -18,7 +18,7 @@
     "package": "gpui-base",
     "version": "0.8.0",
     "sha256": "d5cd7de73d5b2d3d18b94a928abf343922091fa77bc472f77b7d2e7e8b1823a7",
-    "tree_sha256": "a7121e6e752bdacf70eec9249bb31c2eea78749f55dd41bfdf53d639af49d829"
+    "tree_sha256": "37d5bd8811e8abe13c0e273f529f2ad07842efb393afb984f88c40a0355d56f0"
   },
   {
     "directory": "taffy",

@@ -15,7 +15,7 @@ upstream licenses and copies the patch notes to each restored directory.
 | --- | --- | --- |
 | `vendor/gpui` | `gpui-pre` 0.3.9 | [Frame, layout, and text memory bounds](gpui.md) |
 | `vendor/gpui-apple` | `gpui-pre-apple` 0.3.9 | [Two Metal drawables](gpui-apple.md) |
-| `vendor/gpui-base` | `gpui-base` 0.8.0 | [Input transactions and paste scrolling](gpui-base.md) |
+| `vendor/gpui-base` | `gpui-base` 0.8.0 | [Input transactions, paste scrolling, and a steady cursor](gpui-base.md) |
 | `vendor/taffy` | `taffy` 0.13.0 | [Drop removed layout contexts](taffy.md) |
 
 Setup verifies existing directories and refuses to overwrite source edits. When

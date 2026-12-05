@@ -1,0 +1,316 @@
+{
+  "schema_version": 1,
+  "run_id": "0ecb2b3f97e0441387181e589374c409",
+  "started_at": "2026-12-03T19:56:42.095184+00:00",
+  "benchmark_protocol": 1,
+  "label": "Smaller Talk release benchmark",
+  "context": "busy",
+  "outcome": "completed",
+  "expected_attempts": 10,
+  "source": {
+    "revision": "c688faa57ddc10b59ccba1a9045a18acaa89b86a",
+    "branch": "26-allow-me-to-get-the-path-or-id-of-a-chat",
+    "dirty": true
+  },
+  "host": {
+    "macos": "26.7.3",
+    "machine": "arm64",
+    "cpu_count": 8,
+    "memory_bytes": 25769803776
+  },
+  "interval_s": 1.0,
+  "aggregation": "median of independent run summaries; peaks are sampled",
+  "footprint_accounting": "sum of per-process accounting, not deduplicated group physical memory",
+  "results": [
+    {
+      "scenario": "playback",
+      "build": "baseline",
+      "binary_sha256": "b079df2b1ae43795a655a45c4fabd4eaaa46d62c4ff59becbe99c13e93253830",
+      "attempts": {
+        "completed": 5
+      },
+      "verification": [
+        "verified_automated"
+      ],
+      "model": "benchmark-playback",
+      "effort": "low",
+      "provider_version": null,
+      "provider_sha256": null,
+      "workload": {
+        "prompt_sha256": "4a200020904b043d85308502826d1b4973316de24987f085e499cb5b71f7df27",
+        "response_fixture_sha256": "834c676700832d26df148da7449e6044ea138f6c029e2e86b4c3ddf82f38ad6f",
+        "history_sha256": "fa60cf7e6205b52577c511131ba6f9c7c93a3a897cd89a9b8905140fa49da9f5",
+        "history_messages": 200,
+        "workspace_revision": "39222c06056f610903b079d2a4f9d70d7211cc0e",
+        "settle_s": 3,
+        "retention_cycles": 1,
+        "chunk_chars": 80,
+        "chunk_interval_s": 0.08
+      },
+      "sample_errors": 0,
+      "malformed_records": 0,
+      "phases": [
+        {
+          "phase": "launch",
+          "runs": 5,
+          "samples": 5,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 11.328,
+          "app_rss_peak_mib": 11.328,
+          "group_rss_peak_mib": 11.328,
+          "app_footprint_median_mib": 3.188,
+          "app_footprint_peak_mib": 3.188,
+          "group_footprint_peak_mib": 3.188
+        },
+        {
+          "phase": "settle",
+          "runs": 5,
+          "samples": 16,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 113.531,
+          "app_rss_peak_mib": 113.578,
+          "group_rss_peak_mib": 113.578,
+          "app_footprint_median_mib": 120.579,
+          "app_footprint_peak_mib": 120.642,
+          "group_footprint_peak_mib": 120.642
+        },
+        {
+          "phase": "idle",
+          "runs": 5,
+          "samples": 15,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 113.109,
+          "app_rss_peak_mib": 113.578,
+          "group_rss_peak_mib": 113.578,
+          "app_footprint_median_mib": 120.22,
+          "app_footprint_peak_mib": 120.251,
+          "group_footprint_peak_mib": 120.251
+        },
+        {
+          "phase": "work",
+          "runs": 5,
+          "samples": 24,
+          "codex_samples": 0,
+          "non_app_process_samples": 24,
+          "other_process_names": [
+            "Python"
+          ],
+          "app_rss_median_mib": 130.516,
+          "app_rss_peak_mib": 132.469,
+          "group_rss_peak_mib": 150.516,
+          "app_footprint_median_mib": 134.111,
+          "app_footprint_peak_mib": 135.283,
+          "group_footprint_peak_mib": 143.814
+        },
+        {
+          "phase": "post",
+          "runs": 5,
+          "samples": 16,
+          "codex_samples": 0,
+          "non_app_process_samples": 1,
+          "other_process_names": [
+            "gh"
+          ],
+          "app_rss_median_mib": 127.812,
+          "app_rss_peak_mib": 127.812,
+          "group_rss_peak_mib": 128.188,
+          "app_footprint_median_mib": 134.611,
+          "app_footprint_peak_mib": 134.673,
+          "group_footprint_peak_mib": 135.47
+        },
+        {
+          "phase": "closed-baseline",
+          "runs": 5,
+          "samples": 14,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 128.0,
+          "app_rss_peak_mib": 128.0,
+          "group_rss_peak_mib": 128.0,
+          "app_footprint_median_mib": 84.345,
+          "app_footprint_peak_mib": 134.798,
+          "group_footprint_peak_mib": 134.798
+        },
+        {
+          "phase": "history-1",
+          "runs": 5,
+          "samples": 45,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 249.078,
+          "app_rss_peak_mib": 349.031,
+          "group_rss_peak_mib": 349.031,
+          "app_footprint_median_mib": 243.642,
+          "app_footprint_peak_mib": 297.58,
+          "group_footprint_peak_mib": 297.58
+        },
+        {
+          "phase": "retained-1",
+          "runs": 5,
+          "samples": 15,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 138.438,
+          "app_rss_peak_mib": 138.438,
+          "group_rss_peak_mib": 138.438,
+          "app_footprint_median_mib": 92.08,
+          "app_footprint_peak_mib": 144.08,
+          "group_footprint_peak_mib": 144.08
+        }
+      ]
+    },
+    {
+      "scenario": "playback",
+      "build": "candidate",
+      "binary_sha256": "909bc7bc770c1875f9f4457e1e6b93d40d731b69cfef83c71e9fe233e895ed68",
+      "attempts": {
+        "completed": 5
+      },
+      "verification": [
+        "verified_automated"
+      ],
+      "model": "benchmark-playback",
+      "effort": "low",
+      "provider_version": null,
+      "provider_sha256": null,
+      "workload": {
+        "prompt_sha256": "4a200020904b043d85308502826d1b4973316de24987f085e499cb5b71f7df27",
+        "response_fixture_sha256": "834c676700832d26df148da7449e6044ea138f6c029e2e86b4c3ddf82f38ad6f",
+        "history_sha256": "fa60cf7e6205b52577c511131ba6f9c7c93a3a897cd89a9b8905140fa49da9f5",
+        "history_messages": 200,
+        "workspace_revision": "39222c06056f610903b079d2a4f9d70d7211cc0e",
+        "settle_s": 3,
+        "retention_cycles": 1,
+        "chunk_chars": 80,
+        "chunk_interval_s": 0.08
+      },
+      "sample_errors": 0,
+      "malformed_records": 0,
+      "phases": [
+        {
+          "phase": "launch",
+          "runs": 5,
+          "samples": 5,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 11.328,
+          "app_rss_peak_mib": 11.328,
+          "group_rss_peak_mib": 11.328,
+          "app_footprint_median_mib": 3.219,
+          "app_footprint_peak_mib": 3.219,
+          "group_footprint_peak_mib": 3.219
+        },
+        {
+          "phase": "settle",
+          "runs": 5,
+          "samples": 15,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 113.25,
+          "app_rss_peak_mib": 113.312,
+          "group_rss_peak_mib": 113.312,
+          "app_footprint_median_mib": 120.267,
+          "app_footprint_peak_mib": 120.314,
+          "group_footprint_peak_mib": 120.314
+        },
+        {
+          "phase": "idle",
+          "runs": 5,
+          "samples": 15,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 113.453,
+          "app_rss_peak_mib": 113.453,
+          "group_rss_peak_mib": 113.453,
+          "app_footprint_median_mib": 66.298,
+          "app_footprint_peak_mib": 69.173,
+          "group_footprint_peak_mib": 69.173
+        },
+        {
+          "phase": "work",
+          "runs": 5,
+          "samples": 25,
+          "codex_samples": 0,
+          "non_app_process_samples": 25,
+          "other_process_names": [
+            "Python"
+          ],
+          "app_rss_median_mib": 130.391,
+          "app_rss_peak_mib": 132.453,
+          "group_rss_peak_mib": 150.469,
+          "app_footprint_median_mib": 133.954,
+          "app_footprint_peak_mib": 135.689,
+          "group_footprint_peak_mib": 144.267
+        },
+        {
+          "phase": "post",
+          "runs": 5,
+          "samples": 15,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 127.875,
+          "app_rss_peak_mib": 127.875,
+          "group_rss_peak_mib": 127.875,
+          "app_footprint_median_mib": 81.501,
+          "app_footprint_peak_mib": 135.736,
+          "group_footprint_peak_mib": 135.736
+        },
+        {
+          "phase": "closed-baseline",
+          "runs": 5,
+          "samples": 15,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 128.266,
+          "app_rss_peak_mib": 128.281,
+          "group_rss_peak_mib": 128.281,
+          "app_footprint_median_mib": 84.142,
+          "app_footprint_peak_mib": 136.095,
+          "group_footprint_peak_mib": 136.095
+        },
+        {
+          "phase": "history-1",
+          "runs": 5,
+          "samples": 45,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 253.906,
+          "app_rss_peak_mib": 332.797,
+          "group_rss_peak_mib": 332.797,
+          "app_footprint_median_mib": 245.095,
+          "app_footprint_peak_mib": 310.439,
+          "group_footprint_peak_mib": 310.439
+        },
+        {
+          "phase": "retained-1",
+          "runs": 5,
+          "samples": 15,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 138.859,
+          "app_rss_peak_mib": 138.859,
+          "group_rss_peak_mib": 138.859,
+          "app_footprint_median_mib": 140.236,
+          "app_footprint_peak_mib": 145.408,
+          "group_footprint_peak_mib": 145.408
+        }
+      ]
+    }
+  ]
+}

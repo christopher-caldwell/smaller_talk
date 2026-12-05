@@ -1,0 +1,264 @@
+{
+  "schema_version": 1,
+  "run_id": "401990f585144551b217e5ec4c2282ec",
+  "started_at": "2026-12-03T18:43:37.205634+00:00",
+  "benchmark_protocol": 1,
+  "label": "Smaller Talk release benchmark",
+  "context": "busy",
+  "outcome": "failed",
+  "expected_attempts": 4,
+  "source": {
+    "revision": "c688faa57ddc10b59ccba1a9045a18acaa89b86a",
+    "branch": "26-allow-me-to-get-the-path-or-id-of-a-chat",
+    "dirty": false
+  },
+  "host": {
+    "macos": "26.7.3",
+    "machine": "arm64",
+    "cpu_count": 8,
+    "memory_bytes": 25769803776
+  },
+  "interval_s": 1.0,
+  "aggregation": "median of independent run summaries; peaks are sampled",
+  "footprint_accounting": "sum of per-process accounting, not deduplicated group physical memory",
+  "results": [
+    {
+      "scenario": "live",
+      "build": "candidate",
+      "binary_sha256": "b079df2b1ae43795a655a45c4fabd4eaaa46d62c4ff59becbe99c13e93253830",
+      "attempts": {
+        "product_failure": 1
+      },
+      "verification": [
+        "not_verified_manual_capture"
+      ],
+      "model": null,
+      "effort": null,
+      "provider_version": "codex-cli 0.172.0",
+      "provider_sha256": "f30a99714dc984876864239ef60563949b1e21421a7c9180422f51fd39186bc6",
+      "workload": {
+        "prompt_sha256": "4a200020904b043d85308502826d1b4973316de24987f085e499cb5b71f7df27",
+        "response_fixture_sha256": null,
+        "history_sha256": null,
+        "history_messages": null,
+        "workspace_revision": "39222c06056f610903b079d2a4f9d70d7211cc0e",
+        "settle_s": 3,
+        "retention_cycles": 0,
+        "chunk_chars": null,
+        "chunk_interval_s": null
+      },
+      "sample_errors": 0,
+      "malformed_records": 0,
+      "phases": []
+    },
+    {
+      "scenario": "playback",
+      "build": "candidate",
+      "binary_sha256": "b079df2b1ae43795a655a45c4fabd4eaaa46d62c4ff59becbe99c13e93253830",
+      "attempts": {
+        "completed": 3
+      },
+      "verification": [
+        "verified_automated"
+      ],
+      "model": "benchmark-playback",
+      "effort": "low",
+      "provider_version": null,
+      "provider_sha256": null,
+      "workload": {
+        "prompt_sha256": "4a200020904b043d85308502826d1b4973316de24987f085e499cb5b71f7df27",
+        "response_fixture_sha256": "834c676700832d26df148da7449e6044ea138f6c029e2e86b4c3ddf82f38ad6f",
+        "history_sha256": "fa60cf7e6205b52577c511131ba6f9c7c93a3a897cd89a9b8905140fa49da9f5",
+        "history_messages": 200,
+        "workspace_revision": "39222c06056f610903b079d2a4f9d70d7211cc0e",
+        "settle_s": 3,
+        "retention_cycles": 3,
+        "chunk_chars": 80,
+        "chunk_interval_s": 0.08
+      },
+      "sample_errors": 0,
+      "malformed_records": 0,
+      "phases": [
+        {
+          "phase": "launch",
+          "runs": 3,
+          "samples": 3,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 11.328,
+          "app_rss_peak_mib": 11.328,
+          "group_rss_peak_mib": 11.328,
+          "app_footprint_median_mib": 3.188,
+          "app_footprint_peak_mib": 3.188,
+          "group_footprint_peak_mib": 3.188
+        },
+        {
+          "phase": "settle",
+          "runs": 3,
+          "samples": 10,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 112.797,
+          "app_rss_peak_mib": 112.797,
+          "group_rss_peak_mib": 112.797,
+          "app_footprint_median_mib": 120.017,
+          "app_footprint_peak_mib": 120.017,
+          "group_footprint_peak_mib": 120.017
+        },
+        {
+          "phase": "idle",
+          "runs": 3,
+          "samples": 9,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 112.234,
+          "app_rss_peak_mib": 112.25,
+          "group_rss_peak_mib": 112.25,
+          "app_footprint_median_mib": 119.454,
+          "app_footprint_peak_mib": 119.47,
+          "group_footprint_peak_mib": 119.47
+        },
+        {
+          "phase": "work",
+          "runs": 3,
+          "samples": 14,
+          "codex_samples": 0,
+          "non_app_process_samples": 14,
+          "other_process_names": [
+            "Python"
+          ],
+          "app_rss_median_mib": 129.922,
+          "app_rss_peak_mib": 131.734,
+          "group_rss_peak_mib": 149.734,
+          "app_footprint_median_mib": 133.579,
+          "app_footprint_peak_mib": 134.97,
+          "group_footprint_peak_mib": 143.502
+        },
+        {
+          "phase": "post",
+          "runs": 3,
+          "samples": 9,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 127.234,
+          "app_rss_peak_mib": 127.234,
+          "group_rss_peak_mib": 127.234,
+          "app_footprint_median_mib": 134.876,
+          "app_footprint_peak_mib": 134.876,
+          "group_footprint_peak_mib": 134.876
+        },
+        {
+          "phase": "closed-baseline",
+          "runs": 3,
+          "samples": 8,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 127.836,
+          "app_rss_peak_mib": 127.859,
+          "group_rss_peak_mib": 127.859,
+          "app_footprint_median_mib": 127.892,
+          "app_footprint_peak_mib": 135.189,
+          "group_footprint_peak_mib": 135.189
+        },
+        {
+          "phase": "history-1",
+          "runs": 3,
+          "samples": 26,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 286.523,
+          "app_rss_peak_mib": 340.688,
+          "group_rss_peak_mib": 340.688,
+          "app_footprint_median_mib": 277.205,
+          "app_footprint_peak_mib": 320.517,
+          "group_footprint_peak_mib": 320.517
+        },
+        {
+          "phase": "retained-1",
+          "runs": 3,
+          "samples": 9,
+          "codex_samples": 0,
+          "non_app_process_samples": 1,
+          "other_process_names": [
+            "gh"
+          ],
+          "app_rss_median_mib": 138.438,
+          "app_rss_peak_mib": 138.438,
+          "group_rss_peak_mib": 138.438,
+          "app_footprint_median_mib": 143.22,
+          "app_footprint_peak_mib": 145.783,
+          "group_footprint_peak_mib": 145.783
+        },
+        {
+          "phase": "history-2",
+          "runs": 3,
+          "samples": 27,
+          "codex_samples": 0,
+          "non_app_process_samples": 1,
+          "other_process_names": [
+            "git"
+          ],
+          "app_rss_median_mib": 230.469,
+          "app_rss_peak_mib": 330.797,
+          "group_rss_peak_mib": 330.797,
+          "app_footprint_median_mib": 147.142,
+          "app_footprint_peak_mib": 178.033,
+          "group_footprint_peak_mib": 178.033
+        },
+        {
+          "phase": "retained-2",
+          "runs": 3,
+          "samples": 9,
+          "codex_samples": 0,
+          "non_app_process_samples": 1,
+          "other_process_names": [
+            "gh",
+            "git"
+          ],
+          "app_rss_median_mib": 141.844,
+          "app_rss_peak_mib": 142.625,
+          "group_rss_peak_mib": 142.625,
+          "app_footprint_median_mib": 141.876,
+          "app_footprint_peak_mib": 143.923,
+          "group_footprint_peak_mib": 143.923
+        },
+        {
+          "phase": "history-3",
+          "runs": 3,
+          "samples": 27,
+          "codex_samples": 0,
+          "non_app_process_samples": 1,
+          "other_process_names": [
+            "git"
+          ],
+          "app_rss_median_mib": 252.141,
+          "app_rss_peak_mib": 335.906,
+          "group_rss_peak_mib": 335.906,
+          "app_footprint_median_mib": 141.548,
+          "app_footprint_peak_mib": 166.923,
+          "group_footprint_peak_mib": 166.923
+        },
+        {
+          "phase": "retained-3",
+          "runs": 3,
+          "samples": 9,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 142.672,
+          "app_rss_peak_mib": 143.219,
+          "group_rss_peak_mib": 143.219,
+          "app_footprint_median_mib": 141.064,
+          "app_footprint_peak_mib": 142.548,
+          "group_footprint_peak_mib": 142.548
+        }
+      ]
+    }
+  ]
+}

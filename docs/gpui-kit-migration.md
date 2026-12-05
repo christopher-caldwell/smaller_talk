@@ -21,7 +21,7 @@ The sources come from the corresponding crates.io packages; their upstream licen
 | `gpui-pre-apple` 0.3.9 | `src/metal_renderer.rs`: two drawables instead of three. | Carry forward the existing Metal surface budget after the renderer moved into a separate package. |
 | `gpui-pre` 0.3.9 | `src/text_system.rs`, `src/text_system/line.rs`: four inline decoration runs instead of 32. | Bound per-line storage when shaping large transcripts. Complex lines can still grow on the heap. |
 | `taffy` 0.13.0 | `TaffyTree::clear` and `remove` also clear/remove `node_context_data`. | Dropping layout nodes must release their measurement contexts. This remains necessary in 0.13.0. |
-| `gpui-base` 0.8.0 | `InputBaseState::transact`: expose the existing edit transaction machinery with before/after selections. `layout_cursors`: ignore a deferred scroll target when fresh content dimensions differ. | Skill insertion may include delimiter spaces and a reference token; they must undo as one edit. A long paste must reveal its caret after growing to the row limit, rather than applying an offset clamped to the previous content size. Shortcut bindings and platform input handling remain upstream. |
+| `gpui-base` 0.8.0 | `InputBaseState::transact`: expose the existing edit transaction machinery with before/after selections. `layout_cursors`: ignore a deferred scroll target when fresh content dimensions differ. `BlinkCursor`: a steady cursor instead of a 500 ms blink. | Skill insertion may include delimiter spaces and a reference token; they must undo as one edit. A long paste must reveal its caret after growing to the row limit, rather than applying an offset clamped to the previous content size. Each blink repainted the window, which kept about 54 MiB of Apple GPU driver memory wired while a focused composer sat idle. Shortcut bindings and platform input handling remain upstream. |
 
 Upstream versions and package paths are verified with `cargo tree -i gpui-pre` and `cargo tree -i taffy`. A GPUI upgrade must recheck all memory controls, not merely retain an unused patch for an older package version.
 
@@ -54,3 +54,33 @@ The matched three-cycle playback records are [baseline](../benchmarks/results/20
 The upgraded app releases the large history peak, and all existing capacity/context/surface controls remain active. Its transient history peak is higher, and the last closed state is about 5 MiB above baseline in this trial. These measurements do not establish that memory usage is identical or prove the absence of every leak. Earlier partial-port measurements under `.dev/gpui-upgrade/` are not the final build comparison. Native resizing, history scrolling, and streamed fixture responses also pass with the two-drawable Metal renderer restored.
 
 An [extended eight-cycle trial](../benchmarks/results/20261023T231934.788379Z-55b134985043.json) with the same final binary completed successfully. Closed-history footprint medians were 94.60, 100.83, 97.33, 97.42, 97.25, 95.50, 102.03, and 97.24 MiB. There was no steadily increasing retention trend in those cycles; the final closed state was close to the original 96.67 MiB baseline. Its transient history peak was 315.85 MiB. This supports preservation of the existing memory bounds while retaining the higher-peak caveat above; it is not a general performance or leak-free verdict.
+
+### Steady cursor (2026-12-03)
+
+The upgraded input blinked its cursor every 500 ms. On Apple GPUs any frame keeps about 54 MiB of driver memory wired until roughly a second after the last frame, so a focused, idle composer held that memory for as long as it stayed focused. The memory is never mapped into the process, so RSS does not show it, and a minimal Metal app that is not GPUI reproduces it. The cursor is now steady.
+
+A [paired release benchmark](../benchmarks/results/20261203T195642.095184Z-f2789c3c418b.json) on an M3 with 24 GB (five pairs, randomized order, playback only) measured these medians:
+
+| Phase | Blinking cursor (MiB) | Steady cursor (MiB) |
+| --- | --- | --- |
+| Idle, composer focused | 120.2 | 66.3 |
+| After a response | 134.6 | 81.5 |
+| Idle RSS | 113.1 | 113.5 |
+
+Footprint after closing the 200-message history varied from 90 to 145 MiB in both builds with 3-second windows. A [follow-up with 10-second windows](../benchmarks/results/20261203T200328.603540Z-e589aec493e1.json) ended each closed-history phase at or below the blinking build: 112 vs 125–127 MiB, and 90 vs 99–101 MiB. Its third pair failed for both builds because the view never rendered, which is consistent with a covered window.
+
+A [second paired run on 2026-12-05](../benchmarks/results/20261205T194357.670901Z-316d2f8cce6a.json) against `main` at 1ba4b49 (five pairs, 3-second windows) agreed:
+
+| Phase | Blinking cursor (MiB) | Steady cursor (MiB) |
+| --- | --- | --- |
+| Idle, composer focused | 120.5 | 66.4 |
+| After a response | 134.8 | 81.5 |
+| Idle RSS | 113.0 | 113.1 |
+| Closed, before history | 83.2 | 84.0 |
+| Closed, after history | 92.5 | 92.9 |
+
+Idle footprint fell by 54 to 55 MiB in every pair of both runs. After a response it fell in four of five pairs on 2026-12-05, and in three of five on 2026-12-03, plus one partial drop. In the rest the drop had not happened within the 3-second window. With the 200-message history open, the per-pair difference in sampled peak ranged from −12 to +31 MiB and changed sign, so that phase shows no effect either way.
+
+In a disposable copy of the app, the caret appeared when the composer took focus and stayed solid over several seconds. It moved with typing and the arrow keys, and disappeared when the field or the window lost focus. While the composer sat focused in the active window, the unmapped graphics footprint stayed under 1 MiB.
+
+The vendored crate's own tests pass for the cursor change. Four other tests in that crate, covering deferred horizontal scroll and single-line caret placement, fail with and without it.

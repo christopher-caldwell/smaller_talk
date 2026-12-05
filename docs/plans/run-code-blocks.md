@@ -80,7 +80,7 @@ Read the command from the original message body, never from the Shortened varian
 
 An app launched from Finder has a minimal `PATH`. On this machine `cf` is only found by an interactive shell, because nvm loads in `.zshrc`, and an interactive shell costs about 400 ms per start.
 
-Capture once, in the background, when the runner is constructed:
+Capture once, in the background, when first needed: at launch if the setting is on, when it is turned on, or at the first run. With the setting off, no shell is started:
 
 ```sh
 $SHELL -lic 'printf "\0__ST_ENV_BEGIN__\0"; /usr/bin/env -0; printf "__ST_ENV_END__\0"' </dev/null

@@ -134,9 +134,11 @@ def trial(base: Path, binary: Path, args, build: str) -> dict:
                 "large_output_lines": LARGE_LINES, "shell": os.environ.get("SHELL"),
                 "workspace_revision": workspace_revision, "settle_s": args.settle_seconds,
                 "viewport": "1120x780 logical window content; display scale inherited",
+                "window": "kept above other apps' windows so that it goes on drawing",
                 "launch_definition": "fresh process and database; Run button setting on; OS caches not flushed"}
     write_json(base / "workload.json", workload)
-    write_json(base / "benchmark.json", {"protocol": 1})
+    # The scenario waits for drawn frames, and macOS draws none for a covered window.
+    write_json(base / "benchmark.json", {"protocol": 1, "keep_window_visible": True})
     result = {"kind": "commands", "build": build, "pair": 0, "directory": str(base),
               "outcome": "incomplete", "binary_sha256": file_sha256(binary)}
     capture = events = app = None
@@ -158,18 +160,29 @@ def trial(base: Path, binary: Path, args, build: str) -> dict:
         capture.start()
         events.send("start")
         events.wait("ui_ready", args.timeout)
+        if not events.wait("window_kept_visible", args.timeout)["data"]["ok"]:
+            raise HarnessFailure("The benchmark window could not be kept above other windows")
         capture.mark("settle", "Wait for provider discovery and shell environment capture to exit, then warm up")
         await_backend_exit(capture, events)
         events.settle(args.settle_seconds)
-        # Closing the reply's tab returns here, so the close check compares with this.
         capture.mark("before-open", "Unsent chat shown; the reply with commands not yet opened")
         events.settle(args.settle_seconds)
-        opened = events.action("open", args.timeout, chat_id=CHAT_ID)
-        if opened["data"].get("message_count") != 2:
-            raise HarnessFailure("The seeded command reply did not load")
-        events.settle(args.settle_seconds)
+
+        def open_reply():
+            opened = events.action("open", args.timeout, chat_id=CHAT_ID)
+            if opened["data"].get("message_count") != 2:
+                raise HarnessFailure("The seeded command reply did not load")
+            events.settle(args.settle_seconds)
+
+        open_reply()
         capture.mark("idle", "Reply with three command blocks open; nothing run yet")
         events.settle(args.settle_seconds)
+        # Opening a first reply warms caches that stay, so the close check compares with this.
+        events.action("close", args.timeout)
+        capture.mark("closed-unrun", "The reply's tab opened and closed with nothing run")
+        events.settle(args.settle_seconds)
+        open_reply()
+        capture.mark("reopened", "Reply open again before the first run")
         finished, queued, completed = 0, 0, 0
         runs = []
 
@@ -293,12 +306,12 @@ def checks(metrics: dict, cycles: int) -> dict:
     def median(name):
         return metrics.get(name, {}).get("app_footprint_median_mib")
     out = {}
-    before, first, last = median("before-open"), median("large-settled-1"), median(f"large-settled-{cycles}")
+    unrun, first, last = median("closed-unrun"), median("large-settled-1"), median(f"large-settled-{cycles}")
     closed = median("closed")
     if cycles > 1 and first is not None and last is not None:
         out["repeated_large_runs_add_little"] = {"delta_mib": last - first, "pass": last - first <= 8}
-    if before is not None and closed is not None:
-        out["close_within_12_mib_of_before_open"] = {"delta_mib": closed - before, "pass": closed - before <= 12}
+    if unrun is not None and closed is not None:
+        out["close_within_12_mib_of_closed_unrun"] = {"delta_mib": closed - unrun, "pass": closed - unrun <= 12}
     return out
 
 
@@ -306,14 +319,14 @@ def report_lines(trials: list[dict]) -> list[str]:
     lines = ["", "## Commands run from replies", "",
              "App-only footprint medians (MiB). Checks are descriptive on a busy host. The app's idle footprint "
              "is bimodal, about 55 MiB apart. The benchmark window must stay uncovered.", "",
-             "| Build | Before open | Idle, nothing run | After first large run | While running with a child | After last large run | All finished | Tab closed |",
-             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+             "| Build | Before open | Idle, nothing run | Closed, nothing run | After first large run | While running with a child | After last large run | All finished | Tab closed |",
+             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
     for t in trials:
         if t.get("kind") != "commands":
             continue
         m = t.get("metrics", {})
         cycles = max([int(k.rsplit("-", 1)[1]) for k in m if k.startswith("large-settled-")] or [1])
-        names = ("before-open", "idle", "large-settled-1", "running-with-child", f"large-settled-{cycles}", "post", "closed")
+        names = ("before-open", "idle", "closed-unrun", "large-settled-1", "running-with-child", f"large-settled-{cycles}", "post", "closed")
         values = [m.get(name, {}).get("app_footprint_median_mib") for name in names]
         lines.append(f"| {t['build']} | " + " | ".join(f"{v:.2f}" if v is not None else "unavailable" for v in values) + " |")
         for name, check in t.get("checks", {}).items():

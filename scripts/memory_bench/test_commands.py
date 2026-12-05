@@ -73,10 +73,12 @@ class ProcessTest(unittest.TestCase):
 class ChecksTest(unittest.TestCase):
     def test_reports_whether_memory_settles(self):
         metrics = {name: {"app_footprint_median_mib": value} for name, value in
-                   (("before-open", 100.0), ("large-settled-1", 120.0), ("large-settled-3", 130.0), ("closed", 110.0))}
+                   (("closed-unrun", 100.0), ("large-settled-1", 120.0), ("large-settled-3", 130.0), ("closed", 110.0))}
         out = commands.checks(metrics, 3)
         self.assertEqual(out["repeated_large_runs_add_little"], {"delta_mib": 10.0, "pass": False})
-        self.assertEqual(out["close_within_12_mib_of_before_open"], {"delta_mib": 10.0, "pass": True})
+        self.assertEqual(out["close_within_12_mib_of_closed_unrun"], {"delta_mib": 10.0, "pass": True})
+        metrics["closed"]["app_footprint_median_mib"] = 113.0
+        self.assertFalse(commands.checks(metrics, 3)["close_within_12_mib_of_closed_unrun"]["pass"])
         self.assertEqual(commands.checks({}, 3), {})
 
 

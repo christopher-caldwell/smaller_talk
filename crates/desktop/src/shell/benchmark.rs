@@ -17,6 +17,39 @@ pub(super) struct State {
     frame_scheduled: bool,
     /// A browser command that needs the window; run on the next frame.
     browser_request: Option<Value>,
+    /// The window is still to be kept above other windows.
+    float_window: bool,
+}
+
+/// macOS stops drawing a covered window, which stalls a scenario that waits for frames.
+/// Keeps `window` above other apps' windows, on every space.
+#[cfg(target_os = "macos")]
+fn float_window(window: &Window) -> bool {
+    use objc2_app_kit::{NSFloatingWindowLevel, NSView, NSWindowCollectionBehavior};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return false;
+    };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return false;
+    };
+    // SAFETY: GPUI's window handle points at its live content NSView, and a view is
+    // only rendered on the main thread.
+    let view = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
+    let Some(window) = view.window() else {
+        return false;
+    };
+    window.setLevel(NSFloatingWindowLevel);
+    window.setCollectionBehavior(
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary,
+    );
+    true
+}
+
+#[cfg(not(target_os = "macos"))]
+fn float_window(_: &Window) -> bool {
+    false
 }
 
 impl ChatsView {
@@ -91,7 +124,11 @@ impl ChatsView {
     }
 
     pub(crate) fn attach_benchmark(&mut self, session: Session, cx: &mut Context<Self>) {
-        let Session { log, mut commands } = session;
+        let Session {
+            log,
+            mut commands,
+            keep_window_visible,
+        } = session;
         self.benchmark = Some(State {
             log,
             ready: false,
@@ -101,6 +138,7 @@ impl ChatsView {
             frame_pending: None,
             frame_scheduled: false,
             browser_request: None,
+            float_window: keep_window_visible,
         });
         cx.spawn(async move |this, cx| {
             while let Some(command) = commands.recv().await {
@@ -268,6 +306,13 @@ impl ChatsView {
     }
 
     pub(super) fn benchmark_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(benchmark) = self.benchmark.as_mut()
+            && std::mem::take(&mut benchmark.float_window)
+        {
+            benchmark
+                .log
+                .emit("window_kept_visible", json!({"ok":float_window(window)}));
+        }
         if let Some(request) = self
             .benchmark
             .as_mut()

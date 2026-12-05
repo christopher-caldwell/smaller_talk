@@ -39,6 +39,19 @@ fn reclaim_transcript_memory() -> std::time::Duration {
     started.elapsed()
 }
 
+/// A finished command's scrollback is a large, short-lived allocation.
+fn command_runner(
+    runtime: tokio::runtime::Handle,
+) -> smaller_talk_infrastructure::PtyCommandRunner {
+    let runner =
+        smaller_talk_infrastructure::PtyCommandRunner::new(runtime, startup::login_shell());
+    #[cfg(target_os = "macos")]
+    let runner = runner.when_released(|| {
+        reclaim_transcript_memory();
+    });
+    runner
+}
+
 actions!(
     smaller_talk,
     [
@@ -304,10 +317,7 @@ fn main() -> anyhow::Result<()> {
             "git".into(),
             "gh".into(),
         )),
-        runner: Arc::new(smaller_talk_infrastructure::PtyCommandRunner::new(
-            runtime.handle().clone(),
-            startup::login_shell(),
-        )),
+        runner: Arc::new(command_runner(runtime.handle().clone())),
         launch_folder: std::env::current_dir()?,
         chats,
         conversation,

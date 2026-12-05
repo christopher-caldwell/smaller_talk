@@ -54,6 +54,7 @@ pub struct PtyCommandRunner {
     environment: watch::Receiver<Option<Arc<Environment>>>,
     /// Taken by whoever starts the capture, so that it happens at most once.
     capture: Mutex<Option<watch::Sender<Option<Arc<Environment>>>>>,
+    released: Option<fn()>,
 }
 
 impl PtyCommandRunner {
@@ -67,6 +68,7 @@ impl PtyCommandRunner {
             shell,
             environment,
             capture: Mutex::new(Some(capture)),
+            released: None,
         }
     }
 
@@ -82,7 +84,15 @@ impl PtyCommandRunner {
             shell,
             environment,
             capture: Mutex::new(None),
+            released: None,
         }
+    }
+
+    /// Calls `released` after each run has freed its terminal and scrollback, on the
+    /// thread that freed them, so that the app can return that memory to the system.
+    pub fn when_released(mut self, released: fn()) -> Self {
+        self.released = Some(released);
+        self
     }
 }
 
@@ -115,11 +125,15 @@ impl CommandRunner for PtyCommandRunner {
             request,
             process: process.clone(),
         };
+        let released = self.released;
         self.runtime.spawn(async move {
             let (status, text) = match run.drive(commands, &events).await {
                 Ok(done) => done,
                 Err(error) => (RunStatus::Failed(error), String::new()),
             };
+            if let Some(released) = released {
+                released();
+            }
             let _ = events.send(RunEvent::Exited { status, text });
         });
         RunHandle::new(Arc::new(Control { control, process }))

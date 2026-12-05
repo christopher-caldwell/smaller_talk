@@ -159,11 +159,16 @@ remains, a stopped result is sent only on request, and every result is stored wi
 the size limit and answered by the Codex playback fixture.
 
 The report adds a table of app footprint and two descriptive checks: repeated large
-runs add at most 8 MiB, and closing the reply's tab returns to within 12 MiB of a
-"before open" sample taken in the same window state. The app's idle footprint is
-bimodal, about 55 MiB apart, so either check can be moved by that alone. Keep the
-benchmark window uncovered: macOS stops drawing a covered window, and the scenario
-waits for drawn frames.
+runs add at most 8 MiB, and closing the reply's tab after the runs returns to within
+12 MiB of closing it with nothing run. The second baseline is not the never-opened
+"before open" sample because opening a first reply keeps about 15 MiB on its own.
+The app's idle footprint is bimodal, about 55 MiB apart, so either check can be moved
+by that alone. `footprint` and `vmmap` list the Rust allocator's pages as
+`IOAccelerator`, whose memory tag mimalloc uses by default.
+
+macOS draws no frames for a covered window and the scenario waits for them, so it
+keeps the benchmark window above other apps' windows. This cannot reach another
+app's full-screen space: stay on a desktop space while it runs.
 
 ## Original interactive workflow
 

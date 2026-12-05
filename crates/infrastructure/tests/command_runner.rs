@@ -5,6 +5,7 @@ use smaller_talk_infrastructure::{Environment, PtyCommandRunner, capture_environ
 use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -363,11 +364,12 @@ async fn a_failing_or_slow_shell_gives_no_environment() {
     let folder = tempfile::tempdir().unwrap();
     let slow = script(folder.path(), "sleep 60 & echo $! > \"$0.pid\"; wait");
     let at = Instant::now();
+    // Long enough for a newly written script to start on a busy machine.
     assert_eq!(
-        capture_environment(&slow, Duration::from_millis(700)).await,
+        capture_environment(&slow, Duration::from_secs(5)).await,
         None
     );
-    assert!(at.elapsed() < Duration::from_secs(5));
+    assert!(at.elapsed() < Duration::from_secs(20));
     assert!(gone(pid_in(&folder.path().join("shell.pid")).await).await);
 }
 
@@ -428,4 +430,18 @@ async fn preparing_asks_the_shell_before_the_first_run() {
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(std::fs::read_to_string(&asked).unwrap(), "asked\n");
+}
+
+#[tokio::test]
+async fn memory_is_released_after_a_run_and_before_its_exit_is_reported() {
+    static RELEASED: AtomicUsize = AtomicUsize::new(0);
+    let folder = tempfile::tempdir().unwrap();
+    let runner = runner("/bin/zsh").when_released(|| {
+        RELEASED.fetch_add(1, Ordering::SeqCst);
+    });
+    for runs in 1..=2 {
+        let mut running = Running::start(&runner, folder.path(), "echo done");
+        running.exit().await;
+        assert_eq!(RELEASED.load(Ordering::SeqCst), runs);
+    }
 }

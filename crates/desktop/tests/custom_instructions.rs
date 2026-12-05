@@ -254,6 +254,239 @@ async fn failed_snapshot_recording_rolls_back_the_user_message_before_execution(
     assert!(agent.requests.lock().unwrap().is_empty());
 }
 
+/// A turn's snapshot as stored before the app had instructions of its own.
+const SNAPSHOT_WITHOUT_APP: &str =
+    r#"{"version":1,"global":"g","project":"","project_id":null,"text":"t","fingerprint":"f"}"#;
+
+/// A chat whose one user message carries [`SNAPSHOT_WITHOUT_APP`], and that message.
+async fn message_recorded_without_app(
+    db: &Arc<SqliteChatStore>,
+    folder: &std::path::Path,
+) -> (Uuid, Uuid) {
+    let agent = Arc::new(Agent::default());
+    let service = ConversationService::new(
+        db.clone(),
+        db.clone(),
+        db.clone(),
+        db.clone(),
+        agent.clone(),
+        folder.into(),
+    )
+    .with_instructions(instruction_service(db), db.clone());
+    let chat = ChatService::new(db.clone(), db.clone())
+        .create_empty_chat()
+        .await
+        .unwrap()
+        .id;
+    agent.fail.store(true, Ordering::SeqCst);
+    assert!(send(&service, chat, None).await.is_err());
+    let message = db.list_messages(chat).await.unwrap()[0].id;
+    let changed = sqlx::query("UPDATE turns SET instructions = ?")
+        .bind(SNAPSHOT_WITHOUT_APP)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    (chat, message)
+}
+
+fn recorded_without_app() -> InstructionSnapshot {
+    InstructionSnapshot {
+        version: 1,
+        global: "g".into(),
+        text: "t".into(),
+        fingerprint: Some("f".into()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_snapshot_stored_without_app_instructions_still_loads() {
+    let (temp, db) = database().await;
+    let (chat, message) = message_recorded_without_app(&db, temp.path()).await;
+    let instructions = instruction_service(&db);
+    assert_eq!(
+        db.message_instructions(chat, message).await.unwrap(),
+        Some(recorded_without_app())
+    );
+    assert_eq!(
+        instructions.for_message(chat, message).await.unwrap(),
+        Some(recorded_without_app())
+    );
+    assert_eq!(
+        instructions.for_retry(chat, message).await.unwrap(),
+        recorded_without_app()
+    );
+}
+
+#[tokio::test]
+async fn retrying_such_a_message_with_the_run_button_on_adds_the_guidance() {
+    let (temp, db) = database().await;
+    let (chat, message) = message_recorded_without_app(&db, temp.path()).await;
+    db.save_app_settings(&AppSettings {
+        run_commands_enabled: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let retried = instruction_service(&db)
+        .for_retry(chat, message)
+        .await
+        .unwrap();
+    assert_eq!(retried.app, RUN_BUTTON_GUIDANCE);
+    assert_eq!(retried.text, format!("{RUN_BUTTON_GUIDANCE}t"));
+    assert_eq!(retried.global, "g");
+    assert!(retried.fingerprint.is_some());
+    assert_ne!(retried.fingerprint, recorded_without_app().fingerprint);
+}
+
+#[tokio::test]
+async fn the_run_button_setting_adds_guidance_apart_from_the_saved_preferences() {
+    let (temp, db) = database().await;
+    let instructions = instruction_service(&db);
+    let agent = Arc::new(Agent::default());
+    let service = ConversationService::new(
+        db.clone(),
+        db.clone(),
+        db.clone(),
+        db.clone(),
+        agent.clone(),
+        temp.path().into(),
+    )
+    .with_workspace(db.clone(), db.clone())
+    .with_settings(db.clone())
+    .with_instructions(instructions.clone(), db.clone());
+    let chat = ChatService::new(db.clone(), db.clone())
+        .create_empty_chat()
+        .await
+        .unwrap()
+        .id;
+    let mut settings = AppSettings::default();
+    db.save_app_settings(&settings).await.unwrap();
+    // Off: nothing is added, and there is nothing to fingerprint.
+    send(&service, chat, None).await.unwrap();
+    send(&service, chat, None).await.unwrap();
+    // On: a new session, then reused.
+    settings.run_commands_enabled = true;
+    db.save_app_settings(&settings).await.unwrap();
+    send(&service, chat, None).await.unwrap();
+    send(&service, chat, None).await.unwrap();
+    // Beside saved preferences, which stay as the user wrote them.
+    settings.instructions = custom("Be brief.");
+    db.save_app_settings(&settings).await.unwrap();
+    send(&service, chat, None).await.unwrap();
+    // Off again: exactly what the preferences alone compose to.
+    settings.run_commands_enabled = false;
+    db.save_app_settings(&settings).await.unwrap();
+    send(&service, chat, None).await.unwrap();
+    {
+        let requests = agent.requests.lock().unwrap();
+        let sent: Vec<_> = requests.iter().map(|r| &r.instructions).collect();
+        assert_eq!((sent[0].text.as_str(), &sent[0].fingerprint), ("", &None));
+        assert_eq!(sent[2].text, RUN_BUTTON_GUIDANCE);
+        assert!(sent[2].fingerprint.is_some());
+        assert!(sent[2].global.is_empty());
+        assert!(sent[4].text.starts_with(RUN_BUTTON_GUIDANCE));
+        assert!(sent[4].text.ends_with("## Global preferences\nBe brief.\n"));
+        assert_eq!(sent[4].global, "Be brief.");
+        assert_ne!(sent[4].fingerprint, sent[2].fingerprint);
+        let alone = compose_instructions(&settings.instructions, &Default::default(), None);
+        assert_eq!(sent[5], &alone);
+        assert!(!alone.text.contains("Run button"));
+        let resumed: Vec<_> = requests.iter().map(|r| r.binding.is_some()).collect();
+        assert_eq!(resumed, [false, true, false, true, false, false]);
+    }
+    assert_eq!(
+        db.app_settings().await.unwrap().instructions,
+        custom("Be brief.")
+    );
+}
+
+#[tokio::test]
+async fn a_retry_keeps_its_preferences_and_follows_the_run_button_setting() {
+    let (temp, db) = database().await;
+    let agent = Arc::new(Agent::default());
+    let service = ConversationService::new(
+        db.clone(),
+        db.clone(),
+        db.clone(),
+        db.clone(),
+        agent.clone(),
+        temp.path().into(),
+    )
+    .with_settings(db.clone())
+    .with_instructions(instruction_service(&db), db.clone());
+    let chat = ChatService::new(db.clone(), db.clone())
+        .create_empty_chat()
+        .await
+        .unwrap()
+        .id;
+    let mut settings = AppSettings {
+        instructions: custom("Original preference"),
+        run_commands_enabled: true,
+        ..Default::default()
+    };
+    db.save_app_settings(&settings).await.unwrap();
+    agent.fail.store(true, Ordering::SeqCst);
+    assert!(send(&service, chat, None).await.is_err());
+    let failed = db.list_messages(chat).await.unwrap().last().unwrap().id;
+    settings.instructions = custom("Later preference");
+    for enabled in [false, true] {
+        settings.run_commands_enabled = enabled;
+        db.save_app_settings(&settings).await.unwrap();
+        send(&service, chat, Some(failed)).await.unwrap();
+    }
+    let requests = agent.requests.lock().unwrap();
+    let [first, off, on] = &requests[..] else {
+        panic!("three attempts");
+    };
+    assert!(first.instructions.text.starts_with(RUN_BUTTON_GUIDANCE));
+    assert!(!off.instructions.text.contains("Run button"));
+    assert!(off.instructions.text.contains("Original preference"));
+    assert_ne!(off.instructions.fingerprint, first.instructions.fingerprint);
+    assert_eq!(on.instructions, first.instructions);
+}
+
+#[tokio::test]
+async fn a_new_message_follows_a_reply_stamped_at_or_after_the_present() {
+    let (temp, db) = database().await;
+    let agent = Arc::new(Agent::default());
+    let service = ConversationService::new(
+        db.clone(),
+        db.clone(),
+        db.clone(),
+        db.clone(),
+        agent.clone(),
+        temp.path().into(),
+    );
+    let chat = ChatService::new(db.clone(), db.clone())
+        .create_empty_chat()
+        .await
+        .unwrap()
+        .id;
+    // A reply is stamped after its prompt, so a quick next message can share its
+    // millisecond. A reply further ahead makes that certain.
+    let reply = db
+        .append_message(NewMessage {
+            id: Uuid::new_v4(),
+            chat_id: chat,
+            role: MessageRole::Assistant,
+            body: "Earlier reply".into(),
+            created_at: std::time::SystemTime::now()
+                .checked_add(std::time::Duration::from_secs(60))
+                .unwrap()
+                .into(),
+        })
+        .await
+        .unwrap();
+    agent.fail.store(true, Ordering::SeqCst);
+    assert!(send(&service, chat, None).await.is_err());
+    let messages = db.list_messages(chat).await.unwrap();
+    assert_eq!(messages[0].id, reply.id);
+    assert_eq!(messages[1].role, MessageRole::User);
+    assert!(messages[1].created_at > reply.created_at);
+}
+
 #[tokio::test]
 #[ignore = "Requires authenticated Codex and Claude CLIs; set SMALLER_TALK_LIVE=1"]
 async fn authenticated_instructions_resume_edit_clear_and_plan_both_providers() {

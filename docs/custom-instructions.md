@@ -18,7 +18,9 @@ Instructions are separate from the user prompt and saved transcript:
 
 The exact composed snapshot is committed with the turn before provider execution. New user messages and attachment links are recorded in that same database transaction. A persistence failure prevents provider execution. The **Instructions** action beneath a sent user message opens its read-only snapshot, including instructions for an accepted steering message's parent turn. Older turns are identified as having no historical instruction snapshot.
 
-Queued messages resolve the latest saved instructions when dispatched. An active response and its accepted steering retain the original snapshot. Retrying a failed turn uses that turn's original snapshot, including after later preference edits.
+While the [Run button](run-code-blocks.md#what-the-agent-is-told) is on, a short section of the app's own precedes the preferences. It is part of the snapshot and its fingerprint but not of the saved instructions.
+
+Queued messages resolve the latest saved instructions when dispatched. An active response and its accepted steering retain the original snapshot. Retrying a failed turn uses that turn's original preferences, including after later edits; the Run button section follows the current setting.
 
 A fingerprint of the effective text controls native-session reuse. Unchanged text reuses the session. An effective edit, enabling instructions, or clearing them starts a new native session with the existing saved-conversation handoff. Visible history and attachment references transfer; hidden reasoning and native tool state do not. This avoids stale appended instructions surviving a resume. Editing disabled text does not reset a session. There is no repository-file scanning or provider configuration rewriting.
 

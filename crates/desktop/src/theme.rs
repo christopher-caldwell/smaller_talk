@@ -241,6 +241,8 @@ impl gpui::AssetSource for Icons {
             "panes" => include_bytes!("../assets/icons/panes.svg"),
             "split-right" => include_bytes!("../assets/icons/split-right.svg"),
             "split-down" => include_bytes!("../assets/icons/split-down.svg"),
+            "play" => include_bytes!("../assets/icons/play.svg"),
+            "stop" => include_bytes!("../assets/icons/stop.svg"),
             _ => return Ok(None),
         };
         Ok(Some(std::borrow::Cow::Borrowed(bytes)))

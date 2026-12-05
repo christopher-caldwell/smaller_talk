@@ -1,6 +1,10 @@
 //! Drives existing UI handlers and records semantic events only in explicit benchmark mode.
 use super::*;
-use crate::benchmark::{EventLog, Session};
+use crate::{
+    benchmark::{EventLog, Session},
+    markdown::parse_markdown,
+    run::{Candidate, candidates},
+};
 use serde_json::{Value, json};
 
 pub(super) struct State {
@@ -13,6 +17,39 @@ pub(super) struct State {
     frame_scheduled: bool,
     /// A browser command that needs the window; run on the next frame.
     browser_request: Option<Value>,
+    /// The window is still to be kept above other windows.
+    float_window: bool,
+}
+
+/// macOS stops drawing a covered window, which stalls a scenario that waits for frames.
+/// Keeps `window` above other apps' windows, on every space.
+#[cfg(target_os = "macos")]
+fn float_window(window: &Window) -> bool {
+    use objc2_app_kit::{NSFloatingWindowLevel, NSView, NSWindowCollectionBehavior};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return false;
+    };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return false;
+    };
+    // SAFETY: GPUI's window handle points at its live content NSView, and a view is
+    // only rendered on the main thread.
+    let view = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
+    let Some(window) = view.window() else {
+        return false;
+    };
+    window.setLevel(NSFloatingWindowLevel);
+    window.setCollectionBehavior(
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary,
+    );
+    true
+}
+
+#[cfg(not(target_os = "macos"))]
+fn float_window(_: &Window) -> bool {
+    false
 }
 
 impl ChatsView {
@@ -37,8 +74,61 @@ impl ChatsView {
         }
     }
 
+    /// Command run milestones, for the commands scenario.
+    pub(super) fn benchmark_command_event(&self, chat: Uuid, event: &str, detail: Value) {
+        if let Some(benchmark) = &self.benchmark {
+            benchmark.log.emit(
+                &format!("command_{event}"),
+                json!({"chat_id":chat.to_string(),"detail":detail}),
+            );
+        }
+    }
+
+    /// The `index`th command block of the replies in the active chat.
+    fn benchmark_candidate(&self, index: usize) -> Option<(Uuid, Candidate)> {
+        let chat = self.panes.active()?;
+        let candidate = self
+            .states
+            .get(&chat)?
+            .messages
+            .iter()
+            .filter(|m| m.role == MessageRole::Assistant)
+            .flat_map(|m| candidates(m.id, &parse_markdown(&m.body)))
+            .nth(index)?;
+        Some((chat, candidate))
+    }
+
+    /// Press Run, Stop or Send to chat on a command block, for the commands scenario.
+    fn benchmark_run_command(&mut self, command: &Value, cx: &mut Context<Self>) {
+        let index = command["index"].as_u64().unwrap_or(0) as usize;
+        let accepted = match self.benchmark_candidate(index) {
+            None => false,
+            Some((chat, candidate)) => {
+                let key = candidate.key;
+                match command["command"].as_str() {
+                    Some("run_command") => self.run_command(chat, &candidate, cx),
+                    Some("stop_command") => self.stop_command(chat, key, cx),
+                    _ => self.send_result(chat, key, cx),
+                }
+                self.states
+                    .get(&chat)
+                    .is_some_and(|s| s.runs.contains_key(&key))
+            }
+        };
+        if !accepted && let Some(benchmark) = &self.benchmark {
+            benchmark.log.emit(
+                "error",
+                json!({"message":"no such benchmark command","request":command["id"]}),
+            );
+        }
+    }
+
     pub(crate) fn attach_benchmark(&mut self, session: Session, cx: &mut Context<Self>) {
-        let Session { log, mut commands } = session;
+        let Session {
+            log,
+            mut commands,
+            keep_window_visible,
+        } = session;
         self.benchmark = Some(State {
             log,
             ready: false,
@@ -48,6 +138,7 @@ impl ChatsView {
             frame_pending: None,
             frame_scheduled: false,
             browser_request: None,
+            float_window: keep_window_visible,
         });
         cx.spawn(async move |this, cx| {
             while let Some(command) = commands.recv().await {
@@ -112,6 +203,9 @@ impl ChatsView {
                 }
                 self.benchmark.as_mut().unwrap().frame_pending =
                     Some(json!({"request":request,"action":"close"}));
+            }
+            Some("run_command" | "stop_command" | "send_result") => {
+                self.benchmark_run_command(&command, cx);
             }
             Some("browser_open" | "browser_close") => {
                 benchmark.browser_request = Some(command);
@@ -212,6 +306,13 @@ impl ChatsView {
     }
 
     pub(super) fn benchmark_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(benchmark) = self.benchmark.as_mut()
+            && std::mem::take(&mut benchmark.float_window)
+        {
+            benchmark
+                .log
+                .emit("window_kept_visible", json!({"ok":float_window(window)}));
+        }
         if let Some(request) = self
             .benchmark
             .as_mut()

@@ -29,6 +29,8 @@ impl EventLog {
 pub struct Session {
     pub log: Arc<EventLog>,
     pub commands: mpsc::UnboundedReceiver<Value>,
+    /// Keep the window above other apps' windows, so that it goes on drawing.
+    pub keep_window_visible: bool,
 }
 
 impl Session {
@@ -72,6 +74,10 @@ impl Session {
             }
             let _ = sender.send(json!({"command":"quit"}));
         });
-        Ok(Self { log, commands })
+        Ok(Self {
+            log,
+            commands,
+            keep_window_visible: config["keep_window_visible"] == true,
+        })
     }
 }

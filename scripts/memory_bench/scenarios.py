@@ -455,6 +455,11 @@ def paired_comparison(trials: list[dict], seed: int) -> dict:
             "verdict": "not_assessed", "note": "All attempts retained. Incomplete pairs excluded explicitly; fewer than five pairs have no interval. Bootstrap intervals are exploratory, not release gates."}
 
 
+def single_scenario(args) -> str | None:
+    """The one feature scenario asked for in place of playback and live runs."""
+    return next((name for name in ("browser", "commands") if getattr(args, name, False)), None)
+
+
 def suite_report(base: Path, trials: list[dict], args, metadata: dict):
     groups = {}
     for trial_result in trials:
@@ -485,7 +490,10 @@ def suite_report(base: Path, trials: list[dict], args, metadata: dict):
     if any(t.get("kind") == "browser" for t in trials):
         from .browser import report_lines
         lines.extend(report_lines(trials))
-    if args.cycles and not getattr(args, "browser", False):
+    if any(t.get("kind") == "commands" for t in trials):
+        from .commands import report_lines as command_report_lines
+        lines.extend(command_report_lines(trials))
+    if args.cycles and not single_scenario(args):
         lines.extend(["", "App-only fixed-history cycles (footprint MiB, median of run summaries):", "",
                       "| Build | App before history, closed | App history sampled max | App closed after first cycle | App closed after last cycle |",
                       "| --- | ---: | ---: | ---: | ---: |"])
@@ -566,8 +574,8 @@ def run(args) -> int:
                 "source_status": command_metadata(["git", "status", "--porcelain"], repo),
                 "offline": args.offline, "repeat_count": args.repeats, "interval_s": args.interval,
                 "settle_s": args.settle_seconds, "retention_cycles": args.cycles,
-                "browser": getattr(args, "browser", False),
-                "expected_attempts": (1 if getattr(args, "browser", False) else args.repeats + int(not args.offline))
+                "browser": getattr(args, "browser", False), "commands": getattr(args, "commands", False),
+                "expected_attempts": (1 if single_scenario(args) else args.repeats + int(not args.offline))
                                      * (2 if args.baseline_binary else 1),
                 "framework_files_sha256": {str(path.relative_to(repo)): file_sha256(path)
                     for path in [*sorted((repo / "scripts/memory_bench").glob("*.py")),
@@ -614,17 +622,26 @@ def run(args) -> int:
             print(f"  {directory.name}: {result['reason']}", flush=True)
             return result
     try:
-        if getattr(args, "browser", False):
-            from .browser import trial as browser_trial
-            if args.browser_cycles < 1 or args.browser_annotations < 1 or args.webkit_exit_wait <= 0:
-                raise ValueError("Use positive browser cycles, annotations, and WebKit exit wait")
+        if kind := single_scenario(args):
+            if kind == "browser":
+                from .browser import trial as browser_trial
+                if args.browser_cycles < 1 or args.browser_annotations < 1 or args.webkit_exit_wait <= 0:
+                    raise ValueError("Use positive browser cycles, annotations, and WebKit exit wait")
+                def feature_trial(directory, build):
+                    return browser_trial(directory, binaries[build], args, prompt, response, build)
+            else:
+                from .commands import trial as commands_trial
+                if args.command_cycles < 1:
+                    raise ValueError("Use a positive number of command cycles")
+                def feature_trial(directory, build):
+                    return commands_trial(directory, binaries[build], args, build)
             for build in binaries:
-                directory = base / f"browser-{build}"
+                directory = base / f"{kind}-{build}"
                 try:
-                    trials.append(browser_trial(directory, binaries[build], args, prompt, response, build))
+                    trials.append(feature_trial(directory, build))
                 except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
                     directory.mkdir(exist_ok=True)
-                    failed = {"kind": "browser", "build": build, "pair": 0, "directory": str(directory),
+                    failed = {"kind": kind, "build": build, "pair": 0, "directory": str(directory),
                               "outcome": "harness_invalid", "reason": f"Preparation/finalization failed: {error}"}
                     write_json(directory / "trial.json", failed)
                     trials.append(failed)

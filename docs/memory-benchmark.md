@@ -141,6 +141,35 @@ handler, calling the annotation API, synthesizing clicks and Enter); the run fai
 the sent message contains its text or an extra comment.
 `--browser-cycles` and `--browser-annotations` shorten the run for debugging.
 
+## Commands run from replies
+
+Run the Run button scenario on its own with:
+
+```sh
+just bench --commands
+```
+
+It runs one playback-backed launch per build and skips the history trials. The app
+opens a seeded reply and runs its commands through the same handlers as the Run,
+Stop and Send to chat buttons: a short command, a command that prints 100,000 lines,
+and a command with a background child that is stopped while running. The large
+command is then run again until it has run `--command-cycles` times (default 3). The
+run fails unless the stopped command's shell and child have exited, no owned process
+remains, a stopped result is sent only on request, and every result is stored within
+the size limit and answered by the Codex playback fixture.
+
+The report adds a table of app footprint and two descriptive checks: repeated large
+runs add at most 8 MiB, and closing the reply's tab after the runs returns to within
+12 MiB of closing it with nothing run. The second baseline is not the never-opened
+"before open" sample because opening a first reply keeps about 15 MiB on its own.
+The app's idle footprint is bimodal, about 55 MiB apart, so either check can be moved
+by that alone. `footprint` and `vmmap` list the Rust allocator's pages as
+`IOAccelerator`, whose memory tag mimalloc uses by default.
+
+macOS draws no frames for a covered window and the scenario waits for them, so it
+keeps the benchmark window above other apps' windows. This cannot reach another
+app's full-screen space: stay on a desktop space while it runs.
+
 ## Original interactive workflow
 
 ```sh

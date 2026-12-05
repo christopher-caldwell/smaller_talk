@@ -323,6 +323,10 @@ pub(crate) fn outgoing(text: &str, annotations: &[Annotation]) -> (String, Vec<A
 /// Split a stored user message into the text the user typed and the number of browser
 /// comments appended to it. The transcript shows the text and a chip, not the block.
 pub(crate) fn split_comments(body: &str) -> (&str, usize) {
+    // A command result quotes terminal output, which may look like anything.
+    if crate::run::parse_result(body).is_some() {
+        return (body, 0);
+    }
     let marker = format!("{HEADING}\n\n## User Comment ");
     let start = if body.starts_with(&marker) {
         Some(0)

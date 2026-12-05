@@ -544,7 +544,11 @@ impl ChatsView {
             let id = entry.id;
             let sending = matches!(entry.state.as_str(), "dispatching" | "steering");
             let uncertain = entry.state == "uncertain";
-            let text = crate::browser::split_comments(&entry.draft.text).0;
+            let result = crate::run::parse_result(&entry.draft.text).map(|r| r.label());
+            let text = match &result {
+                Some(label) => label,
+                None => crate::browser::split_comments(&entry.draft.text).0,
+            };
             let preview = if text.trim().is_empty() {
                 entry
                     .draft

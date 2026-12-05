@@ -353,10 +353,13 @@ impl ChatsView {
         let Some(mut message) = self.states[&chat].messages.get(index).cloned() else {
             return div().into_any_element();
         };
-        let comments = if message.role == MessageRole::User {
-            crate::browser::split_comments(&message.body).1
+        let (comments, result) = if message.role == MessageRole::User {
+            (
+                crate::browser::split_comments(&message.body).1,
+                crate::run::parse_result(&message.body).map(|r| r.label()),
+            )
         } else {
-            0
+            (0, None)
         };
         message.body = self.displayed_response_body(&message);
         let files = self.states[&chat]
@@ -390,16 +393,22 @@ impl ChatsView {
                         .child(content),
                 )
             });
-            if comments > 0 {
+            let chip = result.or_else(|| {
+                (comments > 0).then(|| crate::browser::annotation_count_label(comments))
+            });
+            if let Some(chip) = chip {
                 body = body.child(
                     div()
+                        .max_w(px(650.))
+                        .min_w(px(0.))
+                        .truncate()
                         .px_2()
                         .py_1()
                         .rounded_md()
                         .bg(rgb(PANEL_HOVER))
                         .text_size(px(12.))
                         .text_color(rgb(MUTED))
-                        .child(crate::browser::annotation_count_label(comments)),
+                        .child(chip),
                 );
             }
             let message_id = message.id;
@@ -807,6 +816,7 @@ impl ChatsView {
             .expect("chat exists")
             .markdown
             .get_or_parse(message, body);
+        let runs = self.run_blocks(chat, message, &blocks);
         let mut content = div().w_full().min_w(px(0.)).flex().flex_col();
         // Numbers selectable blocks in the order `selection::segments` lists them.
         let mut selectable = 0;
@@ -820,11 +830,21 @@ impl ChatsView {
                 (Some(MarkdownBlockKind::Quote), MarkdownBlockKind::Quote) => 4.,
                 _ => 10.,
             };
+            let run = runs.iter().find(|(at, _)| *at == index).map(|(_, run)| run);
             content = content.child(div().w_full().min_w(px(0.)).mt(px(gap)).child(
-                self.render_block(chat, message, index, &mut selectable, block, window, cx),
+                self.render_block(
+                    chat,
+                    message,
+                    index,
+                    &mut selectable,
+                    block,
+                    run,
+                    window,
+                    cx,
+                ),
             ));
         }
-        content
+        content.children(self.render_hidden_runs(chat, message, &runs, window, cx))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -835,6 +855,7 @@ impl ChatsView {
         index: usize,
         selectable: &mut usize,
         block: &MarkdownBlock,
+        run: Option<&crate::shell::RunBlock>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -983,6 +1004,9 @@ impl ChatsView {
                     .entry((message, index))
                     .or_default()
                     .clone();
+                let run_button = run.and_then(|run| self.render_run_button(chat, run, cx));
+                let run_panel =
+                    run.and_then(|run| self.render_run_panel(chat, run.candidate.key, window, cx));
                 div()
                     .w_full()
                     .min_w(px(0.))
@@ -1005,38 +1029,41 @@ impl ChatsView {
                                 },
                             ))
                             .child(
-                                compact_button(
-                                    element_id("copy-code", format!("{message}:{index}")),
-                                    if copied { "✓ Copied" } else { "Copy" },
-                                )
-                                .text_size(px(12.))
-                                .text_color(rgb(MUTED))
-                                .py_0()
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                            source.clone(),
-                                        ));
-                                        if let Some(state) = this.states.get_mut(&chat) {
-                                            state.copied_code = Some((message, index));
-                                        }
-                                        cx.notify();
-                                        cx.spawn(async move |this, cx| {
-                                            cx.background_executor()
-                                                .timer(std::time::Duration::from_secs(2))
-                                                .await;
-                                            let _ = this.update(cx, |this, cx| {
-                                                if let Some(state) = this.states.get_mut(&chat)
-                                                    && state.copied_code == Some((message, index))
-                                                {
-                                                    state.copied_code = None;
-                                                }
-                                                cx.notify();
-                                            });
-                                        })
-                                        .detach();
-                                    },
-                                )),
+                                crate::theme::row().gap_1().children(run_button).child(
+                                    compact_button(
+                                        element_id("copy-code", format!("{message}:{index}")),
+                                        if copied { "✓ Copied" } else { "Copy" },
+                                    )
+                                    .text_size(px(12.))
+                                    .text_color(rgb(MUTED))
+                                    .py_0()
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                                source.clone(),
+                                            ));
+                                            if let Some(state) = this.states.get_mut(&chat) {
+                                                state.copied_code = Some((message, index));
+                                            }
+                                            cx.notify();
+                                            cx.spawn(async move |this, cx| {
+                                                cx.background_executor()
+                                                    .timer(std::time::Duration::from_secs(2))
+                                                    .await;
+                                                let _ = this.update(cx, |this, cx| {
+                                                    if let Some(state) = this.states.get_mut(&chat)
+                                                        && state.copied_code
+                                                            == Some((message, index))
+                                                    {
+                                                        state.copied_code = None;
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .detach();
+                                        },
+                                    )),
+                                ),
                             ),
                     )
                     .child(
@@ -1056,6 +1083,7 @@ impl ChatsView {
                                 .child(text),
                         ),
                     )
+                    .children(run_panel)
                     .into_any_element()
             }
             kind => {

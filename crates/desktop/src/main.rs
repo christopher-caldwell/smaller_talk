@@ -4,6 +4,7 @@ mod composer;
 mod interactions;
 mod markdown;
 mod rich_text;
+mod run;
 mod selection;
 mod shell;
 mod startup;
@@ -36,6 +37,19 @@ fn reclaim_transcript_memory() -> std::time::Duration {
     // time. It returns only unused pages and preserves all live allocations.
     unsafe { libmimalloc_sys::mi_collect(true) };
     started.elapsed()
+}
+
+/// A finished command's scrollback is a large, short-lived allocation.
+fn command_runner(
+    runtime: tokio::runtime::Handle,
+) -> smaller_talk_infrastructure::PtyCommandRunner {
+    let runner =
+        smaller_talk_infrastructure::PtyCommandRunner::new(runtime, startup::login_shell());
+    #[cfg(target_os = "macos")]
+    let runner = runner.when_released(|| {
+        reclaim_transcript_memory();
+    });
+    runner
 }
 
 actions!(
@@ -303,6 +317,7 @@ fn main() -> anyhow::Result<()> {
             "git".into(),
             "gh".into(),
         )),
+        runner: Arc::new(command_runner(runtime.handle().clone())),
         launch_folder: std::env::current_dir()?,
         chats,
         conversation,
@@ -364,7 +379,11 @@ fn main() -> anyhow::Result<()> {
         cx.set_global(Root(view));
         let root = cx.global::<Root>().0.clone();
         cx.on_app_quit(move |cx| {
-            let receiver = root.update(cx, |view, cx| view.persist_all(cx));
+            let receiver = root.update(cx, |view, cx| {
+                // First, and at once: nothing else ends them with the app.
+                view.kill_commands();
+                view.persist_all(cx)
+            });
             async move {
                 let _ = receiver.await;
             }

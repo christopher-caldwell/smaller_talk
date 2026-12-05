@@ -82,6 +82,14 @@ pub enum SaveProjectInstructionsError {
     Storage(#[from] PersistenceError),
 }
 
+/// What the agent is told while the user can run the shell blocks of a reply.
+pub const RUN_BUTTON_GUIDANCE: &str = "## Smaller Talk Run button\n\
+The user can run a shell code block (marked `bash`, `sh`, `zsh` or `shell`) from your \
+reply with a Run button, and the output comes back to you. When you give them a command to run, put one command in its own block \
+and prefer one that needs no interaction: pass IDs and explicit flags, and avoid pickers \
+and pagers. A plain yes/no confirmation is fine; do not add force or auto-confirm flags to \
+skip it unless the user asked.\n\n";
+
 pub struct InstructionService {
     queries: Arc<dyn InstructionQueries>,
     writes: Arc<dyn InstructionWrites>,
@@ -133,7 +141,8 @@ impl InstructionService {
         &self,
         project: Option<Uuid>,
     ) -> Result<InstructionSnapshot, ResolveInstructionsError> {
-        let global = self.settings.app_settings().await?.instructions;
+        let settings = self.settings.app_settings().await?;
+        let global = settings.instructions;
         let local = match project {
             Some(id) => self.project(id).await?,
             None => CustomInstructions::default(),
@@ -141,7 +150,10 @@ impl InstructionService {
         if !global.is_valid() || !local.is_valid() {
             return Err(ResolveInstructionsError::InvalidInstructions);
         }
-        Ok(compose_instructions(&global, &local, project))
+        Ok(with_app_guidance(
+            compose_instructions(&global, &local, project),
+            settings.run_commands_enabled,
+        ))
     }
 
     pub async fn for_retry(
@@ -149,11 +161,14 @@ impl InstructionService {
         chat: Uuid,
         message: Uuid,
     ) -> Result<InstructionSnapshot, RetryInstructionsError> {
-        Ok(self
+        let original = self
             .queries
             .message_instructions(chat, message)
             .await?
-            .unwrap_or_default())
+            .unwrap_or_default();
+        // The preferences are the original ones; whether there is a Run button is not.
+        let run_commands = self.settings.app_settings().await?.run_commands_enabled;
+        Ok(with_app_guidance(original, run_commands))
     }
 
     pub async fn for_message(
@@ -182,16 +197,44 @@ pub fn compose_instructions(
             text.push_str(&format!("\n## Project preferences\n{project}\n"));
         }
     }
-    let fingerprint = (!text.is_empty())
-        .then(|| format!("{:x}", Sha256::digest(format!("instructions-v1\n{text}"))));
+    let fingerprint = fingerprint(&text);
     InstructionSnapshot {
         version: 1,
         global,
         project,
         project_id: project_id.map(|id| id.to_string()),
+        app: String::new(),
         text,
         fingerprint,
     }
+}
+
+/// A native session is reused only by turns whose instructions have the same fingerprint.
+fn fingerprint(text: &str) -> Option<String> {
+    (!text.is_empty()).then(|| format!("{:x}", Sha256::digest(format!("instructions-v1\n{text}"))))
+}
+
+/// Make the app's own part of `snapshot` match the settings, leaving the saved preferences
+/// as they are. [`compose_instructions`], which the settings preview shows, has none.
+fn with_app_guidance(mut snapshot: InstructionSnapshot, run_commands: bool) -> InstructionSnapshot {
+    let app = if run_commands {
+        RUN_BUTTON_GUIDANCE
+    } else {
+        ""
+    };
+    if snapshot.app == app {
+        return snapshot;
+    }
+    let preferences = snapshot
+        .text
+        .strip_prefix(&snapshot.app)
+        .unwrap_or(&snapshot.text);
+    snapshot.text = format!("{app}{preferences}");
+    snapshot.app = app.into();
+    snapshot.fingerprint = fingerprint(&snapshot.text);
+    // Version zero stands for no recorded instructions, which is no longer so.
+    snapshot.version = snapshot.version.max(1);
+    snapshot
 }
 
 pub(crate) fn new_message_snapshot(message: NewMessage) -> Message {

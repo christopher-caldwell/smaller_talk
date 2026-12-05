@@ -7,6 +7,7 @@ pub(super) enum SettingsSection {
     ResponseDisplay,
     Instructions,
     Browser,
+    Commands,
 }
 
 #[derive(Clone, Copy)]
@@ -894,6 +895,47 @@ impl ChatsView {
             }))
     }
 
+    fn render_commands_page(&self, settings: &AppSettings, cx: &Context<Self>) -> gpui::Div {
+        let row = setting_row()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .child("Run button on shell commands"),
+                    )
+                    .child(caption(
+                        "Run a command from a reply and send its output back to the agent.",
+                    )),
+            )
+            .child(toggle(
+                "run-commands-enabled",
+                settings.run_commands_enabled,
+                "Run button on shell commands".into(),
+                cx,
+                |this, _, cx| {
+                    let mut next = this.settings_for_edit();
+                    next.run_commands_enabled = !next.run_commands_enabled;
+                    this.save_global(next, cx);
+                },
+            ));
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(surface().child(row))
+            .child(caption(
+                "Off by default. A command you run has your full access: the agent's sandbox \
+                 and approvals apply only to its own tools. Read it before you click Run. \
+                 Its output, including any secrets, is sent to the agent.",
+            ))
+    }
+
     pub(super) fn render_settings(
         &mut self,
         _window: &mut Window,
@@ -909,6 +951,7 @@ impl ChatsView {
             (SettingsSection::ResponseDisplay, "Response Display"),
             (SettingsSection::Instructions, "Instructions"),
             (SettingsSection::Browser, "Browser"),
+            (SettingsSection::Commands, "Commands"),
         ] {
             let selected = self.settings_section == section;
             tabs = tabs.child(
@@ -943,6 +986,7 @@ impl ChatsView {
             SettingsSection::ResponseDisplay => self.render_response_page(&settings, cx),
             SettingsSection::Instructions => self.render_instructions(cx),
             SettingsSection::Browser => self.render_browser_page(&settings, cx),
+            SettingsSection::Commands => self.render_commands_page(&settings, cx),
         };
         let header = div()
             .w_full()
@@ -995,6 +1039,7 @@ impl ChatsView {
             SettingsSection::ResponseDisplay => "settings-response-scroll",
             SettingsSection::Instructions => "settings-instructions-scroll",
             SettingsSection::Browser => "settings-browser-scroll",
+            SettingsSection::Commands => "settings-commands-scroll",
         };
         div()
             .flex_1()

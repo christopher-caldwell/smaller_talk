@@ -82,6 +82,10 @@ impl ChatsView {
     }
     pub(crate) fn displayed_response_body(&self, message: &Message) -> String {
         if message.role == MessageRole::User {
+            // So does a command result, which is never parsed as Markdown.
+            if crate::run::parse_result(&message.body).is_some() {
+                return String::new();
+            }
             // Browser comments go to the model; the transcript shows a chip instead.
             return crate::browser::split_comments(&message.body).0.to_owned();
         }

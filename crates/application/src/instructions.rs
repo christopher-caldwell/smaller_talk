@@ -84,8 +84,8 @@ pub enum SaveProjectInstructionsError {
 
 /// What the agent is told while the user can run the shell blocks of a reply.
 pub const RUN_BUTTON_GUIDANCE: &str = "## Smaller Talk Run button\n\
-The user can run a `bash` code block from your reply with a Run button, and the output \
-comes back to you. When you give them a command to run, put one command in its own block \
+The user can run a shell code block (marked `bash`, `sh`, `zsh` or `shell`) from your \
+reply with a Run button, and the output comes back to you. When you give them a command to run, put one command in its own block \
 and prefer one that needs no interaction: pass IDs and explicit flags, and avoid pickers \
 and pagers. A plain yes/no confirmation is fine; do not add force or auto-confirm flags to \
 skip it unless the user asked.\n\n";

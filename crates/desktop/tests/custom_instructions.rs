@@ -254,6 +254,92 @@ async fn failed_snapshot_recording_rolls_back_the_user_message_before_execution(
     assert!(agent.requests.lock().unwrap().is_empty());
 }
 
+/// A turn's snapshot as stored before the app had instructions of its own.
+const SNAPSHOT_WITHOUT_APP: &str =
+    r#"{"version":1,"global":"g","project":"","project_id":null,"text":"t","fingerprint":"f"}"#;
+
+/// A chat whose one user message carries [`SNAPSHOT_WITHOUT_APP`], and that message.
+async fn message_recorded_without_app(
+    db: &Arc<SqliteChatStore>,
+    folder: &std::path::Path,
+) -> (Uuid, Uuid) {
+    let agent = Arc::new(Agent::default());
+    let service = ConversationService::new(
+        db.clone(),
+        db.clone(),
+        db.clone(),
+        db.clone(),
+        agent.clone(),
+        folder.into(),
+    )
+    .with_instructions(instruction_service(db), db.clone());
+    let chat = ChatService::new(db.clone(), db.clone())
+        .create_empty_chat()
+        .await
+        .unwrap()
+        .id;
+    agent.fail.store(true, Ordering::SeqCst);
+    assert!(send(&service, chat, None).await.is_err());
+    let message = db.list_messages(chat).await.unwrap()[0].id;
+    let changed = sqlx::query("UPDATE turns SET instructions = ?")
+        .bind(SNAPSHOT_WITHOUT_APP)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    (chat, message)
+}
+
+fn recorded_without_app() -> InstructionSnapshot {
+    InstructionSnapshot {
+        version: 1,
+        global: "g".into(),
+        text: "t".into(),
+        fingerprint: Some("f".into()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_snapshot_stored_without_app_instructions_still_loads() {
+    let (temp, db) = database().await;
+    let (chat, message) = message_recorded_without_app(&db, temp.path()).await;
+    let instructions = instruction_service(&db);
+    assert_eq!(
+        db.message_instructions(chat, message).await.unwrap(),
+        Some(recorded_without_app())
+    );
+    assert_eq!(
+        instructions.for_message(chat, message).await.unwrap(),
+        Some(recorded_without_app())
+    );
+    assert_eq!(
+        instructions.for_retry(chat, message).await.unwrap(),
+        recorded_without_app()
+    );
+}
+
+#[tokio::test]
+async fn retrying_such_a_message_with_the_run_button_on_adds_the_guidance() {
+    let (temp, db) = database().await;
+    let (chat, message) = message_recorded_without_app(&db, temp.path()).await;
+    db.save_app_settings(&AppSettings {
+        run_commands_enabled: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let retried = instruction_service(&db)
+        .for_retry(chat, message)
+        .await
+        .unwrap();
+    assert_eq!(retried.app, RUN_BUTTON_GUIDANCE);
+    assert_eq!(retried.text, format!("{RUN_BUTTON_GUIDANCE}t"));
+    assert_eq!(retried.global, "g");
+    assert!(retried.fingerprint.is_some());
+    assert_ne!(retried.fingerprint, recorded_without_app().fingerprint);
+}
+
 #[tokio::test]
 async fn the_run_button_setting_adds_guidance_apart_from_the_saved_preferences() {
     let (temp, db) = database().await;

@@ -302,6 +302,21 @@ mod tests {
     }
 
     #[test]
+    fn results_stored_with_an_earlier_closing_line_are_still_recognized() {
+        let message = result_message(
+            "ls",
+            Path::new("/work"),
+            &RunStatus::Exited(0),
+            Duration::ZERO,
+            "",
+        );
+        let earlier = message.replace(CLOSING, "Prefer non-interactive flags such as --force.");
+        assert_ne!(earlier, message);
+        assert_eq!(parse_result(&earlier), parse_result(&message));
+        assert!(parse_result(&earlier).is_some());
+    }
+
+    #[test]
     fn the_result_message_reports_the_run() {
         let message = result_message(
             "ls /missing",

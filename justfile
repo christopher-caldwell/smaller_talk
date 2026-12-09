@@ -11,6 +11,10 @@ default:
 deps:
     python3 scripts/prepare_dependencies.py
 
+# Discard stale or edited vendored dependencies and rebuild them from the pins.
+deps-reset:
+    python3 scripts/prepare_dependencies.py --reset
+
 # Format the entire workspace.
 format: deps
     cargo fmt --all

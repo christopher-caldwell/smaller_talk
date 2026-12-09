@@ -3,6 +3,7 @@ mod browser;
 mod composer;
 mod interactions;
 mod markdown;
+mod notes;
 mod rich_text;
 mod run;
 mod selection;
@@ -241,6 +242,8 @@ fn main() -> anyhow::Result<()> {
         claude_config: std::env::var_os("CLAUDE_CONFIG_DIR").map(std::path::PathBuf::from),
     });
     let skills = Arc::new(SkillService::new(router.clone()));
+    // Offered to a turn only while the setting is on; it listens once a turn asks.
+    let linked_server = smaller_talk_infrastructure::LinkedChatServer::new();
     let conversation = Arc::new(
         ConversationService::new(
             store.clone(),
@@ -257,10 +260,11 @@ fn main() -> anyhow::Result<()> {
         .with_skills(skills.clone(), store.clone())
         .with_display(store.clone())
         .with_plans(store.clone())
-        .with_delegations(store.clone()),
+        .with_delegations(store.clone())
+        .with_linked_chats(Arc::new(linked_server.clone())),
     );
     runtime.block_on(store.recover_queues())?;
-    let (queue_output, queue_events) = tokio::sync::mpsc::unbounded_channel();
+    let (queue_output, coordinator_events) = tokio::sync::mpsc::unbounded_channel();
     let queue = runtime.block_on(async {
         QueueCoordinator::start(
             store.clone(),
@@ -273,6 +277,25 @@ fn main() -> anyhow::Result<()> {
             queue_output,
         )
     });
+    let (linked_output, linked_events) = tokio::sync::mpsc::unbounded_channel();
+    let linked = Arc::new(LinkedChatService::new(
+        LinkedChatPorts {
+            chats: store.clone(),
+            messages: store.clone(),
+            workspace: store.clone(),
+            settings: store.clone(),
+            display: store.clone(),
+            queue_queries: store.clone(),
+            store: store.clone(),
+            conversation: conversation.clone(),
+            queue: queue.clone(),
+        },
+        linked_output,
+    ));
+    linked_server.attach(linked.clone());
+    // The watcher passes every queue event on to the window, after noting finished turns.
+    let (watched_output, queue_events) = tokio::sync::mpsc::unbounded_channel();
+    runtime.block_on(async { linked.watch(coordinator_events, watched_output) });
     let attachment_storage: Arc<dyn AttachmentStorage> = Arc::new(LocalAttachments::new(
         path.parent()
             .context("database has no parent")?
@@ -325,6 +348,7 @@ fn main() -> anyhow::Result<()> {
         workspace,
         attachments: attachment_storage,
         runtime: runtime.handle().clone(),
+        links: store.clone(),
     };
     let app = gpui_platform::application().with_assets(theme::Icons);
     app.on_reopen(|cx| {
@@ -369,7 +393,10 @@ fn main() -> anyhow::Result<()> {
                 projects,
                 session,
                 app_settings,
-                queue_events,
+                shell::ServiceEvents {
+                    queue: queue_events,
+                    linked: linked_events,
+                },
                 cx,
             )
         });

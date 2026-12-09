@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_links (child_chat_id, parent_chat_id, created_at) VALUES (?, ?, ?);\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "78feba74c84c835f1cf9903a3ecd8352e29d2e893144121f5bffe6b2dd28332d"
+}

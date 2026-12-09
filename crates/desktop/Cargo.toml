@@ -41,5 +41,5 @@ log = "0.4"
 sqlx.workspace = true
 tempfile = "3"
 taffy = { version = "=0.13.0", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
-tokio = { workspace = true, features = ["time", "test-util"] }
+tokio = { workspace = true, features = ["time", "test-util", "net", "io-util"] }
 uuid = { workspace = true, features = ["v4"] }

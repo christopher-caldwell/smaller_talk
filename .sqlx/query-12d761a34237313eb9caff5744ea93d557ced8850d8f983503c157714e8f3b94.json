@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE message_queue SET payload = ? WHERE id = ? AND chat_id = ? AND state = 'pending';\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "12d761a34237313eb9caff5744ea93d557ced8850d8f983503c157714e8f3b94"
+}

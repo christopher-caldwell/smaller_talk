@@ -81,6 +81,15 @@ impl ChatsView {
                 .is_some_and(|v| self.variant_matches(v))
     }
     pub(crate) fn displayed_response_body(&self, message: &Message) -> String {
+        if message.role == MessageRole::User
+            && let Some(origin) = self.origins.get(&message.id)
+        {
+            // An agent's note shows only what that agent wrote; later sections of a merged
+            // note are shown under ids of their own.
+            return crate::notes::sections(origin.kind, &message.body)
+                .swap_remove(0)
+                .body;
+        }
         if message.role == MessageRole::User {
             // So does a command result, which is never parsed as Markdown.
             if crate::run::parse_result(&message.body).is_some() {

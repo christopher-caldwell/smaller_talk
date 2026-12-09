@@ -38,6 +38,9 @@ pub struct AppSettings {
     pub browser_enabled: bool,
     /// The opt-in Run button on shell code blocks. Off by default.
     pub run_commands_enabled: bool,
+    /// The opt-in linked chats: agents can start and message other chats. Off by default;
+    /// when off, no tools are offered and provider launches are unchanged.
+    pub linked_chats_enabled: bool,
 }
 impl AppSettings {
     pub fn validate(&self) -> Result<(), AppSettingsValidationError> {
@@ -104,6 +107,26 @@ pub struct ApprovalPresentation {
     pub explanation: Option<String>,
     pub raw_arguments: String,
     pub allow_label: String,
+    /// Set when the request is the app's own `start_chat` tool, which has a card of its own.
+    pub linked_chat: Option<Box<LinkedChatPreview>>,
+}
+
+/// What a `start_chat` approval shows: the chat it would start, in the user's terms.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct LinkedChatPreview {
+    pub title: String,
+    pub brief: String,
+    /// The tool and server as the provider named them, shown under Details.
+    pub tool: String,
+    pub server: String,
+    /// What the agent asked for, if anything; the defaults fill the rest.
+    pub requested_provider: Option<String>,
+    pub requested_model: Option<String>,
+    pub requested_effort: Option<String>,
+    /// The provider and model the new chat would actually get, once the app has worked them
+    /// out. `None` until then, or if they could not be worked out.
+    pub provider_label: Option<String>,
+    pub model_label: Option<String>,
 }
 
 pub fn model_matches(query: &str, provider: Provider, label: &str, id: &str) -> bool {

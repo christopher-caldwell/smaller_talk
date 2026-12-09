@@ -1,0 +1,961 @@
+//! Linked chats end to end: scripted agents call the real tool server over HTTP with the token
+//! their turn was given, and the real queue and SQLite store carry the chats and notes.
+use async_trait::async_trait;
+use serde_json::{Value, json};
+use smaller_talk_application::*;
+use smaller_talk_database::*;
+use smaller_talk_domain::*;
+use smaller_talk_infrastructure::LinkedChatServer;
+use std::{sync::Arc, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::{mpsc, oneshot},
+};
+use uuid::Uuid;
+
+struct Run {
+    request: ExecutionRequest,
+    events: mpsc::UnboundedSender<ExecutionEvent>,
+    finish: oneshot::Sender<Result<(), String>>,
+}
+
+impl Run {
+    fn chat(&self) -> Uuid {
+        self.request.chat_id
+    }
+    /// End the turn with a final answer.
+    fn answer(self, text: &str) {
+        self.events
+            .send(ExecutionEvent::TextDelta(text.into()))
+            .unwrap();
+        self.events
+            .send(ExecutionEvent::FinalAnswerText(text.into()))
+            .unwrap();
+        self.finish.send(Ok(())).unwrap();
+    }
+}
+
+struct Agent(mpsc::UnboundedSender<Run>);
+
+#[async_trait]
+impl ExecutionAdapter for Agent {
+    async fn capabilities(
+        &self,
+        provider: Provider,
+    ) -> Result<ProviderCapabilities, ExecutionError> {
+        Ok(ProviderCapabilities {
+            provider,
+            models: vec![
+                ModelCapability {
+                    id: "test-model".into(),
+                    label: "Test".into(),
+                    efforts: vec!["low".into(), "high".into()],
+                    default_effort: Some("low".into()),
+                    images: true,
+                    is_default: true,
+                },
+                ModelCapability {
+                    id: "other-model".into(),
+                    label: "Other".into(),
+                    efforts: vec!["medium".into()],
+                    default_effort: Some("medium".into()),
+                    images: true,
+                    is_default: false,
+                },
+            ],
+        })
+    }
+    async fn execute(
+        &self,
+        _: ExecutionRequest,
+        _: mpsc::UnboundedSender<ExecutionEvent>,
+    ) -> Result<(), ExecutionError> {
+        unreachable!()
+    }
+    async fn execute_controlled(
+        &self,
+        request: ExecutionRequest,
+        events: mpsc::UnboundedSender<ExecutionEvent>,
+        _: mpsc::UnboundedReceiver<InteractionResponse>,
+        _: mpsc::UnboundedReceiver<SteerCommand>,
+    ) -> Result<(), ExecutionError> {
+        let (finish, receiver) = oneshot::channel();
+        self.0
+            .send(Run {
+                request,
+                events,
+                finish,
+            })
+            .unwrap_or_else(|_| panic!("test stopped"));
+        receiver
+            .await
+            .unwrap_or(Err("dropped".into()))
+            .map_err(ExecutionError::new)
+    }
+}
+
+struct Setup {
+    db: Arc<SqliteChatStore>,
+    queue: QueueCoordinator,
+    linked: Arc<LinkedChatService>,
+    runs: mpsc::UnboundedReceiver<Run>,
+    started: mpsc::UnboundedReceiver<LinkedChatEvent>,
+    chats: ChatService,
+    events: mpsc::UnboundedReceiver<QueueEvent>,
+    running: std::collections::HashSet<Uuid>,
+    _temp: tempfile::TempDir,
+}
+
+async fn setup(enabled: bool) -> Setup {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("chats.sqlite3");
+    create_empty_database(&path).await.unwrap();
+    migrate_existing(&path).await.unwrap();
+    let db = Arc::new(SqliteChatStore::new(open_existing(&path).await.unwrap()));
+    db.save_app_settings(&AppSettings {
+        linked_chats_enabled: enabled,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let (tx, runs) = mpsc::unbounded_channel();
+    let server = LinkedChatServer::new();
+    let conversation = Arc::new(
+        ConversationService::new(
+            db.clone(),
+            db.clone(),
+            db.clone(),
+            db.clone(),
+            Arc::new(Agent(tx)),
+            temp.path().into(),
+        )
+        .with_workspace(db.clone(), db.clone())
+        .with_accepted_input_writes(db.clone())
+        .with_settings(db.clone())
+        .with_instructions(
+            Arc::new(InstructionService::new(db.clone(), db.clone(), db.clone())),
+            db.clone(),
+        )
+        .with_display(db.clone())
+        .with_linked_chats(Arc::new(server.clone())),
+    );
+    let (output, coordinator_events) = mpsc::unbounded_channel();
+    let queue = QueueCoordinator::start(
+        db.clone(),
+        db.clone(),
+        Arc::new(EnqueueService::<SqliteUnitOfWork>::new(
+            db.clone(),
+            db.clone(),
+        )),
+        conversation.clone(),
+        output,
+    );
+    let (linked_output, started) = mpsc::unbounded_channel();
+    let linked = Arc::new(LinkedChatService::new(
+        LinkedChatPorts {
+            chats: db.clone(),
+            messages: db.clone(),
+            workspace: db.clone(),
+            settings: db.clone(),
+            display: db.clone(),
+            queue_queries: db.clone(),
+            store: db.clone(),
+            conversation,
+            queue: queue.clone(),
+        },
+        linked_output,
+    ));
+    server.attach(linked.clone());
+    let (watched, events) = mpsc::unbounded_channel();
+    linked.watch(coordinator_events, watched);
+    Setup {
+        chats: ChatService::new(db.clone(), db.clone()).with_setup_writes(db.clone()),
+        db,
+        queue,
+        linked,
+        runs,
+        started,
+        events,
+        running: Default::default(),
+        _temp: temp,
+    }
+}
+
+fn settings(mode: PermissionMode) -> ExecutionSettings {
+    ExecutionSettings {
+        provider: Provider::Codex,
+        model: Some("test-model".into()),
+        effort: Some("high".into()),
+        plan_mode: false,
+        permissions: [(Provider::Codex, mode)].into(),
+    }
+}
+
+impl Setup {
+    async fn chat(&self) -> Uuid {
+        self.chats
+            .create_chat_with_defaults(Some(settings(PermissionMode::Supervised)))
+            .await
+            .unwrap()
+            .id
+    }
+    async fn send(&self, chat: Uuid, text: &str) {
+        self.queue
+            .enqueue(EnqueueInput {
+                chat_id: chat,
+                draft: Draft {
+                    text: text.into(),
+                    ..Default::default()
+                },
+            })
+            .await
+            .unwrap();
+    }
+    async fn next_run(&mut self) -> Run {
+        tokio::time::timeout(Duration::from_secs(5), self.runs.recv())
+            .await
+            .expect("a turn should start")
+            .unwrap()
+    }
+    /// No further turn starts once the watcher has acted on everything so far.
+    async fn no_run(&mut self) {
+        self.linked.settled().await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        self.linked.settled().await;
+        assert!(self.runs.try_recv().is_err(), "no turn should start");
+    }
+    /// Start a turn in `chat` and return it, still running, to call tools from.
+    async fn turn(&mut self, chat: Uuid, text: &str) -> Run {
+        self.send(chat, text).await;
+        let run = self.next_run().await;
+        assert_eq!(run.chat(), chat);
+        // Let the watcher act on the user's message, so a reset it causes cannot land later.
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(5), self.events.recv())
+                .await
+                .expect("the user's message should be published")
+                .unwrap();
+            self.track(&event);
+            if let QueueEvent::Conversation(ConversationEvent::UserMessage(message)) = &event
+                && message.chat_id == chat
+                && message.body == text
+            {
+                break;
+            }
+        }
+        self.linked.settled().await;
+        run
+    }
+    /// Wait until no turn runs in `chats` and the watcher has acted on their ends.
+    async fn finished(&mut self, chats: &[Uuid]) {
+        self.linked.settled().await;
+        loop {
+            while let Ok(event) = self.events.try_recv() {
+                self.track(&event);
+            }
+            if chats.iter().all(|chat| !self.running.contains(chat)) {
+                break;
+            }
+            let event = tokio::time::timeout(Duration::from_secs(5), self.events.recv())
+                .await
+                .expect("the turn should finish")
+                .unwrap();
+            self.track(&event);
+        }
+        self.linked.settled().await;
+    }
+    fn track(&mut self, event: &QueueEvent) {
+        match event {
+            QueueEvent::Started(chat) => {
+                self.running.insert(*chat);
+            }
+            QueueEvent::Finished(chat, _) => {
+                self.running.remove(chat);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Call a tool as the chat whose turn this is, with the token that turn was given.
+async fn call(run: &Run, tool: &str, arguments: Value) -> (String, bool) {
+    let endpoint = run.request.linked_chats.as_ref().expect("tools offered");
+    let (status, reply) = post(
+        endpoint,
+        Some(&endpoint.token),
+        &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"arguments":arguments}}),
+        &[],
+    )
+    .await;
+    assert_eq!(status, 200, "{reply}");
+    let result = &reply["result"];
+    (
+        result["content"][0]["text"].as_str().unwrap().to_owned(),
+        result["isError"].as_bool().unwrap(),
+    )
+}
+
+async fn tool_names(run: &Run) -> Vec<String> {
+    let endpoint = run.request.linked_chats.as_ref().unwrap();
+    let (_, reply) = post(
+        endpoint,
+        Some(&endpoint.token),
+        &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        &[],
+    )
+    .await;
+    reply["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// A plain HTTP/1.1 POST, as the providers' MCP clients send it.
+async fn post(
+    endpoint: &LinkedChatsEndpoint,
+    token: Option<&str>,
+    body: &Value,
+    extra: &[(&str, &str)],
+) -> (u16, Value) {
+    request(endpoint, "POST", token, Some(body), extra).await
+}
+
+async fn request(
+    endpoint: &LinkedChatsEndpoint,
+    method: &str,
+    token: Option<&str>,
+    body: Option<&Value>,
+    extra: &[(&str, &str)],
+) -> (u16, Value) {
+    let address = endpoint
+        .url
+        .strip_prefix("http://")
+        .unwrap()
+        .strip_suffix("/mcp")
+        .unwrap();
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    let body = body.map(|b| b.to_string()).unwrap_or_default();
+    let mut head = format!(
+        "{method} /mcp HTTP/1.1\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    );
+    if !extra.iter().any(|(key, _)| *key == "Host") {
+        head.push_str(&format!("Host: {address}\r\n"));
+    }
+    if let Some(token) = token {
+        head.push_str(&format!("Authorization: Bearer {token}\r\n"));
+    }
+    for (key, value) in extra {
+        head.push_str(&format!("{key}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(body.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    let status = response[9..12].parse().unwrap();
+    let body = response.split_once("\r\n\r\n").unwrap().1;
+    (status, serde_json::from_str(body).unwrap_or(Value::Null))
+}
+
+fn id_in(text: &str) -> Uuid {
+    let start = text.find('(').unwrap() + 1;
+    Uuid::parse_str(&text[start..start + 36]).unwrap()
+}
+
+async fn wakeups(db: &SqliteChatStore, child: Uuid) -> u32 {
+    db.link_of_child(child)
+        .await
+        .unwrap()
+        .unwrap()
+        .automatic_wakeups
+}
+
+#[tokio::test]
+async fn tools_are_offered_only_while_the_setting_is_on() {
+    let mut off = setup(false).await;
+    let chat = off.chat().await;
+    let run = off.turn(chat, "hello").await;
+    assert_eq!(run.request.linked_chats, None);
+    run.answer("hi");
+
+    let mut on = setup(true).await;
+    let chat = on.chat().await;
+    let run = on.turn(chat, "hello").await;
+    let endpoint = run.request.linked_chats.clone().unwrap();
+    assert!(endpoint.url.starts_with("http://127.0.0.1:"));
+    assert_eq!(
+        tool_names(&run).await,
+        [
+            "start_chat",
+            "send_message",
+            "list_linked_chats",
+            "read_linked_chat"
+        ]
+    );
+    // Turning it off later refuses calls from turns that were offered the tools.
+    on.db
+        .save_app_settings(&AppSettings::default())
+        .await
+        .unwrap();
+    let (text, error) = call(&run, "list_linked_chats", json!({})).await;
+    assert!(error && text.contains("turned off"), "{text}");
+    run.answer("hi");
+}
+
+#[tokio::test]
+async fn requests_need_the_chat_token_a_loopback_host_and_no_origin() {
+    let mut s = setup(true).await;
+    let chat = s.chat().await;
+    let run = s.turn(chat, "hello").await;
+    let endpoint = run.request.linked_chats.clone().unwrap();
+    let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"1"}}});
+    let (status, reply) = post(&endpoint, Some(&endpoint.token), &initialize, &[]).await;
+    assert_eq!(status, 200);
+    assert_eq!(reply["result"]["protocolVersion"], "2025-03-26");
+    assert_eq!(post(&endpoint, None, &initialize, &[]).await.0, 401);
+    assert_eq!(
+        post(&endpoint, Some("not-a-token"), &initialize, &[])
+            .await
+            .0,
+        401
+    );
+    let other = &format!("{}x", endpoint.token);
+    assert_eq!(post(&endpoint, Some(other), &initialize, &[]).await.0, 401);
+    assert_eq!(
+        post(
+            &endpoint,
+            Some(&endpoint.token),
+            &initialize,
+            &[("Host", "evil.example:80")]
+        )
+        .await
+        .0,
+        403
+    );
+    assert_eq!(
+        post(
+            &endpoint,
+            Some(&endpoint.token),
+            &initialize,
+            &[("Origin", "https://evil.example")]
+        )
+        .await
+        .0,
+        403
+    );
+    assert_eq!(
+        request(&endpoint, "GET", Some(&endpoint.token), None, &[])
+            .await
+            .0,
+        405
+    );
+    // A caller without a token is turned away on the head alone; the body is never awaited.
+    let address = endpoint
+        .url
+        .strip_prefix("http://")
+        .unwrap()
+        .strip_suffix("/mcp")
+        .unwrap();
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    stream
+        .write_all(
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                4 * 1024 * 1024
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut reply = String::new();
+    tokio::time::timeout(Duration::from_secs(2), stream.read_to_string(&mut reply))
+        .await
+        .expect("answered without the body")
+        .unwrap();
+    assert!(reply.starts_with("HTTP/1.1 401"), "{reply}");
+    let notification = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+    assert_eq!(
+        post(&endpoint, Some(&endpoint.token), &notification, &[])
+            .await
+            .0,
+        202
+    );
+    run.answer("hi");
+}
+
+#[tokio::test]
+async fn a_started_chat_inherits_the_parent_and_its_answer_wakes_the_parent() {
+    let mut s = setup(true).await;
+    let parent = s.chat().await;
+    let mut preferences = s.db.preferences(parent).await.unwrap();
+    preferences.execution = settings(PermissionMode::AcceptEdits);
+    s.db.save_preferences(parent, &preferences).await.unwrap();
+    // A higher default for new chats does not raise the child's permissions.
+    s.db.save_app_settings(&AppSettings {
+        linked_chats_enabled: true,
+        default_execution: Some(settings(PermissionMode::FullAccess)),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
+    let run = s.turn(parent, "Delegate the haiku").await;
+    let (text, error) = call(
+        &run,
+        "start_chat",
+        json!({"brief":"Write a haiku about Rust.","title":"Haiku"}),
+    )
+    .await;
+    assert!(!error, "{text}");
+    assert!(text.contains("End your turn"), "{text}");
+    let child = id_in(&text);
+    let LinkedChatEvent::Started {
+        chat, preferences, ..
+    } = s.started.recv().await.unwrap();
+    assert_eq!(chat.id, child);
+    assert_eq!(chat.title, "Haiku");
+    assert_eq!(preferences.execution.model.as_deref(), Some("test-model"));
+    assert_eq!(preferences.execution.effort.as_deref(), Some("high"));
+    assert_eq!(
+        preferences.execution.permission_mode(),
+        PermissionMode::AcceptEdits
+    );
+    let child_run = s.next_run().await;
+    assert_eq!(child_run.chat(), child);
+    assert_eq!(child_run.request.prompt, "Write a haiku about Rust.");
+    run.answer("Started a chat for it.");
+    s.finished(&[parent]).await;
+
+    // The child is a child: no start_chat, and refused if called anyway.
+    assert!(!tool_names(&child_run).await.contains(&"start_chat".into()));
+    let (text, error) = call(
+        &child_run,
+        "start_chat",
+        json!({"brief":"More","title":"More"}),
+    )
+    .await;
+    assert!(error && text.contains("cannot start chats"), "{text}");
+    let (text, _) = call(&child_run, "list_linked_chats", json!({})).await;
+    let listed: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(listed[0]["relation"], "parent");
+    assert_eq!(listed[0]["chat_id"], parent.to_string());
+
+    let answer = format!("Ferris scuttles on{}", " and on".repeat(100));
+    child_run.answer(&answer);
+    let woken = s.next_run().await;
+    assert_eq!(woken.chat(), parent);
+    let (header, rest) = woken.request.prompt.split_once('\n').unwrap();
+    assert_eq!(
+        header,
+        format!("[Linked chat \"Haiku\" ({child}) finished a turn: completed]")
+    );
+    let (author, excerpt) = rest.split_once('\n').unwrap();
+    assert_eq!(author, NOTE_AUTHOR);
+    assert_eq!(excerpt.chars().count(), NOTE_EXCERPT_CHARS + 1);
+    assert!(answer.starts_with(excerpt.trim_end_matches('…')));
+    let (text, error) = call(&woken, "read_linked_chat", json!({"chat_id": child})).await;
+    assert!(!error && text.ends_with(&answer), "{text}");
+    let (text, _) = call(&woken, "list_linked_chats", json!({})).await;
+    let listed: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(listed[0]["state"], "idle");
+    assert_eq!(listed[0]["relation"], "child");
+    woken.answer("Thanks");
+    assert_eq!(wakeups(&s.db, child).await, 1);
+}
+
+#[tokio::test]
+async fn start_chat_follows_plan_mode_limits_and_named_models() {
+    let mut s = setup(true).await;
+    let parent = s.chat().await;
+    let run = s.turn(parent, "Plan first").await;
+    // Plan mode is read when the call arrives.
+    let mut preferences = s.db.preferences(parent).await.unwrap();
+    preferences.execution.plan_mode = true;
+    s.db.save_preferences(parent, &preferences).await.unwrap();
+    let (text, error) = call(&run, "start_chat", json!({"brief":"b","title":"t"})).await;
+    assert!(error && text.contains("Plan mode"), "{text}");
+    preferences.execution.plan_mode = false;
+    s.db.save_preferences(parent, &preferences).await.unwrap();
+
+    for (arguments, expected) in [
+        (json!({"brief":" ","title":"t"}), "Write a brief"),
+        (json!({"brief":"b"}), "title is required"),
+        (
+            json!({"brief":"b","title":"t","model":"missing"}),
+            "not available",
+        ),
+        (json!({"brief":"b","title":"t","effort":"max"}), "Effort"),
+        (
+            json!({"brief":"b","title":"t","provider":"gemini"}),
+            "Unknown provider",
+        ),
+    ] {
+        let (text, error) = call(&run, "start_chat", arguments).await;
+        assert!(error && text.contains(expected), "{expected}: {text}");
+    }
+    let (text, error) = call(
+        &run,
+        "start_chat",
+        json!({"brief":"b","title":"Other","model":"other-model"}),
+    )
+    .await;
+    assert!(!error, "{text}");
+    let LinkedChatEvent::Started { preferences, .. } = s.started.recv().await.unwrap();
+    assert_eq!(preferences.execution.model.as_deref(), Some("other-model"));
+    assert_eq!(preferences.execution.effort.as_deref(), Some("medium"));
+    for title in ["Two", "Three"] {
+        let (text, error) = call(&run, "start_chat", json!({"brief":"b","title":title})).await;
+        assert!(!error, "{text}");
+    }
+    let (text, error) = call(&run, "start_chat", json!({"brief":"b","title":"Four"})).await;
+    assert!(error && text.contains("3 linked chats running"), "{text}");
+    // A finished child no longer counts.
+    let first = s.next_run().await;
+    let first_chat = first.chat();
+    first.answer("done");
+    s.finished(&[first_chat]).await;
+    let (text, error) = call(&run, "start_chat", json!({"brief":"b","title":"Four"})).await;
+    assert!(!error, "{text}");
+}
+
+#[tokio::test]
+async fn messages_and_reads_reach_only_linked_chats() {
+    let mut s = setup(true).await;
+    let parent = s.chat().await;
+    let stranger = s.chat().await;
+    let run = s.turn(parent, "go").await;
+    for (tool, arguments) in [
+        ("send_message", json!({"chat_id": stranger, "message":"hi"})),
+        ("read_linked_chat", json!({"chat_id": stranger})),
+        ("read_linked_chat", json!({"chat_id": "not-an-id"})),
+    ] {
+        let (text, error) = call(&run, tool, arguments).await;
+        assert!(error, "{tool}: {text}");
+    }
+    let (text, _) = call(&run, "start_chat", json!({"brief":"b","title":"Kid"})).await;
+    let child = id_in(&text);
+    run.answer("ok");
+    let child_run = s.next_run().await;
+    // The child messages its parent: that wakes the parent, and no finish note follows.
+    let (text, error) = call(
+        &child_run,
+        "send_message",
+        json!({"chat_id": parent, "message":"Which file?"}),
+    )
+    .await;
+    assert!(!error, "{text}");
+    let asked = s.next_run().await;
+    assert_eq!(asked.chat(), parent);
+    assert_eq!(
+        asked.request.prompt,
+        format!("[Message from linked chat \"Kid\" ({child})]\n{MESSAGE_AUTHOR}\nWhich file?")
+    );
+    child_run.answer("Waiting for an answer");
+    s.finished(&[child]).await;
+    let (text, error) = call(
+        &asked,
+        "send_message",
+        json!({"chat_id": child, "message":"haiku.txt"}),
+    )
+    .await;
+    assert!(!error, "{text}");
+    asked.answer("Answered");
+    let child_run = s.next_run().await;
+    assert_eq!(child_run.chat(), child);
+    assert!(child_run.request.prompt.ends_with("\nhaiku.txt"));
+    // A reply to the parent's message wakes it with the usual note.
+    child_run.answer("Wrote haiku.txt");
+    let woken = s.next_run().await;
+    assert_eq!(woken.chat(), parent);
+    assert!(woken.request.prompt.contains(&format!(
+        "finished a turn: completed]\n{NOTE_AUTHOR}\nWrote haiku.txt"
+    )));
+    woken.answer("ok");
+    s.finished(&[parent]).await;
+    assert_eq!(wakeups(&s.db, child).await, 2);
+}
+
+#[tokio::test]
+async fn user_driven_and_stopped_turns_do_not_wake_the_parent() {
+    let mut s = setup(true).await;
+    let parent = s.chat().await;
+    let run = s.turn(parent, "go").await;
+    let (text, _) = call(&run, "start_chat", json!({"brief":"b","title":"Kid"})).await;
+    let child = id_in(&text);
+    run.answer("ok");
+    s.next_run().await.answer("first");
+    s.next_run().await.answer("noted");
+    s.finished(&[parent, child]).await;
+
+    // The user writes in the child.
+    s.turn(child, "a question of my own").await.answer("mine");
+    s.no_run().await;
+
+    // The parent asks, then the user stops the child.
+    let run = s.turn(parent, "ask again").await;
+    call(
+        &run,
+        "send_message",
+        json!({"chat_id": child, "message":"more"}),
+    )
+    .await;
+    run.answer("asked");
+    let child_run = s.next_run().await;
+    assert_eq!(child_run.chat(), child);
+    let entry = s.db.queue(child).await.unwrap().entries[0].id;
+    s.queue.stop(child, entry);
+    s.no_run().await;
+    assert!(child_run.finish.is_closed(), "the turn was stopped");
+}
+
+#[tokio::test]
+async fn notes_wait_together_while_the_parent_works() {
+    let mut s = setup(true).await;
+    let parent = s.chat().await;
+    let run = s.turn(parent, "go").await;
+    for title in ["One", "Two"] {
+        call(&run, "start_chat", json!({"brief":title,"title":title})).await;
+    }
+    let mut children = Vec::new();
+    for _ in 0..2 {
+        let child = s.next_run().await;
+        children.push(child.chat());
+        let done = format!("{} done", child.request.prompt);
+        child.answer(&done);
+    }
+    s.finished(&children).await;
+    // Still in the parent's first turn: both notes wait in one queued message.
+    let queue = s.db.queue(parent).await.unwrap();
+    let waiting = queue
+        .entries
+        .iter()
+        .filter(|entry| entry.state == "pending");
+    assert_eq!(waiting.count(), 1, "{queue:?}");
+    run.answer("ok");
+    let woken = s.next_run().await;
+    assert_eq!(woken.chat(), parent);
+    let prompt = &woken.request.prompt;
+    assert_eq!(prompt.matches("\n\n[Linked chat ").count(), 1, "{prompt}");
+    assert!(
+        prompt.contains("\"One\"") && prompt.contains("One done"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("\"Two\"") && prompt.contains("Two done"),
+        "{prompt}"
+    );
+    woken.answer("ok");
+    s.no_run().await;
+}
+
+#[tokio::test]
+async fn wakeups_stop_at_the_cap_until_the_user_writes() {
+    let mut s = setup(true).await;
+    let parent = s.chat().await;
+    let run = s.turn(parent, "go").await;
+    let (text, _) = call(&run, "start_chat", json!({"brief":"b","title":"Kid"})).await;
+    let child = id_in(&text);
+    run.answer("ok");
+    s.finished(&[parent]).await;
+    sqlx::query("UPDATE chat_links SET automatic_wakeups = ?")
+        .bind(MAX_AUTOMATIC_WAKEUPS - 1)
+        .execute(s.db.pool())
+        .await
+        .unwrap();
+    s.next_run().await.answer("tenth");
+    let woken = s.next_run().await;
+    assert!(woken.request.prompt.ends_with(WAKEUPS_PAUSED_NOTE));
+    call(
+        &woken,
+        "send_message",
+        json!({"chat_id": child, "message":"again"}),
+    )
+    .await;
+    woken.answer("ok");
+    s.next_run().await.answer("eleventh");
+    s.no_run().await;
+    assert_eq!(wakeups(&s.db, child).await, MAX_AUTOMATIC_WAKEUPS);
+
+    // The child cannot message past the cap either.
+    let child_turn = s.turn(child, "user asks the child").await;
+    let (text, error) = call(
+        &child_turn,
+        "send_message",
+        json!({"chat_id": parent, "message":"hello"}),
+    )
+    .await;
+    assert!(error && text.contains("Wait for the user"), "{text}");
+    child_turn.answer("ok");
+    s.no_run().await;
+
+    // A message the user writes in the parent resets the count; a note does not.
+    s.turn(parent, "carry on").await.answer("ok");
+    s.finished(&[parent]).await;
+    assert_eq!(wakeups(&s.db, child).await, 0);
+}
+
+#[tokio::test]
+async fn an_archived_parent_gets_no_note() {
+    let mut s = setup(true).await;
+    let parent = s.chat().await;
+    let run = s.turn(parent, "go").await;
+    call(&run, "start_chat", json!({"brief":"b","title":"Kid"})).await;
+    let child_run = s.next_run().await;
+    run.answer("ok");
+    s.finished(&[parent]).await;
+    s.queue.set_archived(parent, true).await.unwrap();
+    child_run.answer("done");
+    s.no_run().await;
+    assert!(s.db.queue(parent).await.unwrap().entries.is_empty());
+}
+
+#[tokio::test]
+async fn reads_and_notes_use_the_original_answer_not_its_shortened_variant() {
+    let mut s = setup(true).await;
+    let parent = s.chat().await;
+    let run = s.turn(parent, "go").await;
+    let (text, _) = call(&run, "start_chat", json!({"brief":"b","title":"Kid"})).await;
+    let child = id_in(&text);
+    run.answer("ok");
+    let long = "x".repeat(READ_ANSWER_BYTES + 10);
+    s.next_run().await.answer(&long);
+    let woken = s.next_run().await;
+    let message =
+        s.db.list_messages(child)
+            .await
+            .unwrap()
+            .into_iter()
+            .rfind(|m| m.role == MessageRole::Assistant)
+            .unwrap();
+    s.db.save_variant(&ResponseVariant {
+        message_id: message.id,
+        source_hash: "hash".into(),
+        provider: Provider::Codex,
+        model: "test-model".into(),
+        prompt_version: 1,
+        text: "short".into(),
+    })
+    .await
+    .unwrap();
+    let (text, error) = call(&woken, "read_linked_chat", json!({"chat_id": child})).await;
+    assert!(!error);
+    assert!(text.contains("cut at 16 KiB"), "{}", &text[..100]);
+    assert!(text.ends_with(&"x".repeat(READ_ANSWER_BYTES)));
+    assert!(!text.contains("short"));
+    woken.answer("ok");
+}
+
+#[tokio::test]
+async fn deleting_a_chat_ends_its_running_turn_first() {
+    let mut s = setup(true).await;
+    let chat = s.chat().await;
+    let run = s.turn(chat, "long work").await;
+    tokio::time::timeout(Duration::from_secs(5), s.queue.delete_chat(chat))
+        .await
+        .expect("the turn is stopped, not waited for")
+        .unwrap();
+    assert!(run.finish.is_closed(), "the turn was cancelled");
+    assert_eq!(s.db.find_chat(chat).await.unwrap(), None);
+    // Deleting an idle chat still works.
+    let idle = s.chat().await;
+    s.queue.delete_chat(idle).await.unwrap();
+    assert_eq!(s.db.find_chat(idle).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn an_undelivered_message_or_note_gives_its_wakeup_back() {
+    let mut s = setup(true).await;
+    let parent = s.chat().await;
+    let run = s.turn(parent, "go").await;
+    let (text, _) = call(&run, "start_chat", json!({"brief":"b","title":"Kid"})).await;
+    let child = id_in(&text);
+    let child_run = s.next_run().await;
+    // The parent is still working, so its queue fills up.
+    let mut queued = 0;
+    while s
+        .queue
+        .enqueue(EnqueueInput {
+            chat_id: parent,
+            draft: Draft {
+                text: "more".into(),
+                ..Default::default()
+            },
+        })
+        .await
+        .is_ok()
+    {
+        queued += 1;
+        assert!(queued <= MAX_QUEUED_MESSAGES, "the queue should fill");
+    }
+    let (text, error) = call(
+        &child_run,
+        "send_message",
+        json!({"chat_id": parent, "message":"hello"}),
+    )
+    .await;
+    assert!(error, "{text}");
+    assert_eq!(wakeups(&s.db, child).await, 0);
+    // The message was not delivered, so the finish note is still sent; it is dropped too.
+    child_run.answer("done");
+    s.finished(&[child]).await;
+    assert_eq!(wakeups(&s.db, child).await, 0);
+    drop(run);
+}
+
+#[tokio::test]
+async fn a_start_chat_approval_names_the_provider_and_model_the_chat_would_get() {
+    let mut s = setup(true).await;
+    let parent = s.chat().await;
+    let run = s.turn(parent, "go").await;
+    let ask = |id: &str, model: Option<&str>| Interaction {
+        id: id.into(),
+        title: "Codex needs approval".into(),
+        kind: InteractionKind::Approval(ApprovalPresentation {
+            action: ApprovalAction::Tool,
+            fields: vec![],
+            explanation: None,
+            raw_arguments: "{}".into(),
+            allow_label: "Approve once".into(),
+            linked_chat: Some(Box::new(LinkedChatPreview {
+                title: "Write fizzbuzz.py".into(),
+                brief: "Write it.".into(),
+                tool: "start_chat".into(),
+                server: "smaller_talk_chats".into(),
+                requested_model: model.map(str::to_owned),
+                ..Default::default()
+            })),
+        }),
+        deferred: false,
+    };
+    let mut shown = Vec::new();
+    for (id, model) in [("default", None), ("named", Some("other-model"))] {
+        run.events
+            .send(ExecutionEvent::Interaction(ask(id, model)))
+            .unwrap();
+        let preview = loop {
+            let event = tokio::time::timeout(Duration::from_secs(5), s.events.recv())
+                .await
+                .expect("the approval should be shown")
+                .unwrap();
+            if let QueueEvent::Conversation(ConversationEvent::Interaction { interaction, .. }) =
+                event
+                && let InteractionKind::Approval(presentation) = interaction.kind
+            {
+                break presentation.linked_chat.unwrap();
+            }
+        };
+        shown.push((preview.provider_label, preview.model_label));
+    }
+    // The parent's own model by default, and the label rather than the id when one is named.
+    assert_eq!(
+        shown,
+        [
+            (Some("Codex".into()), Some("Test".into())),
+            (Some("Codex".into()), Some("Other".into()))
+        ]
+    );
+    drop(run);
+}

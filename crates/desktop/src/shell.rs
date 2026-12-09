@@ -5,6 +5,7 @@ mod commands;
 mod composer_panel;
 mod drafts;
 mod instructions;
+mod linked;
 mod logs;
 mod menus;
 mod navigation;
@@ -66,6 +67,74 @@ pub struct Services {
     pub workspace: Arc<WorkspaceService>,
     pub attachments: Arc<dyn AttachmentStorage>,
     pub runtime: tokio::runtime::Handle,
+    pub links: Arc<dyn LinkStore>,
+}
+
+/// What the services report to the window.
+pub struct ServiceEvents {
+    pub queue: mpsc::UnboundedReceiver<QueueEvent>,
+    pub linked: mpsc::UnboundedReceiver<LinkedChatEvent>,
+}
+
+/// A turn in a chat that has no view state. Its events are otherwise dropped, so without this
+/// a linked chat nobody opened could wait for an approval that no one sees.
+#[derive(Default)]
+pub(crate) struct BackgroundTurn {
+    pub activity: Option<Activity>,
+    pub pending: Option<Interaction>,
+}
+
+impl BackgroundTurn {
+    fn observe(&mut self, event: &ConversationEvent) {
+        match event {
+            ConversationEvent::Activity { activity, .. } => {
+                self.activity = Some(if self.pending.is_some() {
+                    Activity::Waiting
+                } else {
+                    *activity
+                });
+            }
+            ConversationEvent::Interaction { interaction, .. } if !interaction.deferred => {
+                self.pending = Some(interaction.clone());
+                self.activity = Some(Activity::Waiting);
+            }
+            ConversationEvent::InteractionResolved { id, .. }
+                if self.pending.as_ref().is_some_and(|p| p.id == *id) =>
+            {
+                self.pending = None;
+                self.activity = Some(Activity::Working);
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn shown(&self) -> Activity {
+        if self.pending.is_some() {
+            Activity::Waiting
+        } else {
+            self.activity.unwrap_or(Activity::Starting)
+        }
+    }
+}
+
+fn conversation_chat(event: &ConversationEvent) -> Uuid {
+    match event {
+        ConversationEvent::UserMessage(m)
+        | ConversationEvent::UserAnswer(m)
+        | ConversationEvent::AssistantMessage(m) => m.chat_id,
+        ConversationEvent::AssistantDelta { chat_id, .. }
+        | ConversationEvent::AssistantSnapshot { chat_id, .. }
+        | ConversationEvent::SkillsChanged { chat_id }
+        | ConversationEvent::CatalogUpdated { chat_id, .. }
+        | ConversationEvent::SteeringAvailable { chat_id, .. }
+        | ConversationEvent::Permissions { chat_id, .. }
+        | ConversationEvent::Activity { chat_id, .. }
+        | ConversationEvent::FinalAnswer { chat_id, .. }
+        | ConversationEvent::Interaction { chat_id, .. }
+        | ConversationEvent::InteractionResolved { chat_id, .. }
+        | ConversationEvent::Plan { chat_id, .. }
+        | ConversationEvent::Delegations { chat_id, .. } => *chat_id,
+    }
 }
 
 pub(crate) struct ChatViewState {
@@ -164,6 +233,7 @@ struct LoadedChat {
     last_turn: Option<TurnSummary>,
     plan: ChatPlan,
     delegations: ChatDelegations,
+    origins: Vec<MessageOrigin>,
 }
 
 #[derive(Clone, Copy)]
@@ -223,6 +293,12 @@ enum UiEvent {
     InstructionsLoaded(u64, Result<instructions::LoadedInstructions, String>),
     ProjectInstructionsSaved(Uuid, CustomInstructions, Result<(), String>),
     Queue(QueueEvent),
+    /// An agent in the last chat started this chat with the linked-chat tools.
+    LinkedChatStarted(Chat, ChatPreferences, Uuid),
+    /// Every link between chats, read at startup.
+    Links(Vec<ChatLink>),
+    /// Where an agent-written message came from.
+    Origins(Vec<MessageOrigin>),
     Enqueued(Uuid, Draft, Result<(), String>),
     Loaded(Uuid, Result<Box<LoadedChat>, String>),
     Metadata(Vec<(Uuid, ChatPreferences)>),
@@ -285,6 +361,13 @@ pub struct ChatsView {
     pub(crate) chats: Vec<Chat>,
     pub(crate) projects: Vec<Project>,
     pub(crate) states: HashMap<Uuid, ChatViewState>,
+    /// What a turn is doing in a chat with no view state, such as a linked chat nobody has
+    /// opened: its activity, and the request it waits on, kept for when it is opened.
+    pub(crate) background: HashMap<Uuid, BackgroundTurn>,
+    /// Each linked chat's parent, by child.
+    pub(crate) parents: HashMap<Uuid, Uuid>,
+    /// Messages an agent wrote, by message: notes, briefs and linked-chat messages.
+    pub(crate) origins: HashMap<Uuid, MessageOrigin>,
     pub(crate) queues: HashMap<Uuid, MessageQueue>,
     pub(crate) metadata: HashMap<Uuid, ChatPreferences>,
     pub(crate) session: SessionState,
@@ -346,17 +429,37 @@ impl ChatsView {
         projects: Vec<Project>,
         mut session: SessionState,
         app_settings: AppSettings,
-        mut queue_events: mpsc::UnboundedReceiver<QueueEvent>,
+        events: ServiceEvents,
         cx: &mut Context<Self>,
     ) -> Self {
+        let ServiceEvents {
+            queue: mut queue_events,
+            linked: mut linked_events,
+        } = events;
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let (persist, mut writes) = mpsc::unbounded_channel();
         let storage = services.clone();
         let notices = sender.clone();
         let queue_notices = sender.clone();
+        let linked_notices = queue_notices.clone();
         services.runtime.spawn(async move {
             while let Some(event) = queue_events.recv().await {
                 if queue_notices.send(UiEvent::Queue(event)).is_err() {
+                    break;
+                }
+            }
+        });
+        services.runtime.spawn(async move {
+            while let Some(LinkedChatEvent::Started {
+                chat,
+                preferences,
+                parent,
+            }) = linked_events.recv().await
+            {
+                if linked_notices
+                    .send(UiEvent::LinkedChatStarted(chat, preferences, parent))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -462,8 +565,9 @@ impl ChatsView {
                             }
                         }
                         Persist::DeleteChat(id) => {
+                            // Through the queue, which ends a running turn first.
                             storage
-                                .chats
+                                .queue
                                 .delete_chat(id)
                                 .await
                                 .map_err(|e| e.to_string())?;
@@ -593,6 +697,9 @@ impl ChatsView {
             chats,
             projects,
             states: HashMap::new(),
+            background: HashMap::new(),
+            parents: HashMap::new(),
+            origins: HashMap::new(),
             queues: HashMap::new(),
             metadata: HashMap::new(),
             session,
@@ -817,6 +924,14 @@ impl ChatsView {
                 }
             }
             let _ = notices.send(UiEvent::Metadata(metadata));
+            match services.links.all_links().await {
+                Ok(links) => {
+                    let _ = notices.send(UiEvent::Links(links));
+                }
+                Err(e) => {
+                    let _ = notices.send(UiEvent::StorageError(e.to_string()));
+                }
+            }
         });
         view
     }
@@ -958,6 +1073,21 @@ impl ChatsView {
                     run_sources: HashMap::new(),
                 },
             );
+            // A turn already running here: show it, and the request it waits on.
+            if let Some(turn) = self.background.remove(&id) {
+                if let Some(state) = self.states.get_mut(&id) {
+                    state.activity = Some(turn.shown());
+                }
+                if let Some(interaction) = turn.pending {
+                    self.apply_conversation(
+                        ConversationEvent::Interaction {
+                            chat_id: id,
+                            interaction,
+                        },
+                        cx,
+                    );
+                }
+            }
         }
         if let Some(draft) = self
             .session
@@ -1038,6 +1168,11 @@ impl ChatsView {
                     delegations: service
                         .delegations
                         .delegations(id)
+                        .await
+                        .map_err(|e| e.to_string())?,
+                    origins: service
+                        .links
+                        .origins_in_chat(id)
                         .await
                         .map_err(|e| e.to_string())?,
                 })
@@ -1191,6 +1326,8 @@ impl ChatsView {
                     if let Some(state) = self.states.get_mut(&id) {
                         state.activity = Some(Activity::Starting);
                         state.error = None;
+                    } else {
+                        self.background.insert(id, BackgroundTurn::default());
                     }
                 }
                 QueueEvent::Conversation(event) => {
@@ -1200,6 +1337,20 @@ impl ChatsView {
                         && self.services.skills.revision(catalog.provider) == *revision
                     {
                         self.catalogs.insert(catalog.provider, Ok(catalog.clone()));
+                    }
+                    // A message an agent wrote has an origin, saved before it was queued.
+                    if let ConversationEvent::UserMessage(message) = &event
+                        && (self.parents.contains_key(&message.chat_id)
+                            || self.parents.values().any(|p| *p == message.chat_id))
+                    {
+                        let links = self.services.links.clone();
+                        let sender = self.sender.clone();
+                        let message = message.id;
+                        self.services.runtime.spawn(async move {
+                            if let Ok(Some(origin)) = links.origin(message).await {
+                                let _ = sender.send(UiEvent::Origins(vec![origin]));
+                            }
+                        });
                     }
                     if let ConversationEvent::UserMessage(message) = &event
                         && let Some(entry) = self
@@ -1212,9 +1363,13 @@ impl ChatsView {
                             .files
                             .insert(message.id, entry.draft.attachments.clone());
                     }
+                    if let Some(turn) = self.background.get_mut(&conversation_chat(&event)) {
+                        turn.observe(&event);
+                    }
                     self.apply_conversation(event, cx);
                 }
                 QueueEvent::Finished(id, result) => {
+                    self.background.remove(&id);
                     self.apply_event(UiEvent::Finished(id, result), cx);
                     let services = self.services.clone();
                     let notices = self.sender.clone();
@@ -1244,6 +1399,9 @@ impl ChatsView {
                             .insert(id, display_title("Untitled", Some(&message.body)));
                     }
                     self.metadata.insert(id, loaded.preferences.clone());
+                    for origin in &loaded.origins {
+                        self.origins.insert(origin.message_id, *origin);
+                    }
                     // The archived view was left before its transcript arrived.
                     if self
                         .chats
@@ -1446,7 +1604,29 @@ impl ChatsView {
             UiEvent::CommandResultQueued(chat, key, id, result) => {
                 self.command_result_queued(chat, key, id, result)
             }
+            UiEvent::LinkedChatStarted(chat, preferences, parent) => {
+                self.parents.insert(chat.id, parent);
+                if !self.chats.iter().any(|c| c.id == chat.id) {
+                    self.refresh_project_activity();
+                    self.metadata.insert(chat.id, preferences);
+                    self.chats.insert(0, chat);
+                }
+            }
+            UiEvent::Links(links) => {
+                for link in links {
+                    self.parents.insert(link.child, link.parent);
+                }
+            }
+            UiEvent::Origins(origins) => {
+                for origin in origins {
+                    self.origins.insert(origin.message_id, origin);
+                }
+            }
             UiEvent::Deleted(id) => {
+                self.background.remove(&id);
+                // The link rows cascade; a deleted parent's children become ordinary chats.
+                self.parents
+                    .retain(|child, parent| *child != id && *parent != id);
                 self.refresh_project_activity();
                 self.search_changed(cx);
                 self.chats.retain(|c| c.id != id);
@@ -1637,23 +1817,7 @@ impl ChatsView {
         ) {
             self.refresh_project_activity();
         }
-        let id = match &event {
-            ConversationEvent::UserMessage(m)
-            | ConversationEvent::UserAnswer(m)
-            | ConversationEvent::AssistantMessage(m) => m.chat_id,
-            ConversationEvent::AssistantDelta { chat_id, .. }
-            | ConversationEvent::AssistantSnapshot { chat_id, .. }
-            | ConversationEvent::SkillsChanged { chat_id }
-            | ConversationEvent::CatalogUpdated { chat_id, .. }
-            | ConversationEvent::SteeringAvailable { chat_id, .. }
-            | ConversationEvent::Permissions { chat_id, .. }
-            | ConversationEvent::Activity { chat_id, .. }
-            | ConversationEvent::FinalAnswer { chat_id, .. }
-            | ConversationEvent::Interaction { chat_id, .. }
-            | ConversationEvent::InteractionResolved { chat_id, .. }
-            | ConversationEvent::Plan { chat_id, .. }
-            | ConversationEvent::Delegations { chat_id, .. } => *chat_id,
-        };
+        let id = conversation_chat(&event);
         let Some(state) = self.states.get_mut(&id) else {
             return;
         };
@@ -2492,7 +2656,7 @@ impl ChatsView {
         }
     }
 
-    fn display_title(&self, chat: &Chat) -> String {
+    pub(crate) fn display_title(&self, chat: &Chat) -> String {
         display_title(&chat.title, self.previews.get(&chat.id).map(String::as_str))
     }
 

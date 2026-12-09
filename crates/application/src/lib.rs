@@ -156,6 +156,8 @@ pub struct ExecutionRequest {
     pub settings: ExecutionSettings,
     pub attachments: Vec<Attachment>,
     pub prior_context: Option<String>,
+    /// The app's linked-chat tools for this chat, when the setting is on.
+    pub linked_chats: Option<LinkedChatsEndpoint>,
 }
 
 impl ExecutionRequest {
@@ -451,6 +453,7 @@ pub struct ConversationService {
     skills: Option<(Arc<SkillService>, Arc<dyn SkillQueries>)>,
     plans: Option<Arc<dyn PlanStore>>,
     delegations: Option<Arc<dyn DelegationStore>>,
+    linked_chats: Option<Arc<dyn LinkedChatEndpoints>>,
     active: Arc<std::sync::Mutex<std::collections::HashSet<Uuid>>>,
 }
 
@@ -564,6 +567,7 @@ impl ConversationService {
             instructions: None,
             plans: None,
             delegations: None,
+            linked_chats: None,
             active: Arc::default(),
         }
     }
@@ -601,6 +605,11 @@ impl ConversationService {
                 .detail(error_chain(&error))
                 .record();
         }
+    }
+    /// Offer the linked-chat tools to each turn while the setting is on.
+    pub fn with_linked_chats(mut self, endpoints: Arc<dyn LinkedChatEndpoints>) -> Self {
+        self.linked_chats = Some(endpoints);
+        self
     }
     pub fn with_delegations(mut self, store: Arc<dyn DelegationStore>) -> Self {
         self.delegations = Some(store);
@@ -751,6 +760,7 @@ impl ConversationService {
         }
         let mut preferences = ChatPreferences::default();
         let mut workspace = self.workspace.clone();
+        let mut linked_chats_enabled = false;
         if let Some((queries, _)) = &self.workspace_data {
             preferences = queries
                 .preferences(chat_id)
@@ -770,6 +780,7 @@ impl ConversationService {
                     .app_settings()
                     .await
                     .map_err(SendMessageError::Storage)?;
+                linked_chats_enabled = settings.linked_chats_enabled;
                 if !settings.provider(preferences.execution.provider).enabled {
                     return Err(SendMessageError::Execution(ExecutionError::new(format!(
                         "{} is disabled. Enable it in Settings or select another model. Queued messages are preserved.",
@@ -1120,9 +1131,24 @@ impl ConversationService {
                 delegations: delegations.clone(),
             });
         }
+        let linked_chats = match (&self.linked_chats, linked_chats_enabled) {
+            (Some(endpoints), true) => match endpoints.endpoint(chat_id).await {
+                Ok(endpoint) => Some(endpoint),
+                // The turn can still run; it only lacks the tools.
+                Err(error) => {
+                    DiagnosticEvent::new("linked_chats", "endpoint_failed")
+                        .chat(chat_id)
+                        .detail(error_chain(&error))
+                        .record();
+                    None
+                }
+            },
+            _ => None,
+        };
         let (events, mut stream) = mpsc::unbounded_channel();
         let executor = self.executor.clone();
         let request = ExecutionRequest {
+            linked_chats,
             skills: input.skills,
             retry_inputs,
             instructions: instructions.clone(),
@@ -1754,3 +1780,6 @@ pub use skills::*;
 
 mod compaction;
 pub use compaction::*;
+
+mod links;
+pub use links::*;

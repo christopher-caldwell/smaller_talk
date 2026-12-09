@@ -25,6 +25,19 @@ pub(super) struct Startup {
     pub revision: u64,
     pub workspace: PathBuf,
     pub arguments: Vec<OsString>,
+    /// Set in the process's environment, not its arguments. Part of the comparison, so a
+    /// process is never reused with a different chat's token.
+    pub linked_chats_token: Option<String>,
+}
+
+impl Startup {
+    /// The name the app's linked-chat server has in this process's `--mcp-config`.
+    pub(super) fn linked_chats_server(&self) -> Option<String> {
+        let at = self.arguments.iter().position(|a| a == "--mcp-config")?;
+        let config: serde_json::Value =
+            serde_json::from_str(self.arguments.get(at + 1)?.to_str()?).ok()?;
+        config["mcpServers"].as_object()?.keys().next().cloned()
+    }
 }
 
 pub(super) struct ClaudeProcess {

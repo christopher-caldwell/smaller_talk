@@ -90,8 +90,21 @@ impl ClaudeAdapter {
         for directory in directories {
             arguments.extend(["--add-dir".into(), directory.into()]);
         }
+        if let Some(endpoint) = &request.linked_chats {
+            let name = crate::linked_chats::server_name(&request.workspace);
+            // Claude expands the variable, so the token stays out of the argument list.
+            let config = json!({ "mcpServers": { name: {
+                "type": "http",
+                "url": endpoint.url,
+                "headers": {
+                    "Authorization": format!("Bearer ${{{}}}", crate::linked_chats::TOKEN_VARIABLE)
+                }
+            }}});
+            arguments.extend(["--mcp-config".into(), config.to_string().into()]);
+        }
         Startup {
             arguments,
+            linked_chats_token: request.linked_chats.as_ref().map(|e| e.token.clone()),
             workspace: request.workspace.clone(),
             executable: self.executable.clone(),
             revision: self.revision,
@@ -189,6 +202,10 @@ impl ClaudeAdapter {
         .kill_on_drop(true);
         if let Some((startup, session)) = startup {
             cmd.current_dir(&startup.workspace).args(&startup.arguments);
+            match &startup.linked_chats_token {
+                Some(token) => cmd.env(crate::linked_chats::TOKEN_VARIABLE, token),
+                None => cmd.env_remove(crate::linked_chats::TOKEN_VARIABLE),
+            };
             if let Some(session) = session {
                 cmd.args(["--resume", session]);
             }
@@ -580,7 +597,11 @@ impl ClaudeAdapter {
                     }
                 }
                 Some("control_request") => {
-                    let interaction = read_interaction(stdin, &value).await?;
+                    if allow_linked_chat_tool(stdin, &value, &startup, &request.settings).await? {
+                        continue;
+                    }
+                    let mut interaction = read_interaction(stdin, &value).await?;
+                    mark_start_chat(&mut interaction, &value, &startup);
                     interactions.push_back((interaction, value));
                     if interactions.len() == 1 {
                         crate::approvals::show_interaction(
@@ -751,6 +772,7 @@ impl ExecutionAdapter for ClaudeAdapter {
             skills: vec![],
             retry_inputs: vec![],
             prior_context: None,
+            linked_chats: None,
         };
         let _lease = self.sessions.lease(&session).await;
         self.sessions
@@ -883,6 +905,52 @@ fn claude_permission_mode(settings: &ExecutionSettings) -> Option<&'static str> 
         PermissionMode::AcceptEdits => Some("acceptEdits"),
         PermissionMode::Auto => Some("auto"),
         PermissionMode::FullAccess => Some("bypassPermissions"),
+    }
+}
+
+/// Answer a request to use one of the app's own linked-chat tools without asking the user,
+/// where the rules allow it. The tools enforce every rule themselves.
+async fn allow_linked_chat_tool(
+    stdin: &mut ChildStdin,
+    value: &Value,
+    startup: &Startup,
+    settings: &ExecutionSettings,
+) -> Result<bool, ExecutionError> {
+    let request = &value["request"];
+    let Some(server) = startup.linked_chats_server() else {
+        return Ok(false);
+    };
+    let Some(tool) = request["tool_name"]
+        .as_str()
+        .and_then(|name| name.strip_prefix(&format!("mcp__{server}__")))
+    else {
+        return Ok(false);
+    };
+    if request["subtype"] != "can_use_tool" || !crate::linked_chats::auto_approves(tool, settings) {
+        return Ok(false);
+    }
+    let Some(id) = value["request_id"].as_str() else {
+        return Ok(false);
+    };
+    write(stdin, &json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": { "behavior": "allow", "updatedInput": request["input"] } } })).await?;
+    Ok(true)
+}
+
+/// Give a request for the app's own `start_chat` tool its dedicated card.
+fn mark_start_chat(interaction: &mut Interaction, value: &Value, startup: &Startup) {
+    let InteractionKind::Approval(presentation) = &mut interaction.kind else {
+        return;
+    };
+    let Some(server) = startup.linked_chats_server() else {
+        return;
+    };
+    let request = &value["request"];
+    if let Some(tool) = request["tool_name"]
+        .as_str()
+        .and_then(|name| name.strip_prefix(&format!("mcp__{server}__")))
+    {
+        presentation.linked_chat =
+            crate::linked_chats::start_chat_preview(&server, tool, &request["input"]).map(Box::new);
     }
 }
 

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO message_origins (message_id, chat_id, origin_chat_id, kind) VALUES (?, ?, ?, ?);\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "0a5a04e2d02373e9e4d735a1fd767c66f9042061b66e26ed2c5d4d36205633dc"
+}

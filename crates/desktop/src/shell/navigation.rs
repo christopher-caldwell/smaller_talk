@@ -259,6 +259,24 @@ impl ChatsView {
                     continue;
                 }
                 let id = project.id;
+                // A collapsed group still says when a chat in it waits for the user.
+                let collapsed_waiting = self
+                    .session
+                    .navigation
+                    .collapsed_projects
+                    .contains(&id)
+                    .then(|| {
+                        self.chats
+                            .iter()
+                            .filter(|c| {
+                                c.archived_at.is_none()
+                                    && self.metadata.get(&c.id).and_then(|p| p.project_id.as_ref())
+                                        == Some(&id.to_string())
+                                    && self.chat_activity(c.id) == Some(Activity::Waiting)
+                            })
+                            .count()
+                    })
+                    .filter(|waiting| *waiting > 0);
                 list = list.child(
                     row()
                         .mt_2()
@@ -290,6 +308,14 @@ impl ChatsView {
                                 .size(px(12.)),
                             )
                             .child(div().truncate().child(project.name))
+                            .when_some(collapsed_waiting, |header, waiting| {
+                                header.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_color(rgb(ATTENTION))
+                                        .child(format!("· {waiting} waiting for you")),
+                                )
+                            })
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     if !this.session.navigation.collapsed_projects.remove(&id) {
@@ -386,8 +412,8 @@ impl ChatsView {
                         ),
                     );
                 }
-                for chat in chats {
-                    list = list.child(self.render_chat_row(chat, cx));
+                for listed in super::linked::nest(chats, &self.parents) {
+                    list = list.child(self.render_chat_row(listed.chat, listed.nested, cx));
                 }
             }
             if !self.projects.is_empty() {
@@ -414,8 +440,8 @@ impl ChatsView {
                 })
                 .cloned()
                 .collect();
-            for chat in unassigned {
-                list = list.child(self.render_chat_row(chat, cx));
+            for listed in super::linked::nest(unassigned, &self.parents) {
+                list = list.child(self.render_chat_row(listed.chat, listed.nested, cx));
             }
             if self.chats.iter().all(|c| c.archived_at.is_some()) {
                 list = list.child(div().p_3().child(muted("Your chats will appear here.")));
@@ -464,17 +490,22 @@ impl ChatsView {
         sidebar.into_any_element()
     }
 
-    fn render_chat_row(&mut self, chat: Chat, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_chat_row(
+        &mut self,
+        chat: Chat,
+        nested: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let id = chat.id;
         let title = self.display_title(&chat);
         let selected = self.active() == Some(id);
+        let shown = self.chat_activity(id);
         let state = self.states.get(&id);
-        let shown = state.and_then(|s| match s.activity {
-            Some(a) if s.pending.is_none() || a == Activity::Waiting => Some(a),
-            // A deferred question stays open after its turn ends and still waits for the user.
-            None if s.pending.is_some() => Some(Activity::Waiting),
-            _ => None,
-        });
+        // A parent with nothing of its own to show says what its linked chats are doing.
+        let children = shown
+            .is_none()
+            .then(|| super::linked::children_caption(&self.children_activity(id)))
+            .flatten();
         let status = shown
             .map(|a| a.label().to_string())
             .or_else(|| state.and_then(|s| s.error.as_ref().map(|_| "Needs attention".into())));
@@ -488,6 +519,7 @@ impl ChatsView {
         let indicator = shown.map(|a| self.render_activity(id, a, status_color, true, cx));
         row()
             .id(element_id("chat-row", id))
+            .debug_selector(move || format!("chat-row-{id}"))
             .w_full()
             .gap_0()
             .rounded_md()
@@ -513,11 +545,39 @@ impl ChatsView {
                     .border_color(gpui::rgba(0))
                     .focus(|s| s.border_color(rgb(FOCUS)))
                     .tooltip(hint(title.clone()))
+                    .when(nested, |row| {
+                        row.pl_5()
+                            .debug_selector(move || format!("nested-{id}"))
+                            .child(icon("link").size(px(12.)).text_color(rgb(if selected {
+                                SELECTED_INK
+                            } else {
+                                MUTED
+                            })))
+                    })
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.))
                             .child(div().text_size(px(13.)).truncate().child(title))
+                            .when_some(children, |view, (caption, waiting)| {
+                                view.child(
+                                    div()
+                                        .debug_selector({
+                                            let selector = format!("children-{caption}");
+                                            move || selector.clone()
+                                        })
+                                        .text_size(px(11.))
+                                        .text_color(rgb(if selected {
+                                            SELECTED_INK
+                                        } else if waiting {
+                                            ATTENTION
+                                        } else {
+                                            MUTED
+                                        }))
+                                        .truncate()
+                                        .child(caption),
+                                )
+                            })
                             .when_some(status, |view, status| {
                                 view.child(
                                     div()

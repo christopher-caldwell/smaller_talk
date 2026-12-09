@@ -8,6 +8,7 @@ pub(super) enum SettingsSection {
     Instructions,
     Browser,
     Commands,
+    LinkedChats,
 }
 
 #[derive(Clone, Copy)]
@@ -936,6 +937,49 @@ impl ChatsView {
             ))
     }
 
+    fn render_linked_chats_page(&self, settings: &AppSettings, cx: &Context<Self>) -> gpui::Div {
+        let row = setting_row()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .child("Let agents start linked chats"),
+                    )
+                    .child(caption(
+                        "An agent can start a separate chat for part of its work, message it, \
+                         and is woken with a short note when that chat finishes a turn.",
+                    )),
+            )
+            .child(toggle(
+                "linked-chats-enabled",
+                settings.linked_chats_enabled,
+                "Let agents start linked chats".into(),
+                cx,
+                |this, _, cx| {
+                    let mut next = this.settings_for_edit();
+                    next.linked_chats_enabled = !next.linked_chats_enabled;
+                    this.save_global(next, cx);
+                },
+            ));
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(surface().child(row))
+            .child(caption(
+                "Off by default. A woken agent runs a turn with nobody watching. Starting a \
+                 chat asks for approval unless the chat's permissions are Auto or Full access, \
+                 and is refused in Plan mode. A chat never gets more permissions than the chat \
+                 that started it. Notes from a linked chat are another agent's words.",
+            ))
+    }
+
     pub(super) fn render_settings(
         &mut self,
         _window: &mut Window,
@@ -952,6 +996,7 @@ impl ChatsView {
             (SettingsSection::Instructions, "Instructions"),
             (SettingsSection::Browser, "Browser"),
             (SettingsSection::Commands, "Commands"),
+            (SettingsSection::LinkedChats, "Linked Chats"),
         ] {
             let selected = self.settings_section == section;
             tabs = tabs.child(
@@ -987,6 +1032,7 @@ impl ChatsView {
             SettingsSection::Instructions => self.render_instructions(cx),
             SettingsSection::Browser => self.render_browser_page(&settings, cx),
             SettingsSection::Commands => self.render_commands_page(&settings, cx),
+            SettingsSection::LinkedChats => self.render_linked_chats_page(&settings, cx),
         };
         let header = div()
             .w_full()
@@ -1040,6 +1086,7 @@ impl ChatsView {
             SettingsSection::Instructions => "settings-instructions-scroll",
             SettingsSection::Browser => "settings-browser-scroll",
             SettingsSection::Commands => "settings-commands-scroll",
+            SettingsSection::LinkedChats => "settings-linked-chats-scroll",
         };
         div()
             .flex_1()

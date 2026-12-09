@@ -62,12 +62,36 @@ pub trait QueueWrites: Send + Sync {
     ) -> Result<(), PersistenceError>;
     async fn pause_queue(&self, chat: Uuid, reason: Option<&str>) -> Result<(), PersistenceError>;
     async fn recover_queues(&self) -> Result<(), PersistenceError>;
+    /// Add text to an entry that is still waiting to be sent; false once it has left.
+    async fn append_to_pending(
+        &self,
+        chat: Uuid,
+        id: Uuid,
+        text: &str,
+    ) -> Result<bool, PersistenceError>;
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EnqueueInput {
     pub chat_id: Uuid,
     pub draft: Draft,
+}
+
+/// A message an agent sends to a chat. Its id is chosen first, so its origin can be saved
+/// before it can be delivered.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LinkedEnqueueInput {
+    pub chat_id: Uuid,
+    pub id: Uuid,
+    pub draft: Draft,
+    /// Add the text to this entry instead, while it is still waiting to be sent.
+    pub merge_into: Option<Uuid>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LinkedEnqueueOutcome {
+    Queued(Uuid),
+    Merged(Uuid),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -162,6 +186,12 @@ enum Command {
     ),
     Edit(Uuid, Uuid, oneshot::Sender<Result<Draft, QueueError>>),
     Enqueue(Uuid, Draft, oneshot::Sender<Result<(), EnqueueError>>),
+    EnqueueLinked(
+        Uuid,
+        LinkedEnqueueInput,
+        oneshot::Sender<Result<LinkedEnqueueOutcome, EnqueueError>>,
+    ),
+    Delete(Uuid, oneshot::Sender<Result<(), crate::DeleteChatError>>),
     Refresh(Uuid),
     Ids(Uuid, oneshot::Sender<Result<Vec<Uuid>, ListQueuedIdsError>>),
     Resume(Uuid),
@@ -184,6 +214,8 @@ struct Running {
     pending_request: Option<String>,
     has_steered: bool,
     steering_available: bool,
+    /// The chat is deleted once this turn has ended.
+    delete: Option<oneshot::Sender<Result<(), crate::DeleteChatError>>>,
 }
 struct Coordinator<U: UnitOfWork> {
     enqueuer: Arc<EnqueueService<U>>,
@@ -230,6 +262,30 @@ impl QueueCoordinator {
             .send(Command::Enqueue(chat, draft, tx))
             .map_err(|_| EnqueueError::Unavailable)?;
         rx.await.map_err(|_| EnqueueError::Unavailable)?
+    }
+    /// Queue a message written by an agent, or add it to a waiting entry.
+    pub async fn enqueue_linked(
+        &self,
+        input: LinkedEnqueueInput,
+    ) -> Result<LinkedEnqueueOutcome, EnqueueError> {
+        let (tx, rx) = oneshot::channel();
+        self.commands
+            .send(Command::EnqueueLinked(input.chat_id, input, tx))
+            .map_err(|_| EnqueueError::Unavailable)?;
+        rx.await.map_err(|_| EnqueueError::Unavailable)?
+    }
+    /// Stop the chat's running turn, wait for it to end, then delete the chat.
+    pub async fn delete_chat(&self, chat: Uuid) -> Result<(), crate::DeleteChatError> {
+        let (tx, rx) = oneshot::channel();
+        let unavailable = || {
+            crate::DeleteChatError::Storage(PersistenceError::new(std::io::Error::other(
+                "the message coordinator is unavailable",
+            )))
+        };
+        self.commands
+            .send(Command::Delete(chat, tx))
+            .map_err(|_| unavailable())?;
+        rx.await.map_err(|_| unavailable())?
     }
     pub async fn queued_ids(&self, chat: Uuid) -> Result<Vec<Uuid>, ListQueuedIdsError> {
         let (tx, rx) = oneshot::channel();
@@ -356,6 +412,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 pending_request: None,
                 has_steered: false,
                 steering_available: false,
+                delete: None,
             },
         );
         let _ = self.output.send(QueueEvent::Started(chat));
@@ -409,6 +466,8 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 | Command::Compacted(c, _)
                 | Command::Edit(c, ..)
                 | Command::Enqueue(c, ..)
+                | Command::EnqueueLinked(c, ..)
+                | Command::Delete(c, _)
                 | Command::Ids(c, _)
                 | Command::Refresh(c)
                 | Command::Resume(c)
@@ -512,6 +571,50 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 if saved {
                     self.publish(chat).await?;
                     self.pump(chat).await?;
+                }
+            }
+            Command::EnqueueLinked(chat, input, reply) => {
+                if let Some(target) = input.merge_into
+                    && !self
+                        .running
+                        .get(&chat)
+                        .is_some_and(|run| run.entry == target)
+                    && self
+                        .writes
+                        .append_to_pending(chat, target, &format!("\n\n{}", input.draft.text))
+                        .await
+                        .map_err(QueueError::from_source)?
+                {
+                    let _ = reply.send(Ok(LinkedEnqueueOutcome::Merged(target)));
+                    self.publish(chat).await?;
+                    return Ok(());
+                }
+                let result = self
+                    .enqueuer
+                    .enqueue(&QueuedMessage {
+                        id: input.id,
+                        chat_id: chat,
+                        draft: input.draft,
+                        state: "pending".into(),
+                        error: None,
+                    })
+                    .await
+                    .map(|()| LinkedEnqueueOutcome::Queued(input.id));
+                let saved = result.is_ok();
+                let _ = reply.send(result);
+                if saved {
+                    self.publish(chat).await?;
+                    self.pump(chat).await?;
+                }
+            }
+            Command::Delete(chat, reply) => {
+                if let Some(run) = self.running.get_mut(&chat) {
+                    if let Some(stop) = run.stop.take() {
+                        let _ = stop.send(());
+                    }
+                    run.delete = Some(reply);
+                } else {
+                    let _ = reply.send(self.service.delete_chat(chat).await);
                 }
             }
             Command::Ids(chat, reply) => {
@@ -666,7 +769,9 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 }
             }
             Command::Finished(chat, result) => {
-                if let Some(run) = self.running.remove(&chat) {
+                let mut deleting = None;
+                if let Some(mut run) = self.running.remove(&chat) {
+                    deleting = run.delete.take();
                     let stopped = matches!(&result, Err(QueueError::Stopped));
                     let mut finished = DiagnosticEvent::new("queue", "entry_finished")
                         .chat(chat)
@@ -726,6 +831,10 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                     }
                 }
                 let _ = self.output.send(QueueEvent::Finished(chat, result));
+                if let Some(reply) = deleting {
+                    let _ = reply.send(self.service.delete_chat(chat).await);
+                    return Ok(());
+                }
                 self.publish(chat).await?;
                 self.pump(chat).await?;
             }

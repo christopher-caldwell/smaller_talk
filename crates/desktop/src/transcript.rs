@@ -4,7 +4,8 @@ use gpui::{
     rgb,
 };
 use smaller_talk_domain::{
-    ChatDelegations, ChatPlan, Delegation, DelegationStatus, Message, MessageRole, StepStatus,
+    ChatDelegations, ChatPlan, Delegation, DelegationStatus, Message, MessageOrigin, MessageRole,
+    OriginKind, StepStatus,
 };
 use std::{ops::Range, sync::Arc};
 use uuid::Uuid;
@@ -288,6 +289,23 @@ impl ChatsView {
     fn transcript_blocks(&mut self, chat: Uuid, message: Uuid) -> Option<Arc<[MarkdownBlock]>> {
         let state = self.states.get(&chat)?;
         let Some(shown) = state.messages.iter().find(|m| m.id == message) else {
+            // A later section of a note that holds several is shown under an id of its own.
+            let section = state.messages.iter().find_map(|m| {
+                let origin = self.origins.get(&m.id)?;
+                crate::notes::sections(origin.kind, &m.body)
+                    .into_iter()
+                    .enumerate()
+                    .find(|(index, _)| crate::notes::section_id(m.id, *index) == message)
+                    .map(|(_, section)| section.body)
+            });
+            if let Some(section) = section {
+                return Some(
+                    self.states
+                        .get_mut(&chat)?
+                        .markdown
+                        .get_or_parse(message, &section),
+                );
+            }
             // A delegated run's report is shown, and selected, as a message of its own.
             let report = state.delegations.runs().iter().find_map(|run| {
                 (report_id(run.anchor, &run.id) == message)
@@ -353,6 +371,11 @@ impl ChatsView {
         let Some(mut message) = self.states[&chat].messages.get(index).cloned() else {
             return div().into_any_element();
         };
+        // Written by an agent, not the user: shown as a note, from its whole stored text.
+        let note = (message.role == MessageRole::User)
+            .then(|| self.origins.get(&message.id).copied())
+            .flatten()
+            .map(|origin| (origin, message.body.clone()));
         let (comments, result) = if message.role == MessageRole::User {
             (
                 crate::browser::split_comments(&message.body).1,
@@ -376,8 +399,10 @@ impl ChatsView {
             .flex_col()
             .gap_2()
             .py_3();
-        let content = self.render_markdown(chat, message.id, &message.body, window, cx);
-        if message.role == MessageRole::User {
+        if let Some((origin, text)) = note {
+            body = body.child(self.render_note(chat, message.id, &origin, &text, window, cx));
+        } else if message.role == MessageRole::User {
+            let content = self.render_markdown(chat, message.id, &message.body, window, cx);
             let has_text = !message.body.trim().is_empty();
             body = body.items_end().when(has_text, |body| {
                 body.child(
@@ -417,6 +442,7 @@ impl ChatsView {
                     element_id("message-instructions", message_id),
                     "Instructions",
                 )
+                .debug_selector(|| "message-instructions".into())
                 .text_size(px(11.))
                 .text_color(rgb(MUTED))
                 .px_1()
@@ -426,6 +452,7 @@ impl ChatsView {
                 })),
             );
         } else {
+            let content = self.render_markdown(chat, message.id, &message.body, window, cx);
             body = body.child(
                 row()
                     .text_size(px(12.))
@@ -585,6 +612,104 @@ impl ChatsView {
             .items_center()
             .child(body)
             .into_any_element()
+    }
+
+    /// A message an agent wrote: a header for each linked chat it comes from, outside the
+    /// body, then only what that chat's agent wrote. The lines meant for the receiving agent
+    /// are still sent, but not shown.
+    fn render_note(
+        &mut self,
+        chat: Uuid,
+        message: Uuid,
+        origin: &MessageOrigin,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut card = div()
+            .id(element_id("note", message))
+            .debug_selector(|| "linked-note".into())
+            .w_full()
+            .min_w(px(0.))
+            .px_3()
+            .py_2()
+            .rounded_lg()
+            .border_1()
+            .border_color(quiet_border())
+            .bg(rgb(PANEL))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .text_size(px(14.))
+            .line_height(px(22.));
+        let lead = match origin.kind {
+            OriginKind::Brief => Some("Brief from"),
+            OriginKind::Message => Some("Message from"),
+            OriginKind::Note => None,
+        };
+        for (index, section) in crate::notes::sections(origin.kind, text)
+            .into_iter()
+            .enumerate()
+        {
+            let other = section.chat.unwrap_or(origin.origin_chat_id);
+            let known = self.chats.iter().find(|c| c.id == other);
+            let title = known
+                .map(|c| self.display_title(c))
+                .or(section.title.clone())
+                .unwrap_or_else(|| "A linked chat".into());
+            let exists = known.is_some();
+            let failed = section.outcome.as_deref() == Some("failed");
+            let header = row()
+                .gap_1()
+                .min_w(px(0.))
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(rgb(MUTED))
+                .child(icon("link").size(px(12.)).text_color(rgb(MUTED)))
+                .when_some(lead, |row, lead| {
+                    row.child(div().flex_shrink_0().child(lead))
+                })
+                .child(
+                    div()
+                        .id(element_id("note-chat", format!("{message}:{index}")))
+                        .debug_selector(move || format!("note-chat-{index}"))
+                        .min_w(px(0.))
+                        .truncate()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgb(if exists { ACCENT } else { TEXT }))
+                        .when(exists, |link| {
+                            link.cursor_pointer()
+                                .hover(|s| s.underline())
+                                .tooltip(hint("Open this chat"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_chat(other, None, cx)
+                                }))
+                        })
+                        .child(title),
+                )
+                .when_some(section.outcome.clone(), |row, outcome| {
+                    row.child(
+                        div()
+                            .flex_shrink_0()
+                            .px_1()
+                            .rounded_sm()
+                            .bg(rgb(PANEL_HOVER))
+                            .text_size(px(11.))
+                            .text_color(rgb(if failed { DANGER } else { MUTED }))
+                            .child(outcome),
+                    )
+                });
+            card = card
+                .when(index > 0, |card| {
+                    card.child(div().h(px(1.)).w_full().bg(quiet_border()))
+                })
+                .child(header);
+            if !section.body.is_empty() {
+                let id = crate::notes::section_id(message, index);
+                card = card.child(self.render_markdown(chat, id, &section.body, window, cx));
+            }
+        }
+        card.into_any_element()
     }
 
     /// The provider's step list as a checklist card under the turn that last changed it.

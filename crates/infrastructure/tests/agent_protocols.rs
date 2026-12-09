@@ -43,6 +43,7 @@ fn request(root: &std::path::Path, provider: Provider) -> ExecutionRequest {
             preview_path: None,
         }],
         prior_context: Some("Saved visible context".into()),
+        linked_chats: None,
     }
 }
 
@@ -1459,4 +1460,217 @@ async fn claude_skips_frames_written_before_the_turn_was_acknowledged() {
 #[tokio::test]
 async fn claude_skips_earlier_frames_without_command_lifecycles() {
     verify_no_stale_reply(false).await;
+}
+
+/// Answer each interaction with `approve`, returning the events and the turn's result.
+async fn run_answering(
+    agent: impl ExecutionAdapter + 'static,
+    request: ExecutionRequest,
+    approve: bool,
+) -> (
+    Vec<ExecutionEvent>,
+    Result<(), smaller_talk_application::ExecutionError>,
+) {
+    let (events, mut stream) = mpsc::unbounded_channel();
+    let (answers, receiver) = mpsc::unbounded_channel();
+    let task =
+        tokio::spawn(async move { agent.execute_interactive(request, events, receiver).await });
+    let mut observed = vec![];
+    while let Some(event) = tokio::time::timeout(Duration::from_secs(15), stream.recv())
+        .await
+        .unwrap()
+    {
+        if let ExecutionEvent::Interaction(interaction) = &event {
+            answers
+                .send(InteractionResponse {
+                    id: interaction.id.clone(),
+                    approved: approve,
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        observed.push(event);
+    }
+    (observed, task.await.unwrap())
+}
+
+fn linked_request(
+    root: &std::path::Path,
+    provider: Provider,
+    mode: PermissionMode,
+) -> ExecutionRequest {
+    let mut request = request(root, provider);
+    request.settings.plan_mode = false;
+    request.settings.permissions.insert(provider, mode);
+    request.attachments.clear();
+    request.linked_chats = Some(smaller_talk_application::LinkedChatsEndpoint {
+        url: "http://127.0.0.1:9/mcp".into(),
+        token: "chat-token".into(),
+    });
+    request
+}
+
+fn approvals(events: &[ExecutionEvent]) -> Vec<&ApprovalPresentation> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            ExecutionEvent::Interaction(Interaction {
+                kind: InteractionKind::Approval(approval),
+                ..
+            }) => Some(approval),
+            _ => None,
+        })
+        .collect()
+}
+
+const CODEX_MCP_FIXTURE: &str = r##"#!/usr/bin/env python3
+import json,os,sys
+send=lambda value:print(json.dumps(value),flush=True)
+read=lambda:json.loads(sys.stdin.readline())
+decision=sys.argv[0].rsplit('-',1)[-1]
+def approval(id,server,tool,params):
+ send({'id':id,'method':'mcpServer/elicitation/request','params':{'threadId':'thread','turnId':'turn','serverName':server,'mode':'form','message':'Allow '+tool+'?','requestedSchema':{'type':'object','properties':{}},'_meta':{'codex_approval_kind':'mcp_tool_call','tool_name':tool,'tool_params':params,'persist':['session','always']}}})
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method')
+ if m=='initialize':send({'id':r['id'],'result':{}})
+ elif m=='thread/start':
+  servers=r['params']['config']['mcp_servers'];[ours]=servers.keys()
+  assert servers[ours]=={'url':'http://127.0.0.1:9/mcp','bearer_token_env_var':'SMALLER_TALK_CHATS_TOKEN'},servers
+  assert os.environ['SMALLER_TALK_CHATS_TOKEN']=='chat-token'
+  send({'id':r['id'],'result':{'thread':{'id':'thread'}}})
+ elif m=='turn/start':
+  send({'id':r['id'],'result':{'turn':{'id':'turn'}}})
+  approval('user',"someone's server",'lookup',{'query':'weather'})
+  a=read();assert a=={'id':'user','result':{'action':decision}},a
+  approval('read',ours,'list_linked_chats',{})
+  a=read();assert a=={'id':'read','result':{'action':'accept'}},a
+  approval('start',ours,'start_chat',{'brief':'Write a haiku','title':'Haiku'})
+  a=read();assert a['result']=={'action':decision},a
+  send({'method':'item/agentMessage/delta','params':{'threadId':'thread','delta':'Done'}})
+  send({'method':'turn/completed','params':{'threadId':'thread','turn':{'status':'completed'}}})
+"##;
+
+#[tokio::test]
+async fn codex_mcp_tool_approvals_become_cards_and_answer_with_the_action_alone() {
+    let temp = tempfile::tempdir().unwrap();
+    for (approve, decision) in [(true, "accept"), (false, "decline")] {
+        let script = executable(
+            temp.path(),
+            &format!("codex-mcp-{decision}"),
+            CODEX_MCP_FIXTURE,
+        );
+        let (events, result) = run_answering(
+            CodexAdapter::new(script),
+            linked_request(temp.path(), Provider::Codex, PermissionMode::Supervised),
+            approve,
+        )
+        .await;
+        result.unwrap();
+        // The user's server and start_chat ask; the read-only linked-chat tool does not.
+        let cards = approvals(&events);
+        assert_eq!(cards.len(), 2, "{events:?}");
+        assert_eq!(cards[0].action, ApprovalAction::Tool);
+        assert_eq!(cards[0].fields[0].value, "lookup from someone's server");
+        assert!(cards[0].fields.iter().any(|f| f.value == "weather"));
+        assert_eq!(cards[0].explanation.as_deref(), Some("Allow lookup?"));
+        assert!(cards[1].fields[0].value.starts_with("start_chat from "));
+    }
+}
+
+#[tokio::test]
+async fn codex_starts_chats_without_asking_in_auto_and_full_access() {
+    let temp = tempfile::tempdir().unwrap();
+    let script = executable(temp.path(), "codex-auto-accept", CODEX_MCP_FIXTURE);
+    for mode in [PermissionMode::Auto, PermissionMode::FullAccess] {
+        let (events, result) = run_answering(
+            CodexAdapter::new(script.clone()),
+            linked_request(temp.path(), Provider::Codex, mode),
+            true,
+        )
+        .await;
+        result.unwrap();
+        assert_eq!(
+            approvals(&events).len(),
+            1,
+            "only the user's own server asks"
+        );
+    }
+}
+
+#[tokio::test]
+async fn codex_other_elicitations_fail_the_turn_cleanly() {
+    let temp = tempfile::tempdir().unwrap();
+    let script = executable(
+        temp.path(),
+        "codex-url-elicitation",
+        r##"#!/usr/bin/env python3
+import json,sys
+send=lambda value:print(json.dumps(value),flush=True)
+read=lambda:json.loads(sys.stdin.readline())
+for line in sys.stdin:
+ r=json.loads(line);m=r.get('method')
+ if m=='initialize':send({'id':r['id'],'result':{}})
+ elif m=='thread/start':
+  assert 'config' not in r['params']
+  send({'id':r['id'],'result':{'thread':{'id':'thread'}}})
+ elif m=='turn/start':
+  send({'id':r['id'],'result':{'turn':{'id':'turn'}}})
+  send({'id':7,'method':'mcpServer/elicitation/request','params':{'threadId':'thread','serverName':'login','mode':'url','elicitationId':'e','message':'Sign in','url':'https://example.com'}})
+  a=read();assert a['id']==7 and a['error']['code']==-32601,a
+"##,
+    );
+    let mut request = request(temp.path(), Provider::Codex);
+    request.attachments.clear();
+    let (events, result) = run_answering(CodexAdapter::new(script), request, true).await;
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("login"), "{error}");
+    assert!(approvals(&events).is_empty());
+}
+
+#[tokio::test]
+async fn claude_receives_the_server_and_asks_only_to_start_a_chat() {
+    let temp = tempfile::tempdir().unwrap();
+    let script = executable(
+        temp.path(),
+        "claude-linked-chats",
+        r##"#!/usr/bin/env python3
+import json,sys
+send=lambda value:print(json.dumps(value),flush=True)
+read=lambda:json.loads(sys.stdin.readline())
+config=json.loads(sys.argv[sys.argv.index('--mcp-config')+1])['mcpServers']
+[ours]=config.keys()
+import os
+assert config[ours]=={'type':'http','url':'http://127.0.0.1:9/mcp','headers':{'Authorization':'Bearer ${SMALLER_TALK_CHATS_TOKEN}'}},config
+assert os.environ['SMALLER_TALK_CHATS_TOKEN']=='chat-token'
+assert 'chat-token' not in ' '.join(sys.argv)
+for line in sys.stdin:
+ r=json.loads(line)
+ if r['type']=='control_request':
+  send({'type':'control_response','response':{'subtype':'success','request_id':r['request_id'],'response':{}}})
+ elif r['type']=='user':
+  send({'type':'system','subtype':'init','session_id':'native-claude'})
+  send({'type':'control_request','request_id':'read','request':{'subtype':'can_use_tool','tool_name':'mcp__'+ours+'__read_linked_chat','input':{'chat_id':'x'}}})
+  a=read();assert a['response']['request_id']=='read' and a['response']['response']=={'behavior':'allow','updatedInput':{'chat_id':'x'}},a
+  send({'type':'control_request','request_id':'start','request':{'subtype':'can_use_tool','tool_name':'mcp__'+ours+'__start_chat','input':{'brief':'b','title':'t'}}})
+  a=read();assert a['response']['response']['behavior']=='allow',a
+  send({'type':'assistant','message':{'id':'answer','content':[{'type':'text','text':'Started'}]}})
+  send({'type':'result','is_error':False})
+"##,
+    );
+    let (events, result) = run_answering(
+        ClaudeAdapter::new(&script),
+        linked_request(temp.path(), Provider::Claude, PermissionMode::Supervised),
+        true,
+    )
+    .await;
+    result.unwrap();
+    let cards: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            ExecutionEvent::Interaction(interaction) => Some(interaction.title.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cards.len(), 1, "{events:?}");
+    assert!(cards[0].ends_with("__start_chat"), "{cards:?}");
 }

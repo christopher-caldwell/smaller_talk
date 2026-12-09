@@ -133,6 +133,33 @@ impl QueueWrites for SqliteChatStore {
             .map_err(PersistenceError::new)?;
         tx.commit().await.map_err(PersistenceError::new)
     }
+    async fn append_to_pending(
+        &self,
+        chat: Uuid,
+        id: Uuid,
+        text: &str,
+    ) -> Result<bool, PersistenceError> {
+        let chat = chat.to_string();
+        let id = id.to_string();
+        let mut tx = self.pool().begin().await.map_err(PersistenceError::new)?;
+        let Some(payload) = sqlx::query_file_scalar!("src/queue/sql/pending_payload.sql", id, chat)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(PersistenceError::new)?
+        else {
+            return Ok(false);
+        };
+        let mut draft: Draft = serde_json::from_str(&payload).map_err(PersistenceError::new)?;
+        draft.text.push_str(text);
+        let payload = serde_json::to_string(&draft).map_err(PersistenceError::new)?;
+        let updated = sqlx::query_file!("src/queue/sql/replace_pending.sql", payload, id, chat)
+            .execute(&mut *tx)
+            .await
+            .map_err(PersistenceError::new)?
+            .rows_affected();
+        tx.commit().await.map_err(PersistenceError::new)?;
+        Ok(updated == 1)
+    }
 }
 
 #[async_trait]

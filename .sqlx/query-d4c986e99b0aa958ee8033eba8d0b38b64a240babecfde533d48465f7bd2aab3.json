@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT child_chat_id, parent_chat_id, created_at, automatic_wakeups FROM chat_links WHERE child_chat_id = ?;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "child_chat_id",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "parent_chat_id",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "created_at",
+        "ordinal": 2,
+        "type_info": "Integer"
+      },
+      {
+        "name": "automatic_wakeups",
+        "ordinal": 3,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d4c986e99b0aa958ee8033eba8d0b38b64a240babecfde533d48465f7bd2aab3"
+}

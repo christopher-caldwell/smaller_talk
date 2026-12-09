@@ -1,0 +1,196 @@
+//! Linked chats in the window: the sidebar, the "Started by" line, notes and the approval.
+use super::*;
+use crate::shell::run_blocks::tests::{Harness, click, wait};
+use gpui::{TestAppContext, VisualTestContext};
+
+/// A chat linked to the harness chat, stored before the window opens.
+fn linked_child(harness: &Harness) -> Uuid {
+    let child = harness
+        .runtime
+        .block_on(harness.services.chats.create_empty_chat())
+        .unwrap()
+        .id;
+    harness.runtime.block_on(async {
+        sqlx::query(
+            "INSERT INTO chat_links (child_chat_id, parent_chat_id, created_at) VALUES (?, ?, 0)",
+        )
+        .bind(child.to_string())
+        .bind(harness.chat.to_string())
+        .execute(harness.store.pool())
+        .await
+        .unwrap();
+    });
+    child
+}
+
+fn top(selector: String, cx: &mut VisualTestContext) -> gpui::Pixels {
+    cx.debug_bounds(Box::leak(selector.into_boxed_str()))
+        .expect("drawn")
+        .origin
+        .y
+}
+
+#[gpui::test]
+fn a_child_is_listed_under_its_parent_and_the_parent_says_it_waits(cx: &mut TestAppContext) {
+    let mut harness = Harness::new();
+    let child = linked_child(&harness);
+    let parent = harness.chat;
+    let (view, cx) = harness.open("Answer", cx);
+    // The links are read at startup.
+    wait(&view, cx, |v| v.parents.get(&child) == Some(&parent));
+    cx.run_until_parked();
+    // The child is newer, so without nesting it would be listed first.
+    assert!(top(format!("chat-row-{child}"), cx) > top(format!("chat-row-{parent}"), cx));
+    assert!(
+        cx.debug_bounds(Box::leak(format!("nested-{child}").into_boxed_str()))
+            .is_some()
+    );
+    assert!(
+        cx.debug_bounds(Box::leak(format!("nested-{parent}").into_boxed_str()))
+            .is_none()
+    );
+
+    view.update(cx, |v, cx| {
+        v.background.insert(
+            child,
+            BackgroundTurn {
+                activity: Some(Activity::Waiting),
+                pending: None,
+            },
+        );
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("children-1 waiting for you").is_some());
+
+    // A deleted parent leaves an ordinary chat.
+    view.update(cx, |v, cx| {
+        v.apply_event(UiEvent::Deleted(parent), cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds(Box::leak(format!("nested-{child}").into_boxed_str()))
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn a_child_shows_who_started_it_and_opens_it(cx: &mut TestAppContext) {
+    let mut harness = Harness::new();
+    let child = linked_child(&harness);
+    let parent = harness.chat;
+    let (view, cx) = harness.open("Answer", cx);
+    wait(&view, cx, |v| v.parents.contains_key(&child));
+    assert!(
+        cx.debug_bounds("started-by").is_none(),
+        "the parent has no parent"
+    );
+    view.update(cx, |v, cx| v.open_chat(child, None, cx));
+    wait(&view, cx, |v| {
+        v.states.get(&child).is_some_and(|s| s.loaded)
+    });
+    click("started-by", cx);
+    assert_eq!(view.read_with(cx, |v, _| v.active()), Some(parent));
+}
+
+#[gpui::test]
+fn a_note_is_a_card_with_only_what_the_other_agent_wrote(cx: &mut TestAppContext) {
+    let mut harness = Harness::new();
+    let child = linked_child(&harness);
+    let parent = harness.chat;
+    let note = Uuid::new_v4();
+    harness
+        .runtime
+        .block_on(harness.store.record_origin(&MessageOrigin {
+            message_id: note,
+            chat_id: parent,
+            origin_chat_id: child,
+            kind: OriginKind::Note,
+        }))
+        .unwrap();
+    let (view, cx) = harness.open("Answer", cx);
+    wait(&view, cx, |v| v.parents.contains_key(&child));
+    let message = Message {
+        id: note,
+        chat_id: parent,
+        role: MessageRole::User,
+        body: linked_chat_note("Kid", child, TurnOutcome::Completed, "**Done.**"),
+        created_at: chrono::Utc::now(),
+    };
+    view.update(cx, |v, cx| {
+        v.apply_event(
+            UiEvent::Queue(QueueEvent::Conversation(ConversationEvent::UserMessage(
+                message.clone(),
+            ))),
+            cx,
+        );
+    });
+    wait(&view, cx, |v| v.origins.contains_key(&note));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("linked-note").is_some());
+    assert!(cx.debug_bounds("message-instructions").is_none());
+    let shown = view.read_with(cx, |v, _| v.displayed_response_body(&message));
+    assert_eq!(shown, "**Done.**");
+    // The stored text, header and all, is unchanged.
+    let stored = view.read_with(cx, |v, _| {
+        v.states[&parent]
+            .messages
+            .iter()
+            .find(|m| m.id == note)
+            .map(|m| m.body.clone())
+    });
+    assert_eq!(stored, Some(message.body.clone()));
+    click("note-chat-0", cx);
+    assert_eq!(view.read_with(cx, |v, _| v.active()), Some(child));
+}
+
+#[gpui::test]
+fn starting_a_chat_has_its_own_card(cx: &mut TestAppContext) {
+    let mut harness = Harness::new();
+    let chat = harness.chat;
+    let (view, cx) = harness.open("Answer", cx);
+    let interaction = Interaction {
+        id: "1".into(),
+        title: "Codex needs approval".into(),
+        kind: InteractionKind::Approval(ApprovalPresentation {
+            action: ApprovalAction::Tool,
+            fields: vec![],
+            explanation: None,
+            raw_arguments: "{}".into(),
+            allow_label: "Approve once".into(),
+            linked_chat: Some(Box::new(LinkedChatPreview {
+                title: "Write fizzbuzz.py".into(),
+                brief: "Write it.".into(),
+                tool: "start_chat".into(),
+                server: "smaller_talk_chats".into(),
+                provider_label: Some("Codex".into()),
+                model_label: Some("GPT-6.2-Sol".into()),
+                ..Default::default()
+            })),
+        }),
+        deferred: false,
+    };
+    view.update(cx, |v, cx| {
+        v.apply_conversation(
+            ConversationEvent::Interaction {
+                chat_id: chat,
+                interaction,
+            },
+            cx,
+        );
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("start-chat").is_some());
+    assert!(cx.debug_bounds("start-chat-summary").is_some());
+    assert!(
+        cx.debug_bounds("approve-request").is_none(),
+        "not the generic card"
+    );
+    assert!(
+        cx.debug_bounds("start-chat-tool").is_none(),
+        "the tool is a detail"
+    );
+    click("approval-details", cx);
+    assert!(cx.debug_bounds("start-chat-tool").is_some());
+}

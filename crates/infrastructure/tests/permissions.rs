@@ -37,6 +37,7 @@ fn request(
         }),
         attachments: vec![],
         prior_context: None,
+        linked_chats: None,
         skills: vec![],
         retry_inputs: vec![],
         instructions: Default::default(),

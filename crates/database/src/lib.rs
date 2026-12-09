@@ -8,6 +8,7 @@ mod queue;
 mod transaction;
 pub use transaction::SqliteUnitOfWork;
 mod instructions;
+mod links;
 mod settings;
 mod skills;
 mod workspace;

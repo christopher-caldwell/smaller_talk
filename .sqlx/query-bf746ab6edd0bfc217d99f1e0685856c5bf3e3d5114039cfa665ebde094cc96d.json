@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat_links SET automatic_wakeups = automatic_wakeups - 1\nWHERE child_chat_id = ? AND automatic_wakeups > 0;\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "bf746ab6edd0bfc217d99f1e0685856c5bf3e3d5114039cfa665ebde094cc96d"
+}

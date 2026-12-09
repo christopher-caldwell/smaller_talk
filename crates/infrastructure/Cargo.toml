@@ -12,7 +12,7 @@ async-trait.workspace = true
 serde_json.workspace = true
 smaller-talk-application = { path = "../application" }
 smaller-talk-domain = { path = "../domain" }
-tokio = { workspace = true, features = ["process", "io-util", "time", "fs"] }
+tokio = { workspace = true, features = ["process", "io-util", "time", "fs", "net"] }
 base64 = "0.22"
 uuid = { workspace = true, features = ["v4"] }
 pty-process = { version = "0.5", features = ["async"] }

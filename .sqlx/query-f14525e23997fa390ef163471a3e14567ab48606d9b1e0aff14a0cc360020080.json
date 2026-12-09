@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT message_id, chat_id, origin_chat_id, kind FROM message_origins WHERE chat_id = ?;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "message_id",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "chat_id",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "origin_chat_id",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "kind",
+        "ordinal": 3,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "f14525e23997fa390ef163471a3e14567ab48606d9b1e0aff14a0cc360020080"
+}

@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT payload FROM message_queue WHERE id = ? AND chat_id = ? AND state = 'pending';\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "payload",
+        "ordinal": 0,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "346716a77c17292a4dca67b353eae6965402fd2876645f3967b3c10db0f2dbd3"
+}

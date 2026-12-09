@@ -140,6 +140,7 @@ pub(crate) fn present(tool: &str, input: &Value, turn_scope: bool) -> ApprovalPr
             "Approve once"
         }
         .into(),
+        linked_chat: None,
     }
 }
 

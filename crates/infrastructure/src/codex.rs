@@ -160,6 +160,14 @@ impl CodexAdapter {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        let linked_server = request
+            .linked_chats
+            .as_ref()
+            .map(|_| crate::linked_chats::server_name(&request.workspace));
+        if let Some(endpoint) = &request.linked_chats {
+            // Codex reads the token from its environment, so it is not in the thread's config.
+            command.env(crate::linked_chats::TOKEN_VARIABLE, &endpoint.token);
+        }
 
         let mut child = command.spawn().map_err(|error| {
             ExecutionError::with_source(
@@ -241,6 +249,12 @@ impl CodexAdapter {
         }
         if !request.instructions.text.is_empty() {
             thread_params["developerInstructions"] = json!(request.instructions.text);
+        }
+        if let (Some(endpoint), Some(name)) = (&request.linked_chats, &linked_server) {
+            thread_params["config"] = json!({ "mcp_servers": { name: {
+                "url": endpoint.url,
+                "bearer_token_env_var": crate::linked_chats::TOKEN_VARIABLE
+            }}});
         }
         if let Some(binding) = &request.binding {
             thread_params["threadId"] = json!(binding.native_session_id);
@@ -445,7 +459,18 @@ impl CodexAdapter {
                 event.record();
             }
             if value.get("method").is_some() && value.get("id").is_some() {
-                let interaction = read_interaction(&mut stdin, &value).await?;
+                if allow_linked_chat_tool(
+                    &mut stdin,
+                    &value,
+                    linked_server.as_deref(),
+                    &request.settings,
+                )
+                .await?
+                {
+                    continue;
+                }
+                let interaction =
+                    read_interaction(&mut stdin, &value, linked_server.as_deref()).await?;
                 interactions.push_back((interaction, value));
                 if interactions.len() == 1 {
                     crate::approvals::show_interaction(
@@ -957,9 +982,54 @@ fn validate_turn_status(turn: &Value) -> Result<(), ExecutionError> {
     )))
 }
 
+/// The tool an MCP server asks approval for, when an elicitation is Codex's approval prompt.
+fn mcp_tool_call(params: &Value) -> Option<(&str, &Value)> {
+    let meta = &params["_meta"];
+    if meta["codex_approval_kind"] != "mcp_tool_call" {
+        return None;
+    }
+    let tool = meta["tool_name"]
+        .as_str()
+        .or_else(|| params["tool_name"].as_str())?;
+    let arguments = match &meta["tool_params"] {
+        Value::Null => &params["tool_params"],
+        arguments => arguments,
+    };
+    Some((tool, arguments))
+}
+
+/// Accept a call to one of the app's own linked-chat tools without asking the user, where
+/// the rules allow it. The tools enforce every rule themselves.
+async fn allow_linked_chat_tool(
+    stdin: &mut ChildStdin,
+    request: &Value,
+    server: Option<&str>,
+    settings: &ExecutionSettings,
+) -> Result<bool, ExecutionError> {
+    let params = &request["params"];
+    if request["method"] != "mcpServer/elicitation/request"
+        || server.is_none_or(|server| params["serverName"] != server)
+    {
+        return Ok(false);
+    }
+    let Some((tool, _)) = mcp_tool_call(params) else {
+        return Ok(false);
+    };
+    if !crate::linked_chats::auto_approves(tool, settings) {
+        return Ok(false);
+    }
+    write_message(
+        stdin,
+        &json!({ "id": request["id"], "result": { "action": "accept" } }),
+    )
+    .await?;
+    Ok(true)
+}
+
 async fn read_interaction(
     stdin: &mut ChildStdin,
     request: &Value,
+    linked_server: Option<&str>,
 ) -> Result<Interaction, ExecutionError> {
     let method = request["method"].as_str().unwrap_or_default();
     let params = &request["params"];
@@ -977,6 +1047,33 @@ async fn read_interaction(
             params,
             method == "item/permissions/requestApproval",
         )),
+        "mcpServer/elicitation/request" if mcp_tool_call(params).is_some() => {
+            let (tool, arguments) = mcp_tool_call(params).expect("checked above");
+            let server = params["serverName"].as_str().unwrap_or("an MCP server");
+            let mut presentation = crate::approvals::present(tool, arguments, false);
+            presentation.action = ApprovalAction::Tool;
+            presentation.fields.insert(
+                0,
+                ApprovalField {
+                    label: "Tool".into(),
+                    value: format!("{tool} from {server}"),
+                    monospace: true,
+                },
+            );
+            presentation.explanation = params["message"].as_str().map(str::to_owned);
+            if linked_server.is_some_and(|ours| ours == server) {
+                presentation.linked_chat =
+                    crate::linked_chats::start_chat_preview(server, tool, arguments).map(Box::new);
+            }
+            InteractionKind::Approval(presentation)
+        }
+        "mcpServer/elicitation/request" => {
+            write_message(stdin, &json!({ "id": request["id"], "error": { "code": -32601, "message": "Smaller Talk can only answer tool approvals from MCP servers" } })).await?;
+            return Err(ExecutionError::new(format!(
+                "Codex relayed a request for input from the MCP server {}, which Smaller Talk cannot answer yet.",
+                params["serverName"]
+            )));
+        }
         _ => {
             write_message(stdin, &json!({ "id": request["id"], "error": { "code": -32601, "message": "Smaller Talk does not support this interaction" } })).await?;
             return Err(ExecutionError::new(format!(
@@ -1023,6 +1120,10 @@ async fn write_interaction_response(
         }
         "applyPatchApproval" | "execCommandApproval" => {
             json!({ "decision": if answer.approved { "approved" } else { "denied" } })
+        }
+        // Only the action: never Codex's options to remember the choice.
+        "mcpServer/elicitation/request" => {
+            json!({ "action": if answer.approved { "accept" } else { "decline" } })
         }
         _ => json!({ "decision": if answer.approved { "accept" } else { "decline" } }),
     };
@@ -1179,6 +1280,7 @@ mod tests {
             settings: Default::default(),
             attachments: vec![],
             prior_context: None,
+            linked_chats: None,
         }
     }
 
@@ -1267,6 +1369,7 @@ for line in sys.stdin:
                     settings: Default::default(),
                     attachments: vec![],
                     prior_context: None,
+                    linked_chats: None,
                 },
                 sender,
             )

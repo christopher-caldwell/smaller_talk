@@ -73,22 +73,22 @@ impl CommandRunner for FakeRunner {
 
 const REPLY: &str = "Run this:\n\n```bash\necho one\n```\n\nThen:\n\n```bash\necho two\n```";
 
-struct Harness {
-    runtime: tokio::runtime::Runtime,
+pub(in crate::shell) struct Harness {
+    pub runtime: tokio::runtime::Runtime,
     _folder: tempfile::TempDir,
     folder: PathBuf,
-    store: Arc<SqliteChatStore>,
+    pub store: Arc<SqliteChatStore>,
     runner: Arc<FakeRunner>,
-    services: Services,
+    pub services: Services,
     queue_events: Option<UnboundedReceiver<QueueEvent>>,
-    chat: Uuid,
+    pub chat: Uuid,
     message: Uuid,
     /// The Run button setting the view opens with.
     enabled: bool,
 }
 
 impl Harness {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -184,6 +184,7 @@ impl Harness {
             queue,
             workspace: Arc::new(WorkspaceService::new(store.clone(), store.clone())),
             attachments: Arc::new(LocalAttachments::new(folder.join("attachments"))),
+            links: store.clone(),
             runtime: runtime.handle().clone(),
         };
         Self {
@@ -201,7 +202,7 @@ impl Harness {
     }
 
     /// A window showing the chat, whose last message is `reply`.
-    fn open<'a>(
+    pub fn open<'a>(
         &mut self,
         reply: &str,
         cx: &'a mut TestAppContext,
@@ -224,7 +225,18 @@ impl Harness {
         };
         let queue_events = self.queue_events.take().unwrap();
         let (view, cx) = cx.add_window_view(|_, cx| {
-            ChatsView::new(services, chats, vec![], session, settings, queue_events, cx)
+            ChatsView::new(
+                services,
+                chats,
+                vec![],
+                session,
+                settings,
+                ServiceEvents {
+                    queue: queue_events,
+                    linked: mpsc::unbounded_channel().1,
+                },
+                cx,
+            )
         });
         let (chat, message) = (self.chat, self.message);
         wait(&view, cx, |v| v.states[&chat].loaded);
@@ -297,7 +309,11 @@ impl Harness {
     }
 }
 
-fn wait(view: &Entity<ChatsView>, cx: &mut VisualTestContext, done: impl Fn(&ChatsView) -> bool) {
+pub(in crate::shell) fn wait(
+    view: &Entity<ChatsView>,
+    cx: &mut VisualTestContext,
+    done: impl Fn(&ChatsView) -> bool,
+) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         cx.run_until_parked();
@@ -336,7 +352,7 @@ fn exit(run: &StartedRun, status: RunStatus, text: &str) {
         .unwrap();
 }
 
-fn click(selector: &'static str, cx: &mut VisualTestContext) {
+pub(in crate::shell) fn click(selector: &'static str, cx: &mut VisualTestContext) {
     let bounds = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("{selector} is not drawn"));

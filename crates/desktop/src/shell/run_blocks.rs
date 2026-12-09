@@ -10,7 +10,7 @@ use gpui::{Animation, AnimationExt, AnyElement, Pixels};
 use std::time::Instant;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// Output lines shown while a command runs, and after it until "Show more".
 const SHOWN_LINES: usize = 15;

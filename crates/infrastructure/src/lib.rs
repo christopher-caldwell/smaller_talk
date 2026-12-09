@@ -10,6 +10,9 @@ pub use codex::CodexAdapter;
 
 mod steering;
 
+mod linked_chats;
+pub use linked_chats::LinkedChatServer;
+
 mod approvals;
 
 mod repository;

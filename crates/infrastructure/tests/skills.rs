@@ -28,6 +28,7 @@ fn request(root: &Path, provider: Provider, skills: Vec<SkillMention>) -> Execut
         },
         attachments: vec![],
         prior_context: Some("Saved conversation: $old-skill stays context".into()),
+        linked_chats: None,
     }
 }
 async fn run(adapter: &dyn ExecutionAdapter, request: ExecutionRequest) -> String {

@@ -2,7 +2,7 @@
 
 use smaller_talk_application::{
     CompactionOutcome, CompactionRequest, ExecutionAdapter, ExecutionEvent, ExecutionRequest,
-    ProviderControl,
+    LinkedChatsEndpoint, ProviderControl,
 };
 use smaller_talk_domain::{Attachment, ExecutionBinding, ExecutionSettings, Provider};
 use smaller_talk_infrastructure::{AgentRouter, ClaudeAdapter, CodexAdapter};
@@ -24,6 +24,9 @@ args = sys.argv[1:]
 is_probe = "--model" not in args
 with (root / "starts").open("a") as log:
     log.write(f"{pid}\n")
+with (root / "tokens").open("a") as log:
+    token = os.environ.get("SMALLER_TALK_CHATS_TOKEN", "-")
+    log.write(f"{token} {' '.join(args).count(token) if token != '-' else 0}\n")
 
 if "--resume" in args:
     session = args[args.index("--resume") + 1]
@@ -97,6 +100,7 @@ impl Fixture {
             skills: Vec::new(),
             retry_inputs: Vec::new(),
             prior_context: None,
+            linked_chats: None,
         }
     }
 
@@ -105,6 +109,15 @@ impl Fixture {
             .unwrap()
             .lines()
             .map(|line| line.parse().unwrap())
+            .collect()
+    }
+
+    /// The linked-chat token each turn process received, or "-", and how often it was in argv.
+    fn tokens(&self) -> Vec<String> {
+        fs::read_to_string(self.root().join("tokens"))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
             .collect()
     }
 
@@ -247,4 +260,29 @@ async fn keeps_only_the_most_recent_chat_warm_and_resumes_after_a_crash() {
     assert_exited(cached).await;
     fixture.turn(first).await;
     assert_eq!(fixture.processes().len(), 4);
+}
+
+#[tokio::test]
+async fn a_warm_process_keeps_its_linked_chat_token_and_never_takes_another() {
+    let fixture = Fixture::new();
+    let endpoint = |token: &str| LinkedChatsEndpoint {
+        url: "http://127.0.0.1:9/mcp".into(),
+        token: token.into(),
+    };
+    let mut request = fixture.request();
+    request.linked_chats = Some(endpoint("token-a"));
+    let (binding, _) = fixture.turn(request.clone()).await;
+    request.binding = Some(binding);
+    // Same chat, same token: the warm process is reused.
+    fixture.turn(request.clone()).await;
+    assert_eq!(fixture.processes().len(), 1);
+    // A different token for the same chat (a new app launch) needs a new process.
+    request.linked_chats = Some(endpoint("token-b"));
+    fixture.turn(request.clone()).await;
+    // Without linked chats the variable is not passed on.
+    request.linked_chats = None;
+    fixture.turn(request).await;
+    assert_eq!(fixture.processes().len(), 3);
+    // The token is in the environment only, never in the arguments.
+    assert_eq!(fixture.tokens(), ["token-a 0", "token-b 0", "- 0"]);
 }

@@ -74,6 +74,19 @@ impl ConversationService {
         }
     }
 
+    /// Delete a chat whose turn, if any, has already ended.
+    pub async fn delete_chat(&self, id: Uuid) -> Result<(), crate::DeleteChatError> {
+        match self
+            .chat_writes
+            .delete_chat(id)
+            .await
+            .map_err(crate::DeleteChatError::Storage)?
+        {
+            crate::DeleteChatOutcome::Deleted => Ok(()),
+            crate::DeleteChatOutcome::NotFound => Err(crate::DeleteChatError::NotFound),
+        }
+    }
+
     pub async fn compact_conversation(
         &self,
         chat_id: Uuid,

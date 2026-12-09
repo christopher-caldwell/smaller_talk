@@ -72,16 +72,21 @@ def unpack(data, destination, prefix):
                 shutil.copyfileobj(source, output)
 
 
-def prepare(package, vendor):
+def prepare(package, vendor, reset=False):
     destination = vendor / package["directory"]
     if destination.exists():
-        if tree_sha256(destination) != package["tree_sha256"]:
+        if tree_sha256(destination) == package["tree_sha256"]:
+            print(f"Ready: {package['package']} {package['version']}")
+            return
+        if not reset:
             raise RuntimeError(
                 f"{destination} differs from the pinned patched source. "
-                "Preserve any local edits, then move that directory aside and retry."
+                "Preserve any local edits, then move that directory aside and retry.\n"
+                "To discard it and rebuild every stale dependency automatically, run:\n"
+                "  just deps-reset"
             )
-        print(f"Ready: {package['package']} {package['version']}")
-        return
+        print(f"Stale: {package['package']} {package['version']}; removing {destination}", flush=True)
+        shutil.rmtree(destination)
     data = archive_bytes(package)
     vendor.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".prepare-", dir=vendor) as temporary:
@@ -103,10 +108,15 @@ def prepare(package, vendor):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vendor-dir", type=Path, default=ROOT / "vendor")
+    parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="delete any vendored dependency that differs from its pin and rebuild it",
+    )
     args = parser.parse_args()
     try:
         for package in json.loads((PATCHES / "dependencies.json").read_text()):
-            prepare(package, args.vendor_dir.resolve())
+            prepare(package, args.vendor_dir.resolve(), args.reset)
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Dependency setup failed: {error}\n")
 

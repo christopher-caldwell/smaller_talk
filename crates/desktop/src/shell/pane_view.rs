@@ -337,6 +337,9 @@ impl ChatsView {
         if let Some(started_by) = self.render_started_by(id, cx) {
             detail = detail.child(started_by);
         }
+        if let Some(started_by) = self.render_started_by_schedule(id) {
+            detail = detail.child(started_by);
+        }
         detail = detail.child(self.render_transcript(id, window, cx));
         let compact_request = pending && height < px(600.);
         let interaction_height = if compact_request {

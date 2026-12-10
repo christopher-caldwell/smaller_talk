@@ -9,6 +9,7 @@ pub(super) enum SettingsSection {
     Browser,
     Commands,
     LinkedChats,
+    ScheduledTasks,
 }
 
 #[derive(Clone, Copy)]
@@ -41,7 +42,7 @@ impl SettingsPicker {
 
 // GPUI's focusable click controls already activate on Enter/Space release.
 // Keep Settings density separate from the chat controls.
-fn control(
+pub(super) fn control(
     id: impl Into<gpui::ElementId>,
     cx: &Context<ChatsView>,
     action: impl Fn(&mut ChatsView, &mut Window, &mut Context<ChatsView>) + 'static,
@@ -88,19 +89,19 @@ pub(super) fn toggle(
         )
 }
 
-fn caption(text: impl Into<String>) -> gpui::Div {
+pub(super) fn caption(text: impl Into<String>) -> gpui::Div {
     div()
         .text_size(px(12.))
         .text_color(rgb(MUTED))
         .child(text.into())
 }
-fn surface() -> gpui::Div {
+pub(super) fn surface() -> gpui::Div {
     div().w_full().rounded_lg().bg(rgb(PANEL)).flex().flex_col()
 }
-fn setting_row() -> gpui::Div {
+pub(super) fn setting_row() -> gpui::Div {
     row().min_h(px(44.)).px_3().py_2()
 }
-fn separator() -> gpui::Div {
+pub(super) fn separator() -> gpui::Div {
     div()
         .mx_3()
         .h(px(1.))
@@ -259,6 +260,8 @@ impl ChatsView {
         cx.notify();
     }
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The form's editors exist only while it is open.
+        self.schedule_ui.form = None;
         self.settings_open = false;
         if let Some(focus) = self.settings_focus.take() {
             focus.focus(window, cx);
@@ -997,6 +1000,7 @@ impl ChatsView {
             (SettingsSection::Browser, "Browser"),
             (SettingsSection::Commands, "Commands"),
             (SettingsSection::LinkedChats, "Linked Chats"),
+            (SettingsSection::ScheduledTasks, "Scheduled Tasks"),
         ] {
             let selected = self.settings_section == section;
             tabs = tabs.child(
@@ -1005,6 +1009,9 @@ impl ChatsView {
                     cx,
                     move |this, window, cx| {
                         this.settings_section = section;
+                        if section == SettingsSection::ScheduledTasks {
+                            this.load_schedules();
+                        }
                         if section == SettingsSection::Instructions {
                             this.open_instruction_scope(
                                 super::instructions::InstructionScope::Global,
@@ -1033,6 +1040,7 @@ impl ChatsView {
             SettingsSection::Browser => self.render_browser_page(&settings, cx),
             SettingsSection::Commands => self.render_commands_page(&settings, cx),
             SettingsSection::LinkedChats => self.render_linked_chats_page(&settings, cx),
+            SettingsSection::ScheduledTasks => self.render_scheduled_tasks_page(&settings, cx),
         };
         let header = div()
             .w_full()
@@ -1087,6 +1095,7 @@ impl ChatsView {
             SettingsSection::Browser => "settings-browser-scroll",
             SettingsSection::Commands => "settings-commands-scroll",
             SettingsSection::LinkedChats => "settings-linked-chats-scroll",
+            SettingsSection::ScheduledTasks => "settings-scheduled-tasks-scroll",
         };
         div()
             .flex_1()

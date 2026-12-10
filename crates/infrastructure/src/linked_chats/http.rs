@@ -250,12 +250,15 @@ async fn handle(request: Request, caller: Uuid, inner: &Inner) -> Response {
             }));
         }
     };
-    let service = inner.service.get().cloned();
+    let services = tools::Services {
+        links: inner.service.get().cloned(),
+        schedules: inner.schedules.get().cloned(),
+    };
     let replies: Vec<Value> = match &message {
         Value::Array(batch) => {
             let mut replies = Vec::new();
             for message in batch {
-                if let Some(reply) = tools::answer(service.as_ref(), caller, message).await {
+                if let Some(reply) = tools::answer(&services, caller, message).await {
                     replies.push(reply);
                 }
             }
@@ -264,7 +267,7 @@ async fn handle(request: Request, caller: Uuid, inner: &Inner) -> Response {
             }
             return Response::json(&Value::Array(replies));
         }
-        message => tools::answer(service.as_ref(), caller, message)
+        message => tools::answer(&services, caller, message)
             .await
             .into_iter()
             .collect(),

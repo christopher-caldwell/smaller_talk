@@ -1537,7 +1537,7 @@ for line in sys.stdin:
  elif m=='thread/start':
   servers=r['params']['config']['mcp_servers'];[ours]=servers.keys()
   assert r['params']['config']['tools']=={'update_plan':{'enabled':True}}
-  assert servers[ours]=={'url':'http://127.0.0.1:9/mcp','bearer_token_env_var':'SMALLER_TALK_CHATS_TOKEN'},servers
+  assert servers[ours]=={'url':'http://127.0.0.1:9/mcp','bearer_token_env_var':'SMALLER_TALK_CHATS_TOKEN','tool_timeout_sec':960},servers
   assert os.environ['SMALLER_TALK_CHATS_TOKEN']=='chat-token'
   send({'id':r['id'],'result':{'thread':{'id':'thread'}}})
  elif m=='turn/start':
@@ -1642,7 +1642,7 @@ read=lambda:json.loads(sys.stdin.readline())
 config=json.loads(sys.argv[sys.argv.index('--mcp-config')+1])['mcpServers']
 [ours]=config.keys()
 import os
-assert config[ours]=={'type':'http','url':'http://127.0.0.1:9/mcp','headers':{'Authorization':'Bearer ${SMALLER_TALK_CHATS_TOKEN}'}},config
+assert config[ours]=={'type':'http','url':'http://127.0.0.1:9/mcp','headers':{'Authorization':'Bearer ${SMALLER_TALK_CHATS_TOKEN}'},'timeout':960000},config
 assert os.environ['SMALLER_TALK_CHATS_TOKEN']=='chat-token'
 assert 'chat-token' not in ' '.join(sys.argv)
 for line in sys.stdin:

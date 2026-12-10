@@ -1,8 +1,8 @@
-//! The app-owned MCP server that offers the linked-chat tools to Claude and Codex.
+//! The app-owned MCP server that offers the linked-chat and schedule tools to Claude and Codex.
 //!
 //! It is MCP's streamable HTTP transport on a loopback port chosen at first use, answered with
 //! plain JSON (no event streams, no sessions). It is hand-written on Tokio rather than built on
-//! an HTTP crate: the transport needs one POST route and four JSON-RPC methods, and none of the
+//! an HTTP crate: the transport needs one POST route and a few JSON-RPC methods, and none of the
 //! workspace's dependencies includes an HTTP server.
 //!
 //! Each chat gets its own random bearer token for this launch, and the token is the caller's
@@ -15,6 +15,7 @@ mod tools;
 use async_trait::async_trait;
 use smaller_talk_application::{
     ExecutionError, LinkedChatEndpoints, LinkedChatService, LinkedChatsEndpoint,
+    ScheduleToolService,
 };
 use smaller_talk_domain::{ExecutionSettings, PermissionMode};
 use std::{
@@ -30,9 +31,11 @@ pub(crate) const SERVER_NAME: &str = "smaller_talk_chats";
 /// The environment variable Codex reads the bearer token from.
 pub(crate) const TOKEN_VARIABLE: &str = "SMALLER_TALK_CHATS_TOKEN";
 
-/// Whether a call to one of the app's tools is allowed without asking the user. Only
-/// `start_chat` asks, and only where the chat's permission mode asks for other actions. In
-/// Plan mode the call is let through so the tool itself can refuse it with a reason.
+/// Whether a call to one of the app's tools is allowed without the provider asking the user.
+/// Only `start_chat` asks, and only where the chat's permission mode asks for other actions. In
+/// Plan mode the call is let through so the tool itself can refuse it with a reason. The
+/// schedule tools that change anything ask the user themselves, in every mode, so the
+/// provider's prompt would only be a second card.
 pub(crate) fn auto_approves(tool: &str, settings: &ExecutionSettings) -> bool {
     tool != "start_chat"
         || settings.plan_mode
@@ -146,6 +149,7 @@ struct Inner {
     address: tokio::sync::OnceCell<SocketAddr>,
     tokens: Mutex<Tokens>,
     service: OnceLock<Arc<LinkedChatService>>,
+    schedules: OnceLock<Arc<ScheduleToolService>>,
 }
 
 /// Offers the tools of an attached [`LinkedChatService`]; listens once the first chat asks.
@@ -167,6 +171,7 @@ impl LinkedChatServer {
                 address: Default::default(),
                 tokens: Default::default(),
                 service: Default::default(),
+                schedules: Default::default(),
             }),
         }
     }
@@ -174,6 +179,11 @@ impl LinkedChatServer {
     /// The service is built after the conversation service that needs this server.
     pub fn attach(&self, service: Arc<LinkedChatService>) {
         let _ = self.inner.service.set(service);
+    }
+
+    /// Offer the schedule tools too, while the Scheduled Tasks setting is on.
+    pub fn attach_schedules(&self, service: Arc<ScheduleToolService>) {
+        let _ = self.inner.schedules.set(service);
     }
 
     /// Bind the loopback listener if it is not bound yet.

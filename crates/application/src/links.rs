@@ -192,6 +192,16 @@ impl LinkedChatService {
         Ok(settings)
     }
 
+    /// Whether the linked-chat tools are offered: the setting is on.
+    pub async fn offered(&self) -> Result<bool, LinkedChatError> {
+        Ok(self
+            .ports
+            .settings
+            .app_settings()
+            .await?
+            .linked_chats_enabled)
+    }
+
     /// Whether the caller was started by another chat, and so may not start chats itself.
     pub async fn is_child(&self, caller: Uuid) -> Result<bool, LinkedChatError> {
         Ok(self.ports.store.link_of_child(caller).await?.is_some())
@@ -441,82 +451,9 @@ impl LinkedChatService {
         input: &StartLinkedChatInput,
         settings: &AppSettings,
     ) -> Result<ExecutionSettings, LinkedChatError> {
-        let provider = input.provider.unwrap_or(parent.provider);
-        if !settings.provider(provider).enabled {
-            return Err(refused(format!(
-                "{} is turned off in Settings. Choose another provider.",
-                provider.label()
-            )));
-        }
-        let same = provider == parent.provider;
-        let mut model = input
-            .model
-            .clone()
-            .or_else(|| same.then(|| parent.model.clone()).flatten());
-        let mut effort = input.effort.clone().or_else(|| {
-            (same && input.model.is_none())
-                .then(|| parent.effort.clone())
-                .flatten()
-        });
-        if !same || input.model.is_some() || input.effort.is_some() {
-            let caps = self
-                .ports
-                .conversation
-                .capabilities(provider)
-                .await
-                .map_err(|error| {
-                    refused(format!(
-                        "Could not list {} models: {error}",
-                        provider.label()
-                    ))
-                })?;
-            let visible: Vec<_> = caps
-                .models
-                .iter()
-                .filter(|m| settings.visible(provider, &m.id))
-                .collect();
-            let chosen = match &model {
-                Some(id) => visible.iter().find(|m| m.id == *id).ok_or_else(|| {
-                    refused(format!(
-                        "Model {id:?} is not available for {}. Choose one of: {}.",
-                        provider.label(),
-                        visible
-                            .iter()
-                            .map(|m| m.id.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ))
-                })?,
-                None => visible
-                    .iter()
-                    .find(|m| m.is_default)
-                    .or_else(|| visible.first())
-                    .ok_or_else(|| {
-                        refused(format!("{} has no available models.", provider.label()))
-                    })?,
-            };
-            if let Some(level) = &effort
-                && !chosen.efforts.contains(level)
-            {
-                return Err(refused(format!(
-                    "Effort {level:?} is not available for {}. Choose one of: {}.",
-                    chosen.id,
-                    chosen.efforts.join(", ")
-                )));
-            }
-            model = Some(chosen.id.clone());
-            if effort.is_none() {
-                effort = chosen.default_effort.clone();
-            }
-        }
-        Ok(ExecutionSettings {
-            provider,
-            model,
-            effort,
-            plan_mode: false,
-            // The parent's own mode, never the user's default for new chats.
-            permissions: [(provider, parent.permission_mode())].into(),
-        })
+        derived_settings(&self.ports.conversation, parent, input, settings)
+            .await
+            .map_err(refused)
     }
 
     pub async fn send_message(
@@ -728,4 +665,82 @@ impl LinkedChatService {
             .find(|answer| answer.message_id == message.id)
             .map_or_else(|| message.body.clone(), |answer| answer.text))
     }
+}
+
+/// The caller's settings with a tool call's choices of provider, model and effort, checked
+/// against what the user can choose. The permission mode is always the caller's own, never the
+/// user's default for new chats.
+pub(crate) async fn derived_settings(
+    conversation: &ConversationService,
+    parent: &ExecutionSettings,
+    input: &StartLinkedChatInput,
+    settings: &AppSettings,
+) -> Result<ExecutionSettings, String> {
+    let provider = input.provider.unwrap_or(parent.provider);
+    if !settings.provider(provider).enabled {
+        return Err(format!(
+            "{} is turned off in Settings. Choose another provider.",
+            provider.label()
+        ));
+    }
+    let same = provider == parent.provider;
+    let mut model = input
+        .model
+        .clone()
+        .or_else(|| same.then(|| parent.model.clone()).flatten());
+    let mut effort = input.effort.clone().or_else(|| {
+        (same && input.model.is_none())
+            .then(|| parent.effort.clone())
+            .flatten()
+    });
+    if !same || input.model.is_some() || input.effort.is_some() {
+        let caps = conversation
+            .capabilities(provider)
+            .await
+            .map_err(|error| format!("Could not list {} models: {error}", provider.label()))?;
+        let visible: Vec<_> = caps
+            .models
+            .iter()
+            .filter(|m| settings.visible(provider, &m.id))
+            .collect();
+        let chosen = match &model {
+            Some(id) => visible.iter().find(|m| m.id == *id).ok_or_else(|| {
+                format!(
+                    "Model {id:?} is not available for {}. Choose one of: {}.",
+                    provider.label(),
+                    visible
+                        .iter()
+                        .map(|m| m.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })?,
+            None => visible
+                .iter()
+                .find(|m| m.is_default)
+                .or_else(|| visible.first())
+                .ok_or_else(|| format!("{} has no available models.", provider.label()))?,
+        };
+        if let Some(level) = &effort
+            && !chosen.efforts.contains(level)
+        {
+            return Err(format!(
+                "Effort {level:?} is not available for {}. Choose one of: {}.",
+                chosen.id,
+                chosen.efforts.join(", ")
+            ));
+        }
+        model = Some(chosen.id.clone());
+        if effort.is_none() {
+            effort = chosen.default_effort.clone();
+        }
+    }
+    Ok(ExecutionSettings {
+        provider,
+        model,
+        effort,
+        plan_mode: false,
+        // The parent's own mode, never the user's default for new chats.
+        permissions: [(provider, parent.permission_mode())].into(),
+    })
 }

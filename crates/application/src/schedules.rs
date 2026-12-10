@@ -6,7 +6,9 @@
 //! advance while the Mac sleeps. With the setting off or no schedule enabled it holds no timer
 //! at all and waits to be woken. One run is started at a time; a run that waits for the user
 //! gives up its place. Missed runs are recorded, never caught up.
+mod agent;
 mod watch;
+pub use agent::*;
 
 use crate::*;
 use async_trait::async_trait;
@@ -725,30 +727,8 @@ impl SchedulerService {
     }
 
     /// Create or update a schedule. Its next due time is worked out from now.
-    pub async fn save(&self, mut schedule: Schedule) -> Result<Schedule, ScheduleError> {
-        schedule.title = schedule
-            .title
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(60)
-            .collect();
-        if schedule.title.is_empty() {
-            return Err(invalid("Give the schedule a title."));
-        }
-        schedule.prompt = schedule.prompt.trim().to_owned();
-        if schedule.prompt.is_empty() {
-            return Err(invalid("Write the prompt each run starts with."));
-        }
-        schedule.cadence.validate().map_err(invalid)?;
-        if schedule.keep_runs == 0 {
-            return Err(invalid("Keep at least one run."));
-        }
-        if schedule.deadline_minutes == 0 {
-            return Err(invalid("Give each run at least a minute."));
-        }
-        schedule.execution.plan_mode = false;
+    pub async fn save(&self, schedule: Schedule) -> Result<Schedule, ScheduleError> {
+        let mut schedule = checked(schedule)?;
         let _one = self.work.lock().await;
         schedule.next_due_at = schedule
             .enabled
@@ -758,6 +738,20 @@ impl SchedulerService {
         self.changed();
         self.wake();
         Ok(schedule)
+    }
+
+    pub async fn find(&self, id: Uuid) -> Result<Option<Schedule>, ScheduleError> {
+        Ok(self.ports.store.find_schedule(id).await?)
+    }
+
+    /// When a schedule with `cadence` would next be due, from now.
+    pub fn next_due(&self, cadence: &Cadence) -> DateTime<Utc> {
+        self.ports.clock.next_due(cadence, self.now())
+    }
+
+    /// A short local date and time, as run titles show them.
+    pub fn stamp(&self, at: DateTime<Utc>) -> String {
+        self.ports.clock.stamp(at)
     }
 
     pub async fn set_enabled(&self, id: Uuid, enabled: bool) -> Result<(), ScheduleError> {
@@ -827,6 +821,35 @@ impl SchedulerService {
     ) -> Result<Option<ScheduledChat>, PersistenceError> {
         self.ports.store.scheduled_chat(chat).await
     }
+}
+
+/// A schedule as it would be saved, or why it cannot be: a one-line title of at most 60
+/// characters, a trimmed prompt, a valid cadence, and never Plan mode.
+pub fn checked(mut schedule: Schedule) -> Result<Schedule, ScheduleError> {
+    schedule.title = schedule
+        .title
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(60)
+        .collect();
+    if schedule.title.is_empty() {
+        return Err(invalid("Give the schedule a title."));
+    }
+    schedule.prompt = schedule.prompt.trim().to_owned();
+    if schedule.prompt.is_empty() {
+        return Err(invalid("Write the prompt each run starts with."));
+    }
+    schedule.cadence.validate().map_err(invalid)?;
+    if schedule.keep_runs == 0 {
+        return Err(invalid("Keep at least one run."));
+    }
+    if schedule.deadline_minutes == 0 {
+        return Err(invalid("Give each run at least a minute."));
+    }
+    schedule.execution.plan_mode = false;
+    Ok(schedule)
 }
 
 #[cfg(test)]

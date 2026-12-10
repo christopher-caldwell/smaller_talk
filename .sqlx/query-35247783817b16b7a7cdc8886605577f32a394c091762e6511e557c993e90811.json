@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO schedule_runs (id, schedule_id, chat_id, due_at, started_at, finished_at, outcome, detail)\nVALUES (?, ?, ?, ?, ?, ?, ?, ?);\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "35247783817b16b7a7cdc8886605577f32a394c091762e6511e557c993e90811"
+}

@@ -148,7 +148,10 @@ impl ChatsView {
                     let action = choice.action;
                     let description = match &action {
                         PickerAction::Permission(mode)
-                        | PickerAction::SettingsPermission(_, mode) => Some(mode.description()),
+                        | PickerAction::SettingsPermission(_, mode)
+                        | PickerAction::Schedule(schedules::ScheduleChoice::Permissions(mode)) => {
+                            Some(mode.description())
+                        }
                         _ => None,
                     };
                     items = items.child(
@@ -687,10 +690,21 @@ impl ChatsView {
                 .get(&(None, picker.anchor()))
                 .copied()
                 .unwrap_or_default();
-            let width = px(300.).min(viewport.width - px(24.));
-            let left = (bounds.right() - width)
-                .max(px(12.))
-                .min(viewport.width - width - px(12.));
+            let schedule = matches!(picker, settings::SettingsPicker::Schedule(_));
+            let width = if schedule {
+                bounds.size.width.max(px(220.)).min(px(300.))
+            } else {
+                px(300.)
+            }
+            .min(viewport.width - px(24.));
+            // A form's dropdown opens under its button; a settings row's ends at its right edge.
+            let left = if schedule {
+                bounds.left()
+            } else {
+                bounds.right() - width
+            }
+            .max(px(12.))
+            .min(viewport.width - width - px(12.));
             let below = viewport.height - bounds.bottom() - px(12.);
             let above = bounds.top() - px(12.);
             let upward = below < px(220.) && above > below;

@@ -293,9 +293,31 @@ fn main() -> anyhow::Result<()> {
         linked_output,
     ));
     linked_server.attach(linked.clone());
-    // The watcher passes every queue event on to the window, after noting finished turns.
+    // The watchers pass every queue event on to the window, after noting finished turns.
+    let (linked_watched, scheduler_input) = tokio::sync::mpsc::unbounded_channel();
+    runtime.block_on(async { linked.watch(coordinator_events, linked_watched) });
+    let (schedule_output, schedule_events) = tokio::sync::mpsc::unbounded_channel();
+    let scheduler = Arc::new(SchedulerService::new(
+        SchedulerPorts {
+            store: store.clone(),
+            settings: store.clone(),
+            workspace: store.clone(),
+            chats: chats.clone(),
+            queue: queue.clone(),
+            clock: Arc::new(SystemClock),
+            launch_folder: std::env::current_dir()?,
+        },
+        schedule_output,
+    ));
+    runtime
+        .block_on(scheduler.recover())
+        .context("Could not recover scheduled runs; run `just db-migrate`.")?;
     let (watched_output, queue_events) = tokio::sync::mpsc::unbounded_channel();
-    runtime.block_on(async { linked.watch(coordinator_events, watched_output) });
+    runtime.block_on(async {
+        scheduler.watch(scheduler_input, watched_output);
+        // Holds no timer while the setting is off or no schedule is on.
+        scheduler.start();
+    });
     let attachment_storage: Arc<dyn AttachmentStorage> = Arc::new(LocalAttachments::new(
         path.parent()
             .context("database has no parent")?
@@ -349,6 +371,7 @@ fn main() -> anyhow::Result<()> {
         attachments: attachment_storage,
         runtime: runtime.handle().clone(),
         links: store.clone(),
+        scheduler,
     };
     let app = gpui_platform::application().with_assets(theme::Icons);
     app.on_reopen(|cx| {
@@ -396,6 +419,7 @@ fn main() -> anyhow::Result<()> {
                 shell::ServiceEvents {
                     queue: queue_events,
                     linked: linked_events,
+                    schedules: schedule_events,
                 },
                 cx,
             )

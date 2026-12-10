@@ -10,6 +10,7 @@ mod logs;
 mod menus;
 mod navigation;
 mod navigation_tools;
+mod schedules;
 use navigation_tools::ManagementView;
 mod pane_view;
 mod panes;
@@ -68,12 +69,14 @@ pub struct Services {
     pub attachments: Arc<dyn AttachmentStorage>,
     pub runtime: tokio::runtime::Handle,
     pub links: Arc<dyn LinkStore>,
+    pub scheduler: Arc<SchedulerService>,
 }
 
 /// What the services report to the window.
 pub struct ServiceEvents {
     pub queue: mpsc::UnboundedReceiver<QueueEvent>,
     pub linked: mpsc::UnboundedReceiver<LinkedChatEvent>,
+    pub schedules: mpsc::UnboundedReceiver<ScheduleEvent>,
 }
 
 /// A turn in a chat that has no view state. Its events are otherwise dropped, so without this
@@ -295,6 +298,17 @@ enum UiEvent {
     Queue(QueueEvent),
     /// An agent in the last chat started this chat with the linked-chat tools.
     LinkedChatStarted(Chat, ChatPreferences, Uuid),
+    /// A schedule started this chat for one of its runs.
+    ScheduleRunStarted(Chat, ChatPreferences, ScheduledChat),
+    /// The chats schedules started, read at startup.
+    ScheduledChats(Vec<ScheduledChat>),
+    /// A schedule or run changed; the settings tab reads them again if it is open.
+    SchedulesChanged,
+    Schedules(Result<Vec<ScheduleSummary>, String>),
+    /// An action on a schedule's row was refused; the reason is shown under the row.
+    ScheduleFailed(Uuid, String),
+    /// A schedule save finished; a refusal is shown in its form.
+    ScheduleSaved(Uuid, Result<(), String>),
     /// Every link between chats, read at startup.
     Links(Vec<ChatLink>),
     /// Where an agent-written message came from.
@@ -368,6 +382,7 @@ pub struct ChatsView {
     pub(crate) parents: HashMap<Uuid, Uuid>,
     /// Messages an agent wrote, by message: notes, briefs and linked-chat messages.
     pub(crate) origins: HashMap<Uuid, MessageOrigin>,
+    pub(crate) schedule_ui: schedules::ScheduleUi,
     pub(crate) queues: HashMap<Uuid, MessageQueue>,
     pub(crate) metadata: HashMap<Uuid, ChatPreferences>,
     pub(crate) session: SessionState,
@@ -435,6 +450,7 @@ impl ChatsView {
         let ServiceEvents {
             queue: mut queue_events,
             linked: mut linked_events,
+            schedules: mut schedule_events,
         } = events;
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let (persist, mut writes) = mpsc::unbounded_channel();
@@ -442,6 +458,7 @@ impl ChatsView {
         let notices = sender.clone();
         let queue_notices = sender.clone();
         let linked_notices = queue_notices.clone();
+        let schedule_notices = queue_notices.clone();
         services.runtime.spawn(async move {
             while let Some(event) = queue_events.recv().await {
                 if queue_notices.send(UiEvent::Queue(event)).is_err() {
@@ -460,6 +477,26 @@ impl ChatsView {
                     .send(UiEvent::LinkedChatStarted(chat, preferences, parent))
                     .is_err()
                 {
+                    break;
+                }
+            }
+        });
+        services.runtime.spawn(async move {
+            while let Some(event) = schedule_events.recv().await {
+                let notice = match event {
+                    ScheduleEvent::RunStarted(run) => {
+                        let StartedRun {
+                            chat,
+                            preferences,
+                            schedule,
+                        } = *run;
+                        UiEvent::ScheduleRunStarted(chat, preferences, schedule)
+                    }
+                    // Retention deleted it, as if the user had.
+                    ScheduleEvent::ChatDeleted(id) => UiEvent::Deleted(id),
+                    ScheduleEvent::Changed => UiEvent::SchedulesChanged,
+                };
+                if schedule_notices.send(notice).is_err() {
                     break;
                 }
             }
@@ -539,6 +576,8 @@ impl ChatsView {
                                 .await
                                 .map_err(|e| e.to_string());
                             if result.is_ok() {
+                                // The scheduler holds no timer while off; it looks again now.
+                                storage.scheduler.wake();
                                 for provider in PROVIDERS {
                                     let prefs = settings.provider(provider);
                                     storage.providers.configure(
@@ -700,6 +739,7 @@ impl ChatsView {
             background: HashMap::new(),
             parents: HashMap::new(),
             origins: HashMap::new(),
+            schedule_ui: Default::default(),
             queues: HashMap::new(),
             metadata: HashMap::new(),
             session,
@@ -927,6 +967,14 @@ impl ChatsView {
             match services.links.all_links().await {
                 Ok(links) => {
                     let _ = notices.send(UiEvent::Links(links));
+                }
+                Err(e) => {
+                    let _ = notices.send(UiEvent::StorageError(e.to_string()));
+                }
+            }
+            match services.scheduler.scheduled_chats().await {
+                Ok(chats) => {
+                    let _ = notices.send(UiEvent::ScheduledChats(chats));
                 }
                 Err(e) => {
                     let _ = notices.send(UiEvent::StorageError(e.to_string()));
@@ -1612,6 +1660,32 @@ impl ChatsView {
                     self.chats.insert(0, chat);
                 }
             }
+            UiEvent::ScheduleRunStarted(chat, preferences, scheduled) => {
+                self.schedule_ui.chats.insert(chat.id, scheduled);
+                if !self.chats.iter().any(|c| c.id == chat.id) {
+                    self.refresh_project_activity();
+                    self.metadata.insert(chat.id, preferences);
+                    self.chats.insert(0, chat);
+                }
+            }
+            UiEvent::ScheduledChats(chats) => {
+                for scheduled in chats {
+                    self.schedule_ui.chats.insert(scheduled.chat_id, scheduled);
+                }
+            }
+            UiEvent::SchedulesChanged => {
+                if self.settings_open
+                    && self.settings_section == settings::SettingsSection::ScheduledTasks
+                {
+                    self.load_schedules();
+                }
+            }
+            UiEvent::Schedules(result) => match result {
+                Ok(summaries) => self.schedule_ui.loaded(summaries),
+                Err(error) => self.banner = Some(error),
+            },
+            UiEvent::ScheduleFailed(id, error) => self.schedule_ui.action_failed(id, error),
+            UiEvent::ScheduleSaved(id, result) => self.schedule_saved(id, result),
             UiEvent::Links(links) => {
                 for link in links {
                     self.parents.insert(link.child, link.parent);
@@ -1624,6 +1698,7 @@ impl ChatsView {
             }
             UiEvent::Deleted(id) => {
                 self.background.remove(&id);
+                self.schedule_ui.chats.remove(&id);
                 // The link rows cascade; a deleted parent's children become ordinary chats.
                 self.parents
                     .retain(|child, parent| *child != id && *parent != id);

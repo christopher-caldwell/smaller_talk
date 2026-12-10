@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE schedules SET next_due_at = ? WHERE id = ?;\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "0726022d0a96baa3612fdcaadb6cb532530ed199e5ff1f8b7f70bb5a4bb62e41"
+}

@@ -199,6 +199,7 @@ enum Command {
     Retry(Uuid, Uuid),
     Steer(Uuid, Uuid),
     Stop(Uuid, Uuid),
+    StopChat(Uuid),
     Respond(Uuid, InteractionResponse),
     Event(Uuid, ConversationEvent),
     Finished(Uuid, Result<(), QueueError>),
@@ -343,6 +344,10 @@ impl QueueCoordinator {
     pub fn stop(&self, chat: Uuid, entry: Uuid) {
         let _ = self.commands.send(Command::Stop(chat, entry));
     }
+    /// Stop whatever turn the chat is running, such as a scheduled run at its deadline.
+    pub fn stop_chat(&self, chat: Uuid) {
+        let _ = self.commands.send(Command::StopChat(chat));
+    }
     pub fn respond(&self, input: RespondQueueInput) {
         let _ = self
             .commands
@@ -475,6 +480,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 | Command::Retry(c, _)
                 | Command::Steer(c, _)
                 | Command::Stop(c, _)
+                | Command::StopChat(c)
                 | Command::Respond(c, _)
                 | Command::Event(c, _)
                 | Command::Finished(c, _)
@@ -687,6 +693,14 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
             Command::Stop(chat, entry) => {
                 if let Some(run) = self.running.get_mut(&chat)
                     && run.entry == entry
+                    && let Some(stop) = run.stop.take()
+                {
+                    let _ = stop.send(());
+                    self.publish(chat).await?;
+                }
+            }
+            Command::StopChat(chat) => {
+                if let Some(run) = self.running.get_mut(&chat)
                     && let Some(stop) = run.stop.take()
                 {
                     let _ = stop.send(());

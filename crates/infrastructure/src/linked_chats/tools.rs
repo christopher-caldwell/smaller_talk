@@ -21,7 +21,7 @@ pub(super) async fn answer(
         "initialize" => Ok(initialize(&params)),
         "ping" => Ok(json!({})),
         "tools/list" => match service {
-            Some(service) => match service.is_child(caller).await {
+            Some(service) => match service.starts_no_chats(caller).await {
                 Ok(child) => Ok(json!({ "tools": definitions(child) })),
                 Err(error) => Err((-32603, error.to_string())),
             },

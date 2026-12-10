@@ -226,6 +226,7 @@ impl gpui::AssetSource for Icons {
             "pencil" => include_bytes!("../assets/icons/pencil.svg"),
             "folder" => include_bytes!("../assets/icons/folder.svg"),
             "link" => include_bytes!("../assets/icons/link.svg"),
+            "clock" => include_bytes!("../assets/icons/clock.svg"),
             "trash" => include_bytes!("../assets/icons/trash.svg"),
             "chevron" => include_bytes!("../assets/icons/chevron.svg"),
             "compose" => include_bytes!("../assets/icons/compose.svg"),

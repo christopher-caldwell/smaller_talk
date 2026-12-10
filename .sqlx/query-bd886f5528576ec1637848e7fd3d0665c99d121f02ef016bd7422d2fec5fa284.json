@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE schedule_runs SET outcome = ?, finished_at = ?, detail = ?\nWHERE id = ? AND outcome IS NULL;\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "bd886f5528576ec1637848e7fd3d0665c99d121f02ef016bd7422d2fec5fa284"
+}

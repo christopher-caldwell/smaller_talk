@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, schedule_id, chat_id, due_at, started_at, finished_at, outcome, detail\nFROM schedule_runs WHERE schedule_id = ?\nORDER BY COALESCE(started_at, due_at) DESC, rowid DESC;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "schedule_id",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "chat_id",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "due_at",
+        "ordinal": 3,
+        "type_info": "Integer"
+      },
+      {
+        "name": "started_at",
+        "ordinal": 4,
+        "type_info": "Integer"
+      },
+      {
+        "name": "finished_at",
+        "ordinal": 5,
+        "type_info": "Integer"
+      },
+      {
+        "name": "outcome",
+        "ordinal": 6,
+        "type_info": "Text"
+      },
+      {
+        "name": "detail",
+        "ordinal": 7,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "f75e13cd65bde659a98555638fb8aa2f06ea26ca7f652c3f331a8afae41bd070"
+}

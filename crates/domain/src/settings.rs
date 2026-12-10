@@ -41,6 +41,9 @@ pub struct AppSettings {
     /// The opt-in linked chats: agents can start and message other chats. Off by default;
     /// when off, no tools are offered and provider launches are unchanged.
     pub linked_chats_enabled: bool,
+    /// The opt-in scheduled tasks: saved prompts the app runs as new chats on a cadence.
+    /// Off by default; when off, no scheduler timer runs.
+    pub scheduled_tasks_enabled: bool,
 }
 impl AppSettings {
     pub fn validate(&self) -> Result<(), AppSettingsValidationError> {

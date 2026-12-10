@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS(SELECT 1 FROM schedule_runs WHERE chat_id = ?) AS \"scheduled!: bool\";\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "scheduled!: bool",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "57995d997a76c026f54724a8dad5f3571e08b05cecddeccf3cde3ee35833ae93"
+}

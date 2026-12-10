@@ -12,6 +12,7 @@ pub(super) enum PickerAction {
     SettingsModel(settings::SettingsPicker, Provider, String),
     SettingsEffort(Option<String>),
     SettingsPermission(Provider, PermissionMode),
+    Schedule(schedules::ScheduleChoice),
 }
 
 pub(super) struct PickerChoice {
@@ -253,6 +254,10 @@ impl ChatsView {
             return;
         }
         self.dismiss_popup(window, cx);
+        if let PickerAction::Schedule(choice) = action {
+            self.choose_schedule(choice, window, cx);
+            return;
+        }
         if matches!(
             action,
             PickerAction::SettingsModel(..)
@@ -295,7 +300,8 @@ impl ChatsView {
             }
             PickerAction::SettingsModel(..)
             | PickerAction::SettingsEffort(_)
-            | PickerAction::SettingsPermission(..) => unreachable!(),
+            | PickerAction::SettingsPermission(..)
+            | PickerAction::Schedule(_) => unreachable!(),
         }
         self.save_preferences(id, prefs, cx);
     }

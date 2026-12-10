@@ -179,13 +179,25 @@ impl Harness {
             repositories: Arc::new(GitRepositoryReader::new("git".into(), "gh".into())),
             runner: runner.clone(),
             launch_folder: folder.clone(),
-            chats,
+            chats: chats.clone(),
             conversation,
-            queue,
+            queue: queue.clone(),
             workspace: Arc::new(WorkspaceService::new(store.clone(), store.clone())),
             attachments: Arc::new(LocalAttachments::new(folder.join("attachments"))),
             links: store.clone(),
             runtime: runtime.handle().clone(),
+            scheduler: Arc::new(SchedulerService::new(
+                SchedulerPorts {
+                    store: store.clone(),
+                    settings: store.clone(),
+                    workspace: store.clone(),
+                    chats: chats.clone(),
+                    queue: queue.clone(),
+                    clock: Arc::new(SystemClock),
+                    launch_folder: folder.clone(),
+                },
+                mpsc::unbounded_channel().0,
+            )),
         };
         Self {
             runtime,
@@ -234,6 +246,7 @@ impl Harness {
                 ServiceEvents {
                     queue: queue_events,
                     linked: mpsc::unbounded_channel().1,
+                    schedules: mpsc::unbounded_channel().1,
                 },
                 cx,
             )

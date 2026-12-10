@@ -154,6 +154,18 @@ pub(crate) fn due_action(due: DateTime<Utc>, now: DateTime<Utc>, busy: bool) -> 
     }
 }
 
+/// A run chat's title. A second run of a schedule in the same minute gets " (2)", and so on,
+/// so the two chats can be told apart; `last` is the schedule's previous title and its count.
+pub(crate) fn run_title(base: String, last: Option<&(String, u32)>) -> (String, u32) {
+    match last {
+        Some((previous, count)) if *previous == base => {
+            let count = count + 1;
+            (format!("{base} ({count})"), count)
+        }
+        _ => (base, 1),
+    }
+}
+
 /// How long to sleep before looking at the clock again: until `until`, at most one step.
 /// `None` means nothing is waiting on time, so no timer is needed.
 pub(crate) fn sleep_step(until: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Option<Duration> {
@@ -187,6 +199,8 @@ struct State {
     pending: VecDeque<PendingRun>,
     /// The setting at the last look; `None` before the first.
     was_enabled: Option<bool>,
+    /// Each schedule's last run title before any suffix, and how many runs used it.
+    titles: HashMap<Uuid, (String, u32)>,
 }
 
 impl State {
@@ -501,6 +515,13 @@ impl SchedulerService {
         }
         self.ports.store.insert_run(&run).await?;
         let chat_id = Uuid::new_v4();
+        let title = {
+            let base = format!("{} · {}", schedule.title, self.ports.clock.stamp(now));
+            let mut state = self.state();
+            let (title, count) = run_title(base.clone(), state.titles.get(&schedule.id));
+            state.titles.insert(schedule.id, (base, count));
+            title
+        };
         let started = self
             .ports
             .chats
@@ -511,11 +532,7 @@ impl SchedulerService {
                     text: schedule.prompt.clone(),
                     ..Default::default()
                 },
-                title: Some(format!(
-                    "{} · {}",
-                    schedule.title,
-                    self.ports.clock.stamp(now)
-                )),
+                title: Some(title),
             })
             .await;
         let chat = match started {
@@ -833,6 +850,20 @@ mod tests {
         // After a night asleep, missed even though the schedule is busy.
         assert_eq!(due_action(due, at(17, 0, 0), true), DueAction::Missed);
         assert_eq!(due_action(due, at(9, 0, 30), true), DueAction::Skip);
+    }
+
+    #[test]
+    fn a_second_run_in_the_same_minute_gets_a_number() {
+        let base = "Eval summary · Dec 9, 19:14".to_owned();
+        let first = run_title(base.clone(), None);
+        assert_eq!(first, (base.clone(), 1));
+        let second = run_title(base.clone(), Some(&(base.clone(), first.1)));
+        assert_eq!(second, ("Eval summary · Dec 9, 19:14 (2)".to_owned(), 2));
+        let third = run_title(base.clone(), Some(&(base.clone(), second.1)));
+        assert_eq!(third.0, "Eval summary · Dec 9, 19:14 (3)");
+        // The next minute is the short title again.
+        let later = "Eval summary · Dec 9, 19:15".to_owned();
+        assert_eq!(run_title(later.clone(), Some(&(base, 3))), (later, 1));
     }
 
     #[test]

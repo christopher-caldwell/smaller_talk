@@ -36,29 +36,37 @@ fn next_of<T: PartialEq + Clone>(items: &[T], current: &T) -> T {
     items[(at + 1) % items.len()].clone()
 }
 
-/// Read the form's text fields into a cadence. Errors are written for the user.
+/// An hour and minute written as HH:MM.
+fn parse_time(time: &str) -> Option<(u8, u8)> {
+    let (hour, minute) = time.trim().split_once(':')?;
+    Some((hour.trim().parse().ok()?, minute.trim().parse().ok()?))
+}
+
+/// A minute past the hour, written as `14` or `:14`.
+fn parse_minute(minute: &str) -> Option<u8> {
+    minute.trim().trim_start_matches(':').trim().parse().ok()
+}
+
+/// Read the form's cadence fields into a cadence. Errors are written for the user.
 pub(crate) fn parse_cadence(
     kind: CadenceKind,
     weekday: u8,
     time: &str,
+    minute: &str,
     hours: &str,
 ) -> Result<Cadence, String> {
-    let time = time.trim();
     let cadence = if kind == CadenceKind::EveryHours {
         let hours = hours
             .trim()
             .parse::<u8>()
             .map_err(|_| "Enter the number of hours between runs, 1 to 24.".to_owned())?;
-        let minute = time
-            .trim_start_matches(':')
-            .parse::<u8>()
-            .map_err(|_| "Enter the minute past the hour, 0 to 59.".to_owned())?;
+        let minute = parse_minute(minute)
+            .filter(|m| *m < 60)
+            .ok_or_else(|| "Enter the minute past the hour, 0 to 59.".to_owned())?;
         Cadence::EveryHours { hours, minute }
     } else {
-        let (hour, minute) = time
-            .split_once(':')
-            .and_then(|(h, m)| Some((h.trim().parse::<u8>().ok()?, m.trim().parse::<u8>().ok()?)))
-            .ok_or_else(|| "Enter the time as HH:MM, such as 09:00.".to_owned())?;
+        let (hour, minute) =
+            parse_time(time).ok_or_else(|| "Enter the time as HH:MM, such as 09:00.".to_owned())?;
         match kind {
             CadenceKind::Daily => Cadence::Daily { hour, minute },
             CadenceKind::Weekdays => Cadence::Weekdays { hour, minute },
@@ -73,18 +81,108 @@ pub(crate) fn parse_cadence(
     Ok(cadence)
 }
 
+/// The time and minute fields after Repeat changes between "Every N hours" and a kind with a
+/// clock time, so the field now shown keeps the minute the user chose: 19:14 becomes minute 14,
+/// and minute 14 becomes 19:14, or 09:14 when the time field holds no time. A field that does
+/// not parse is left as it is.
+pub(crate) fn carry_minute(
+    from: CadenceKind,
+    to: CadenceKind,
+    time: &str,
+    minute: &str,
+) -> (String, String) {
+    let (time, minute) = (time.to_owned(), minute.to_owned());
+    let hourly = |kind| kind == CadenceKind::EveryHours;
+    if hourly(from) == hourly(to) {
+        return (time, minute);
+    }
+    if hourly(to) {
+        match parse_time(&time) {
+            Some((_, m)) => (time, format!("{m:02}")),
+            None => (time, minute),
+        }
+    } else {
+        match parse_minute(&minute) {
+            Some(m) => {
+                let hour = parse_time(&time).map_or(9, |(h, _)| h);
+                (format!("{hour:02}:{m:02}"), minute)
+            }
+            None => (time, minute),
+        }
+    }
+}
+
+/// The form's text fields, as typed.
+pub(crate) struct FormText {
+    pub title: String,
+    pub prompt: String,
+    pub time: String,
+    pub minute: String,
+    pub hours: String,
+    pub keep: String,
+    pub deadline: String,
+}
+
+/// What the form's fields hold once they are read.
+#[derive(Debug, PartialEq)]
+pub(crate) struct FormValues {
+    pub cadence: Cadence,
+    pub keep_runs: u32,
+    pub deadline_minutes: u32,
+}
+
+/// Check every field the form shows, in the order it shows them. The message is shown in the
+/// form, written for the user.
+pub(crate) fn read_form(
+    kind: CadenceKind,
+    weekday: u8,
+    text: &FormText,
+) -> Result<FormValues, String> {
+    if text.title.trim().is_empty() {
+        return Err("Give the schedule a title.".into());
+    }
+    if text.prompt.trim().is_empty() {
+        return Err("Write the prompt each run starts with.".into());
+    }
+    let cadence = parse_cadence(kind, weekday, &text.time, &text.minute, &text.hours)?;
+    let keep_runs = text
+        .keep
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|n| (1..=1000).contains(n))
+        .ok_or("Keep between 1 and 1000 runs.")?;
+    let deadline_minutes = text
+        .deadline
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|n| (1..=24 * 60).contains(n))
+        .ok_or("Give each run between 1 and 1440 minutes.")?;
+    Ok(FormValues {
+        cadence,
+        keep_runs,
+        deadline_minutes,
+    })
+}
+
 pub(crate) struct ScheduleEditors {
     title: Entity<Composer>,
     prompt: Entity<Composer>,
     time: Entity<Composer>,
+    minute: Entity<Composer>,
     hours: Entity<Composer>,
     keep: Entity<Composer>,
     deadline: Entity<Composer>,
 }
 
 pub(crate) struct ScheduleForm {
+    /// The schedule's id, chosen when the form opens so saving twice cannot make two.
+    id: Uuid,
     /// The schedule being edited, or `None` for a new one.
     editing: Option<Schedule>,
+    /// Why the fields cannot be saved, shown above the Save button.
+    pub error: Option<String>,
     kind: CadenceKind,
     weekday: u8,
     project: Option<String>,
@@ -123,7 +221,15 @@ impl ChatsView {
         let notices = self.sender.clone();
         self.services.runtime.spawn(async move {
             let result = match action {
-                ScheduleAction::Save(schedule) => scheduler.save(schedule).await.map(|_| ()),
+                ScheduleAction::Save(schedule) => {
+                    let id = schedule.id;
+                    let saved = scheduler.save(schedule).await.map(|_| ());
+                    let _ = notices.send(UiEvent::ScheduleSaved(
+                        id,
+                        saved.map_err(|error| error.to_string()),
+                    ));
+                    Ok(())
+                }
                 ScheduleAction::Enable(id, enabled) => scheduler.set_enabled(id, enabled).await,
                 ScheduleAction::Delete(id) => scheduler.delete(id).await,
                 ScheduleAction::RunNow(id) => scheduler.run_now(id).await,
@@ -172,11 +278,13 @@ impl ChatsView {
             (editor, text)
         };
         let (hour, minute) = base.cadence.time();
-        let time = if CadenceKind::of(&base.cadence) == CadenceKind::EveryHours {
-            format!("{minute:02}")
+        let hour = if CadenceKind::of(&base.cadence) == CadenceKind::EveryHours {
+            9
         } else {
-            format!("{hour:02}:{minute:02}")
+            hour
         };
+        let time = format!("{hour:02}:{minute:02}");
+        let minute = format!("{minute:02}");
         let hours = match base.cadence {
             Cadence::EveryHours { hours, .. } => hours.to_string(),
             _ => "4".into(),
@@ -190,6 +298,7 @@ impl ChatsView {
                 true,
             ),
             field(cx, time, "09:00", false),
+            field(cx, minute, "00", false),
             field(cx, hours, "4", false),
             field(cx, base.keep_runs.to_string(), "10", false),
             field(cx, base.deadline_minutes.to_string(), "30", false),
@@ -197,9 +306,11 @@ impl ChatsView {
         for (editor, text) in &fields {
             editor.update(cx, |e, cx| e.set_content(text.clone(), window, cx));
         }
-        let [title, prompt, time, hours, keep, deadline] = fields.map(|(editor, _)| editor);
+        let [title, prompt, time, minute, hours, keep, deadline] = fields.map(|(editor, _)| editor);
         title.focus_handle(cx).focus(window, cx);
         self.schedule_ui.form = Some(ScheduleForm {
+            id: base.id,
+            error: None,
             kind: CadenceKind::of(&base.cadence),
             weekday: match base.cadence {
                 Cadence::Weekly { weekday, .. } => weekday,
@@ -212,6 +323,7 @@ impl ChatsView {
                 title,
                 prompt,
                 time,
+                minute,
                 hours,
                 keep,
                 deadline,
@@ -226,53 +338,57 @@ impl ChatsView {
         };
         let text = |editor: &Entity<Composer>| editor.read(cx).content();
         let e = &form.editors;
-        let parsed = (|| {
-            let cadence = parse_cadence(form.kind, form.weekday, &text(&e.time), &text(&e.hours))?;
-            let keep_runs = text(&e.keep)
-                .trim()
-                .parse::<u32>()
-                .ok()
-                .filter(|n| (1..=1000).contains(n))
-                .ok_or("Keep between 1 and 1000 runs.")?;
-            let deadline_minutes = text(&e.deadline)
-                .trim()
-                .parse::<u32>()
-                .ok()
-                .filter(|n| (1..=24 * 60).contains(n))
-                .ok_or("Give each run between 1 and 1440 minutes.")?;
-            Ok::<_, String>((cadence, keep_runs, deadline_minutes))
-        })();
-        let (cadence, keep_runs, deadline_minutes) = match parsed {
-            Ok(parsed) => parsed,
+        let fields = FormText {
+            title: text(&e.title),
+            prompt: text(&e.prompt),
+            time: text(&e.time),
+            minute: text(&e.minute),
+            hours: text(&e.hours),
+            keep: text(&e.keep),
+            deadline: text(&e.deadline),
+        };
+        let read = read_form(form.kind, form.weekday, &fields);
+        let values = match read {
+            Ok(values) => values,
             Err(error) => {
-                self.banner = Some(error);
+                if let Some(form) = &mut self.schedule_ui.form {
+                    form.error = Some(error);
+                }
                 cx.notify();
                 return;
             }
         };
         let base = form.editing.clone();
         let schedule = Schedule {
-            id: base.as_ref().map_or_else(Uuid::new_v4, |s| s.id),
-            title: text(&e.title),
-            prompt: text(&e.prompt),
+            id: form.id,
+            title: fields.title,
+            prompt: fields.prompt,
             project_id: form.project.clone(),
             execution: form.execution.clone(),
-            cadence,
+            cadence: values.cadence,
             enabled: base.as_ref().is_none_or(|s| s.enabled),
             next_due_at: None,
-            keep_runs,
-            deadline_minutes,
+            keep_runs: values.keep_runs,
+            deadline_minutes: values.deadline_minutes,
             created_at: base.map_or_else(chrono::Utc::now, |s| s.created_at),
         };
-        if schedule.title.trim().is_empty() || schedule.prompt.trim().is_empty() {
-            self.banner = Some("Give the schedule a title and a prompt.".into());
-            cx.notify();
-            return;
+        if let Some(form) = &mut self.schedule_ui.form {
+            form.error = None;
         }
-        self.banner = None;
-        self.schedule_ui.form = None;
+        // The form stays open until the save is done, so a refusal is shown in it.
         self.schedule_action(ScheduleAction::Save(schedule));
         cx.notify();
+    }
+
+    /// A save finished: close its form, or show why it was refused in the form.
+    pub(crate) fn schedule_saved(&mut self, id: Uuid, result: Result<(), String>) {
+        let form = self.schedule_ui.form.as_mut().filter(|form| form.id == id);
+        match (result, form) {
+            (Ok(()), Some(_)) => self.schedule_ui.form = None,
+            (Ok(()), None) => {}
+            (Err(error), Some(form)) => form.error = Some(error),
+            (Err(error), None) => self.banner = Some(error),
+        }
     }
 
     /// The models a schedule can use: every visible model of an enabled provider.
@@ -324,6 +440,33 @@ impl ChatsView {
         cx.notify();
     }
 
+    /// The next Repeat choice. The time or minute field it shows keeps the minute chosen.
+    fn cycle_kind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.schedule_ui.form else {
+            return;
+        };
+        let from = form.kind;
+        form.kind = next_of(&CadenceKind::ALL, &from);
+        let (time_editor, minute_editor) = (form.editors.time.clone(), form.editors.minute.clone());
+        let (time, minute) = carry_minute(
+            from,
+            form.kind,
+            &time_editor.read(cx).content(),
+            &minute_editor.read(cx).content(),
+        );
+        time_editor.update(cx, |e, cx| {
+            if e.content() != time {
+                e.set_content(time, window, cx);
+            }
+        });
+        minute_editor.update(cx, |e, cx| {
+            if e.content() != minute {
+                e.set_content(minute, window, cx);
+            }
+        });
+        cx.notify();
+    }
+
     fn render_schedule_form(&self, cx: &Context<Self>) -> Option<gpui::Div> {
         let form = self.schedule_ui.form.as_ref()?;
         let label = |text: &'static str| {
@@ -344,18 +487,19 @@ impl ChatsView {
                 .text_size(px(13.))
                 .child(editor.clone())
         };
-        let cycler = |id: &'static str,
-                      text: String,
-                      action: fn(&mut ChatsView, &mut Context<ChatsView>)| {
-            control(id, cx, move |this, _, cx| action(this, cx))
-                .px_2()
-                .py_1()
-                .bg(rgb(COMPOSER))
-                .min_w(px(0.))
-                .truncate()
-                .tooltip(hint("Click to change"))
-                .child(text)
-        };
+        let cycler =
+            |id: &'static str,
+             text: String,
+             action: fn(&mut ChatsView, &mut Window, &mut Context<ChatsView>)| {
+                control(id, cx, action)
+                    .px_2()
+                    .py_1()
+                    .bg(rgb(COMPOSER))
+                    .min_w(px(0.))
+                    .truncate()
+                    .tooltip(hint("Click to change"))
+                    .child(text)
+            };
         let e = &form.editors;
         let execution = &form.execution;
         let model = self.schedule_model(execution.provider, execution.model.as_deref());
@@ -381,15 +525,17 @@ impl ChatsView {
             .child(separator())
             .child(line(
                 "Repeat",
-                cycler("schedule-kind", form.kind.label().into(), |this, cx| {
-                    this.cycle_form(cx, |_, f| f.kind = next_of(&CadenceKind::ALL, &f.kind))
-                })
+                cycler(
+                    "schedule-kind",
+                    form.kind.label().into(),
+                    |this, window, cx| this.cycle_kind(window, cx),
+                )
                 .into_any_element(),
             ));
         if form.kind == CadenceKind::EveryHours {
             fields = fields
                 .child(line("Hours between", input(&e.hours).into_any_element()))
-                .child(line("Minute past", input(&e.time).into_any_element()));
+                .child(line("Minute past", input(&e.minute).into_any_element()));
         } else {
             if form.kind == CadenceKind::Weekly {
                 fields = fields.child(line(
@@ -397,7 +543,7 @@ impl ChatsView {
                     cycler(
                         "schedule-weekday",
                         WEEKDAY_NAMES[usize::from(form.weekday.min(6))].into(),
-                        |this, cx| this.cycle_form(cx, |_, f| f.weekday = (f.weekday + 1) % 7),
+                        |this, _, cx| this.cycle_form(cx, |_, f| f.weekday = (f.weekday + 1) % 7),
                     )
                     .into_any_element(),
                 ));
@@ -411,7 +557,7 @@ impl ChatsView {
                 cycler(
                     "schedule-project",
                     self.project_label(form.project.as_deref()),
-                    |this, cx| {
+                    |this, _, cx| {
                         this.cycle_form(cx, |this, f| {
                             let mut choices: Vec<Option<String>> = vec![None];
                             choices.extend(this.projects.iter().map(|p| Some(p.id.to_string())));
@@ -423,7 +569,7 @@ impl ChatsView {
             ))
             .child(line(
                 "Model",
-                cycler("schedule-model", model_label, |this, cx| {
+                cycler("schedule-model", model_label, |this, _, cx| {
                     this.cycle_form(cx, |this, f| {
                         let models = this.schedule_models();
                         if models.is_empty() {
@@ -452,7 +598,7 @@ impl ChatsView {
         if model.is_some_and(|m| !m.efforts.is_empty()) {
             fields = fields.child(line(
                 "Effort",
-                cycler("schedule-effort", effort_text, |this, cx| {
+                cycler("schedule-effort", effort_text, |this, _, cx| {
                     this.cycle_form(cx, |this, f| {
                         let Some(model) =
                             this.schedule_model(f.execution.provider, f.execution.model.as_deref())
@@ -470,12 +616,17 @@ impl ChatsView {
         fields = fields
             .child(line(
                 "Permissions",
-                cycler("schedule-permissions", mode.label().into(), |this, cx| {
-                    this.cycle_form(cx, |_, f| {
-                        let next = next_of(&PermissionMode::ALL, &f.execution.permission_mode());
-                        f.execution.permissions = [(f.execution.provider, next)].into();
-                    })
-                })
+                cycler(
+                    "schedule-permissions",
+                    mode.label().into(),
+                    |this, _, cx| {
+                        this.cycle_form(cx, |_, f| {
+                            let next =
+                                next_of(&PermissionMode::ALL, &f.execution.permission_mode());
+                            f.execution.permissions = [(f.execution.provider, next)].into();
+                        })
+                    },
+                )
                 .into_any_element(),
             ))
             .when(
@@ -498,32 +649,46 @@ impl ChatsView {
                 "Deadline (minutes)",
                 input(&e.deadline).into_any_element(),
             ));
+        let error = form.error.clone().map(|error| {
+            div()
+                .w_full()
+                .min_w(px(0.))
+                .text_size(px(12.))
+                .text_color(rgb(DANGER))
+                .debug_selector(|| "schedule-form-error".into())
+                .child(error)
+        });
         Some(
-            div().flex().flex_col().gap_2().child(fields).child(
-                row()
-                    .justify_end()
-                    .child(
-                        control("schedule-cancel", cx, |this, _, cx| {
-                            this.schedule_ui.form = None;
-                            this.banner = None;
-                            cx.notify();
-                        })
-                        .px_2()
-                        .py_1()
-                        .text_color(rgb(MUTED))
-                        .child("Cancel"),
-                    )
-                    .child(
-                        control("schedule-save", cx, |this, _, cx| {
-                            this.submit_schedule_form(cx)
-                        })
-                        .px_3()
-                        .py_1()
-                        .bg(rgb(ACCENT))
-                        .text_color(rgb(TEXT))
-                        .child("Save schedule"),
-                    ),
-            ),
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(fields)
+                .children(error)
+                .child(
+                    row()
+                        .justify_end()
+                        .child(
+                            control("schedule-cancel", cx, |this, _, cx| {
+                                this.schedule_ui.form = None;
+                                cx.notify();
+                            })
+                            .px_2()
+                            .py_1()
+                            .text_color(rgb(MUTED))
+                            .child("Cancel"),
+                        )
+                        .child(
+                            control("schedule-save", cx, |this, _, cx| {
+                                this.submit_schedule_form(cx)
+                            })
+                            .px_3()
+                            .py_1()
+                            .bg(rgb(ACCENT))
+                            .text_color(rgb(TEXT))
+                            .child("Save schedule"),
+                        ),
+                ),
         )
     }
 
@@ -745,14 +910,14 @@ mod tests {
     #[test]
     fn the_form_reads_each_cadence() {
         assert_eq!(
-            parse_cadence(CadenceKind::Daily, 0, "09:30", ""),
+            parse_cadence(CadenceKind::Daily, 0, "09:30", "x", ""),
             Ok(Cadence::Daily {
                 hour: 9,
                 minute: 30
             })
         );
         assert_eq!(
-            parse_cadence(CadenceKind::Weekly, 4, " 18:05 ", "x"),
+            parse_cadence(CadenceKind::Weekly, 4, " 18:05 ", "x", "x"),
             Ok(Cadence::Weekly {
                 weekday: 4,
                 hour: 18,
@@ -760,15 +925,115 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_cadence(CadenceKind::EveryHours, 0, ":15", "3"),
+            parse_cadence(CadenceKind::EveryHours, 0, "19:14", ":15", "3"),
             Ok(Cadence::EveryHours {
                 hours: 3,
                 minute: 15
             })
         );
-        assert!(parse_cadence(CadenceKind::Daily, 0, "9", "").is_err());
-        assert!(parse_cadence(CadenceKind::Weekdays, 0, "24:00", "").is_err());
-        assert!(parse_cadence(CadenceKind::EveryHours, 0, "0", "25").is_err());
+        assert_eq!(
+            parse_cadence(CadenceKind::EveryHours, 0, "", "7", "1"),
+            Ok(Cadence::EveryHours {
+                hours: 1,
+                minute: 7
+            })
+        );
+        assert!(parse_cadence(CadenceKind::Daily, 0, "9", "", "").is_err());
+        assert!(parse_cadence(CadenceKind::Weekdays, 0, "24:00", "", "").is_err());
+        assert!(parse_cadence(CadenceKind::EveryHours, 0, "", "0", "25").is_err());
+        assert!(parse_cadence(CadenceKind::EveryHours, 0, "", "60", "2").is_err());
+        // The clock time is not read as the minute.
+        assert!(parse_cadence(CadenceKind::EveryHours, 0, "", "19:14", "2").is_err());
+    }
+
+    #[test]
+    fn changing_repeat_keeps_the_minute_valid_both_ways() {
+        let (daily, hourly) = (CadenceKind::Daily, CadenceKind::EveryHours);
+        // Daily 19:14 to every N hours: minute 14.
+        let (time, minute) = carry_minute(daily, hourly, "19:14", "00");
+        assert_eq!((time.as_str(), minute.as_str()), ("19:14", "14"));
+        assert!(parse_cadence(hourly, 0, &time, &minute, "4").is_ok());
+        // And back: the hour is kept and the minute follows the minute field.
+        let (time, minute) = carry_minute(hourly, daily, &time, "30");
+        assert_eq!((time.as_str(), minute.as_str()), ("19:30", "30"));
+        assert!(parse_cadence(daily, 0, &time, &minute, "").is_ok());
+        // With no time to keep the hour from, 09.
+        assert_eq!(
+            carry_minute(hourly, CadenceKind::Weekly, "", "14").0,
+            "09:14"
+        );
+        // Between kinds with a clock time nothing changes.
+        assert_eq!(
+            carry_minute(daily, CadenceKind::Weekdays, "7:5", "x"),
+            ("7:5".to_owned(), "x".to_owned())
+        );
+        // A field that does not parse is left for the user to correct.
+        assert_eq!(carry_minute(daily, hourly, "soon", "05").1, "05");
+    }
+
+    fn form_text() -> FormText {
+        FormText {
+            title: "Eval summary".into(),
+            prompt: "Summarize the evals.".into(),
+            time: "19:14".into(),
+            minute: "14".into(),
+            hours: "4".into(),
+            keep: "10".into(),
+            deadline: "30".into(),
+        }
+    }
+
+    #[test]
+    fn the_form_names_the_first_field_to_correct() {
+        let read = |change: fn(&mut FormText)| {
+            let mut text = form_text();
+            change(&mut text);
+            read_form(CadenceKind::Daily, 0, &text)
+        };
+        assert_eq!(
+            read(|_| {}),
+            Ok(FormValues {
+                cadence: Cadence::Daily {
+                    hour: 19,
+                    minute: 14
+                },
+                keep_runs: 10,
+                deadline_minutes: 30
+            })
+        );
+        let error = |change| read(change).unwrap_err();
+        assert_eq!(
+            error(|t| t.title = " ".into()),
+            "Give the schedule a title."
+        );
+        assert_eq!(
+            error(|t| t.prompt = "\n".into()),
+            "Write the prompt each run starts with."
+        );
+        assert_eq!(
+            error(|t| t.time = "7pm".into()),
+            "Enter the time as HH:MM, such as 09:00."
+        );
+        assert_eq!(
+            error(|t| t.keep = "0".into()),
+            "Keep between 1 and 1000 runs."
+        );
+        assert_eq!(
+            error(|t| t.deadline = "1441".into()),
+            "Give each run between 1 and 1440 minutes."
+        );
+        let mut text = form_text();
+        text.hours = "0".into();
+        assert_eq!(
+            read_form(CadenceKind::EveryHours, 0, &text).unwrap_err(),
+            "Choose between 1 and 24 hours."
+        );
+        text.hours = "2".into();
+        text.minute = "75".into();
+        assert_eq!(
+            read_form(CadenceKind::EveryHours, 0, &text).unwrap_err(),
+            "Enter the minute past the hour, 0 to 59."
+        );
     }
 
     #[test]

@@ -306,6 +306,8 @@ enum UiEvent {
     SchedulesChanged,
     Schedules(Result<Vec<ScheduleSummary>, String>),
     ScheduleFailed(String),
+    /// A schedule save finished; a refusal is shown in its form.
+    ScheduleSaved(Uuid, Result<(), String>),
     /// Every link between chats, read at startup.
     Links(Vec<ChatLink>),
     /// Where an agent-written message came from.
@@ -1682,6 +1684,7 @@ impl ChatsView {
                 Err(error) => self.banner = Some(error),
             },
             UiEvent::ScheduleFailed(error) => self.banner = Some(error),
+            UiEvent::ScheduleSaved(id, result) => self.schedule_saved(id, result),
             UiEvent::Links(links) => {
                 for link in links {
                     self.parents.insert(link.child, link.parent);

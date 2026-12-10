@@ -368,6 +368,26 @@ async fn a_run_creates_a_chat_and_records_its_outcome() {
     assert_eq!(finished.chat_id, Some(chat));
     assert_eq!(finished.due_at, at(9, 9, 0, 0));
     assert_eq!(setup.next_due(schedule.id).await, Some(at(10, 9, 0, 0)));
+
+    // Run now in the same minute: a title the sidebar can tell apart.
+    setup.set_time(at(9, 9, 1, 50));
+    setup.scheduler.run_now(schedule.id).await.unwrap();
+    let again = setup.next_run().await;
+    let chats = setup.chats.clone();
+    let title = |chat| {
+        let chats = chats.clone();
+        async move { chats.find_chat(chat).await.unwrap().unwrap().title }
+    };
+    assert_eq!(title(again.chat()).await, "Morning · Dec 9, 09:01 (2)");
+    again.answer("Done.");
+    setup.outcome(schedule.id).await;
+    // The next minute has the short title again.
+    setup.set_time(at(9, 9, 2, 10));
+    setup.scheduler.run_now(schedule.id).await.unwrap();
+    let later = setup.next_run().await;
+    assert_eq!(title(later.chat()).await, "Morning · Dec 9, 09:02");
+    later.answer("Done.");
+    setup.outcome(schedule.id).await;
 }
 
 #[tokio::test]

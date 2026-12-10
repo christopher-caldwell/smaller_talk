@@ -719,6 +719,11 @@ impl ChatsView {
             .iter()
             .filter(|s| s.status == StepStatus::Completed)
             .count();
+        // A turn can end with steps left: the agent asked a question, was stopped or failed, or
+        // the app quit. Nothing is running then, so its current step goes back to an open bullet
+        // and the header says the list is paused, rather than showing a spinner frozen mid-turn.
+        let running = self.states[&chat].activity.is_some();
+        let stopped = !running && done < steps.len();
         // Steps still to do are an open bullet in full ink, the current one spins while the
         // turn runs, and finished ones are a green check with quiet text.
         let mut card = div()
@@ -738,13 +743,16 @@ impl ChatsView {
                 div()
                     .text_size(px(12.))
                     .text_color(rgb(MUTED))
-                    .child(format!("{done} of {} done", steps.len())),
+                    .child(if stopped {
+                        format!("{done} of {} done · paused", steps.len())
+                    } else {
+                        format!("{done} of {} done", steps.len())
+                    }),
             );
-        // A step left in progress by a turn that ended holds still, so nothing keeps redrawing.
-        let running = self.states[&chat].activity.is_some();
         for (index, step) in steps.into_iter().enumerate() {
             let (name, tint, ink) = match step.status {
                 StepStatus::Pending => ("task-pending", MUTED, TEXT),
+                StepStatus::InProgress if !running => ("task-pending", MUTED, TEXT),
                 StepStatus::InProgress => ("task-active", ACCENT, TEXT),
                 StepStatus::Completed => ("task-done", ACCENT, MUTED),
             };

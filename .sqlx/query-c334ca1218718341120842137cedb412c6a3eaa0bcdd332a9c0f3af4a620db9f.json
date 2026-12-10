@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, title, prompt, project_id, provider, model, effort, permission_mode, cadence,\n    enabled, next_due_at, keep_runs, deadline_minutes, created_at\nFROM schedules ORDER BY created_at, id;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "title",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "prompt",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "project_id",
+        "ordinal": 3,
+        "type_info": "Text"
+      },
+      {
+        "name": "provider",
+        "ordinal": 4,
+        "type_info": "Text"
+      },
+      {
+        "name": "model",
+        "ordinal": 5,
+        "type_info": "Text"
+      },
+      {
+        "name": "effort",
+        "ordinal": 6,
+        "type_info": "Text"
+      },
+      {
+        "name": "permission_mode",
+        "ordinal": 7,
+        "type_info": "Text"
+      },
+      {
+        "name": "cadence",
+        "ordinal": 8,
+        "type_info": "Text"
+      },
+      {
+        "name": "enabled",
+        "ordinal": 9,
+        "type_info": "Integer"
+      },
+      {
+        "name": "next_due_at",
+        "ordinal": 10,
+        "type_info": "Integer"
+      },
+      {
+        "name": "keep_runs",
+        "ordinal": 11,
+        "type_info": "Integer"
+      },
+      {
+        "name": "deadline_minutes",
+        "ordinal": 12,
+        "type_info": "Integer"
+      },
+      {
+        "name": "created_at",
+        "ordinal": 13,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "c334ca1218718341120842137cedb412c6a3eaa0bcdd332a9c0f3af4a620db9f"
+}

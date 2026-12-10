@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO schedules (id, title, prompt, project_id, provider, model, effort, permission_mode,\n    cadence, enabled, next_due_at, keep_runs, deadline_minutes, created_at)\nVALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\nON CONFLICT(id) DO UPDATE SET\n    title = excluded.title, prompt = excluded.prompt, project_id = excluded.project_id,\n    provider = excluded.provider, model = excluded.model, effort = excluded.effort,\n    permission_mode = excluded.permission_mode, cadence = excluded.cadence,\n    enabled = excluded.enabled, next_due_at = excluded.next_due_at,\n    keep_runs = excluded.keep_runs, deadline_minutes = excluded.deadline_minutes;\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 14
+    },
+    "nullable": []
+  },
+  "hash": "59aab6ba2361c6c9eb0223aee0a3f80b7f8b26df5888c09649578ad46d9fb27c"
+}

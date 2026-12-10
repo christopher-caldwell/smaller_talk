@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE schedule_runs SET chat_id = ? WHERE id = ?;\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "796a38b304a2d5b78d1b9979d4705b266bddee33c57a5398484ccb391b5f3e0f"
+}

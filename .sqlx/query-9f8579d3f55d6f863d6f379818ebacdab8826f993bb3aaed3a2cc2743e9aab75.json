@@ -1,0 +1,32 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT r.chat_id AS \"chat_id!\", r.schedule_id, s.title\nFROM schedule_runs r JOIN schedules s ON s.id = r.schedule_id\nWHERE r.chat_id = ?;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id!",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "schedule_id",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "title",
+        "ordinal": 2,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "9f8579d3f55d6f863d6f379818ebacdab8826f993bb3aaed3a2cc2743e9aab75"
+}

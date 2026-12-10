@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE schedule_runs SET outcome = 'interrupted', finished_at = ?,\n    detail = 'The app quit while this run was going.'\nWHERE outcome IS NULL;\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "ce8f5659155676e454029b3057758233840dccb1078a27d347543d5b83f64216"
+}

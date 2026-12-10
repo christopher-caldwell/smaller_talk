@@ -180,6 +180,10 @@ impl LinkStore for SqliteChatStore {
             .map(MessageOrigin::try_from)
             .collect()
     }
+
+    async fn is_scheduled_run(&self, chat: Uuid) -> Result<bool, PersistenceError> {
+        self.chat_is_scheduled(chat).await
+    }
 }
 
 impl TryFrom<OriginRow> for MessageOrigin {

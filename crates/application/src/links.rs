@@ -51,6 +51,9 @@ pub trait LinkStore: Send + Sync {
     async fn origin(&self, message: Uuid) -> Result<Option<MessageOrigin>, PersistenceError>;
     async fn all_links(&self) -> Result<Vec<ChatLink>, PersistenceError>;
     async fn origins_in_chat(&self, chat: Uuid) -> Result<Vec<MessageOrigin>, PersistenceError>;
+    /// Whether a schedule started the chat. One firing is one provider process, so a
+    /// scheduled run cannot start chats.
+    async fn is_scheduled_run(&self, chat: Uuid) -> Result<bool, PersistenceError>;
 }
 
 #[derive(Debug, Error)]
@@ -194,6 +197,11 @@ impl LinkedChatService {
         Ok(self.ports.store.link_of_child(caller).await?.is_some())
     }
 
+    /// Whether the caller may not start chats: it is a linked chat or a scheduled run.
+    pub async fn starts_no_chats(&self, caller: Uuid) -> Result<bool, LinkedChatError> {
+        Ok(self.is_child(caller).await? || self.ports.store.is_scheduled_run(caller).await?)
+    }
+
     async fn relation(
         &self,
         caller: Uuid,
@@ -257,6 +265,11 @@ impl LinkedChatService {
         if self.is_child(caller).await? {
             return Err(refused(
                 "A linked chat cannot start chats of its own. Ask the chat that started this one, with send_message.",
+            ));
+        }
+        if self.ports.store.is_scheduled_run(caller).await? {
+            return Err(refused(
+                "A chat started by a schedule cannot start other chats. Do the work in this chat.",
             ));
         }
         let parent_preferences = self.ports.workspace.preferences(caller).await?;

@@ -588,12 +588,16 @@ impl ChatsView {
                                         .text_size(px(11.))
                                         .text_color(rgb(status_color))
                                         .truncate()
+                                        // The label keeps its width; a long step after it
+                                        // truncates instead of drawing over it.
                                         .child(
-                                            indicator
-                                                .map(IntoElement::into_any_element)
-                                                .unwrap_or_else(|| {
-                                                    div().child(status).into_any_element()
-                                                }),
+                                            div().flex_none().child(
+                                                indicator
+                                                    .map(IntoElement::into_any_element)
+                                                    .unwrap_or_else(|| {
+                                                        div().child(status).into_any_element()
+                                                    }),
+                                            ),
                                         )
                                         .when_some(step, |line, step| {
                                             line.flex().items_center().gap_1().child(

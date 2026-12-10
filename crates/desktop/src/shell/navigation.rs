@@ -517,6 +517,10 @@ impl ChatsView {
             ACCENT
         };
         let indicator = shown.map(|a| self.render_activity(id, a, status_color, true, cx));
+        // A chat working out of view says which step it is on; a question comes first.
+        let step = shown
+            .filter(|a| *a != Activity::Waiting)
+            .and_then(|_| self.current_step(id));
         row()
             .id(element_id("chat-row", id))
             .debug_selector(move || format!("chat-row-{id}"))
@@ -590,7 +594,23 @@ impl ChatsView {
                                                 .unwrap_or_else(|| {
                                                     div().child(status).into_any_element()
                                                 }),
-                                        ),
+                                        )
+                                        .when_some(step, |line, step| {
+                                            line.flex().items_center().gap_1().child(
+                                                div()
+                                                    .debug_selector(move || {
+                                                        format!("chat-step-{id}")
+                                                    })
+                                                    .min_w(px(0.))
+                                                    .truncate()
+                                                    .text_color(rgb(if selected {
+                                                        SELECTED_INK
+                                                    } else {
+                                                        MUTED
+                                                    }))
+                                                    .child(step),
+                                            )
+                                        }),
                                 )
                             }),
                     )

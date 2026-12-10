@@ -82,6 +82,17 @@ pub enum SaveProjectInstructionsError {
     Storage(#[from] PersistenceError),
 }
 
+/// What every agent is told about the task list Smaller Talk shows while a turn runs.
+pub const TASK_LIST_GUIDANCE: &str = "## Smaller Talk task list\n\
+You are running inside Smaller Talk, a chat app. While you work, the user sees only a \
+working indicator and the steps of your plan: the app shows the list from your plan or \
+task-list tool (`update_plan` in Codex; TodoWrite or TaskCreate/TaskUpdate in Claude Code) \
+live, with the step in progress beside the indicator. For a request that will take more \
+than a couple of steps or a series of tool calls, publish that list before you begin, in \
+short steps, and keep it current: mark each step done and the next in progress as you \
+move on, so the user can follow along and redirect you early. Keep one step in progress. \
+Skip the list for a question you can answer directly or a single small change.\n\n";
+
 /// What the agent is told while the user can run the shell blocks of a reply.
 pub const RUN_BUTTON_GUIDANCE: &str = "## Smaller Talk Run button\n\
 The user can run a shell code block (marked `bash`, `sh`, `zsh` or `shell`) from your \
@@ -218,9 +229,9 @@ fn fingerprint(text: &str) -> Option<String> {
 /// as they are. [`compose_instructions`], which the settings preview shows, has none.
 fn with_app_guidance(mut snapshot: InstructionSnapshot, run_commands: bool) -> InstructionSnapshot {
     let app = if run_commands {
-        RUN_BUTTON_GUIDANCE
+        format!("{TASK_LIST_GUIDANCE}{RUN_BUTTON_GUIDANCE}")
     } else {
-        ""
+        TASK_LIST_GUIDANCE.to_owned()
     };
     if snapshot.app == app {
         return snapshot;
@@ -230,7 +241,7 @@ fn with_app_guidance(mut snapshot: InstructionSnapshot, run_commands: bool) -> I
         .strip_prefix(&snapshot.app)
         .unwrap_or(&snapshot.text);
     snapshot.text = format!("{app}{preferences}");
-    snapshot.app = app.into();
+    snapshot.app = app;
     snapshot.fingerprint = fingerprint(&snapshot.text);
     // Version zero stands for no recorded instructions, which is no longer so.
     snapshot.version = snapshot.version.max(1);

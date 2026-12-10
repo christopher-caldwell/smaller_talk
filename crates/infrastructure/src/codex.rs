@@ -250,11 +250,14 @@ impl CodexAdapter {
         if !request.instructions.text.is_empty() {
             thread_params["developerInstructions"] = json!(request.instructions.text);
         }
+        // Recent Codex builds leave update_plan out unless asked, and it is what feeds the
+        // chat's task list.
+        thread_params["config"] = json!({ "tools": { "update_plan": { "enabled": true } } });
         if let (Some(endpoint), Some(name)) = (&request.linked_chats, &linked_server) {
-            thread_params["config"] = json!({ "mcp_servers": { name: {
+            thread_params["config"]["mcp_servers"] = json!({ name: {
                 "url": endpoint.url,
                 "bearer_token_env_var": crate::linked_chats::TOKEN_VARIABLE
-            }}});
+            }});
         }
         if let Some(binding) = &request.binding {
             thread_params["threadId"] = json!(binding.native_session_id);

@@ -18,9 +18,14 @@ Instructions are separate from the user prompt and saved transcript:
 
 The exact composed snapshot is committed with the turn before provider execution. New user messages and attachment links are recorded in that same database transaction. A persistence failure prevents provider execution. The **Instructions** action beneath a sent user message opens its read-only snapshot, including instructions for an accepted steering message's parent turn. Older turns are identified as having no historical instruction snapshot.
 
-While the [Run button](run-code-blocks.md#what-the-agent-is-told) is on, a short section of the app's own precedes the preferences. It is part of the snapshot and its fingerprint but not of the saved instructions.
+Sections of the app's own precede the preferences. They are part of the snapshot and its fingerprint but not of the saved instructions:
 
-Queued messages resolve the latest saved instructions when dispatched. An active response and its accepted steering retain the original snapshot. Retrying a failed turn uses that turn's original preferences, including after later edits; the Run button section follows the current setting.
+- **Task list**, always: the agent is running in Smaller Talk, which shows its plan or task-list tool's list live while it works, so a request of more than a couple of steps should publish that list before starting and keep it current. Codex threads also start with `tools.update_plan.enabled`, because recent Codex builds leave that tool out unless asked.
+- **[Run button](run-code-blocks.md#what-the-agent-is-told)**, while that setting is on.
+
+Adding the task-list section changed every chat's fingerprint once, so each existing chat starts a new native session on its next message, with the usual handoff.
+
+Queued messages resolve the latest saved instructions when dispatched. An active response and its accepted steering retain the original snapshot. Retrying a failed turn uses that turn's original preferences, including after later edits; the app's sections follow the current settings.
 
 A fingerprint of the effective text controls native-session reuse. Unchanged text reuses the session. An effective edit, enabling instructions, or clearing them starts a new native session with the existing saved-conversation handoff. Visible history and attachment references transfer; hidden reasoning and native tool state do not. This avoids stale appended instructions surviving a resume. Editing disabled text does not reset a session. There is no repository-file scanning or provider configuration rewriting.
 

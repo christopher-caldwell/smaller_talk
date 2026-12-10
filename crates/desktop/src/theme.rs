@@ -245,6 +245,9 @@ impl gpui::AssetSource for Icons {
             "split-down" => include_bytes!("../assets/icons/split-down.svg"),
             "play" => include_bytes!("../assets/icons/play.svg"),
             "stop" => include_bytes!("../assets/icons/stop.svg"),
+            "task-pending" => include_bytes!("../assets/icons/task-pending.svg"),
+            "task-active" => include_bytes!("../assets/icons/task-active.svg"),
+            "task-done" => include_bytes!("../assets/icons/task-done.svg"),
             _ => return Ok(None),
         };
         Ok(Some(std::borrow::Cow::Borrowed(bytes)))

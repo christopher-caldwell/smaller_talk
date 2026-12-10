@@ -98,6 +98,7 @@ for line in sys.stdin:
   send({'id':r['id'],'result':{}})
  elif m=='thread/start':
   assert r['params']['developerInstructions']=='APP_RULE_FIXTURE'
+  assert r['params']['config']=={'tools':{'update_plan':{'enabled':True}}},r['params']
   send({'id':r['id'],'result':{'thread':{'id':'native-codex'}}})
  elif m=='turn/start':
   p=r['params'];assert p['model']=='fixture-model';assert p['effort']=='low'
@@ -1535,6 +1536,7 @@ for line in sys.stdin:
  if m=='initialize':send({'id':r['id'],'result':{}})
  elif m=='thread/start':
   servers=r['params']['config']['mcp_servers'];[ours]=servers.keys()
+  assert r['params']['config']['tools']=={'update_plan':{'enabled':True}}
   assert servers[ours]=={'url':'http://127.0.0.1:9/mcp','bearer_token_env_var':'SMALLER_TALK_CHATS_TOKEN'},servers
   assert os.environ['SMALLER_TALK_CHATS_TOKEN']=='chat-token'
   send({'id':r['id'],'result':{'thread':{'id':'thread'}}})
@@ -1611,7 +1613,7 @@ for line in sys.stdin:
  r=json.loads(line);m=r.get('method')
  if m=='initialize':send({'id':r['id'],'result':{}})
  elif m=='thread/start':
-  assert 'config' not in r['params']
+  assert 'mcp_servers' not in r['params']['config']
   send({'id':r['id'],'result':{'thread':{'id':'thread'}}})
  elif m=='turn/start':
   send({'id':r['id'],'result':{'turn':{'id':'turn'}}})

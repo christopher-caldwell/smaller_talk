@@ -305,7 +305,8 @@ enum UiEvent {
     /// A schedule or run changed; the settings tab reads them again if it is open.
     SchedulesChanged,
     Schedules(Result<Vec<ScheduleSummary>, String>),
-    ScheduleFailed(String),
+    /// An action on a schedule's row was refused; the reason is shown under the row.
+    ScheduleFailed(Uuid, String),
     /// A schedule save finished; a refusal is shown in its form.
     ScheduleSaved(Uuid, Result<(), String>),
     /// Every link between chats, read at startup.
@@ -1680,10 +1681,10 @@ impl ChatsView {
                 }
             }
             UiEvent::Schedules(result) => match result {
-                Ok(summaries) => self.schedule_ui.summaries = summaries,
+                Ok(summaries) => self.schedule_ui.loaded(summaries),
                 Err(error) => self.banner = Some(error),
             },
-            UiEvent::ScheduleFailed(error) => self.banner = Some(error),
+            UiEvent::ScheduleFailed(id, error) => self.schedule_ui.action_failed(id, error),
             UiEvent::ScheduleSaved(id, result) => self.schedule_saved(id, result),
             UiEvent::Links(links) => {
                 for link in links {

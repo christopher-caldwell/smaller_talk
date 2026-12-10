@@ -18,6 +18,8 @@ pub(crate) enum SettingsPicker {
     DefaultEffort,
     RewriteModel,
     Permissions(Provider),
+    /// A choice in the Scheduled Tasks form.
+    Schedule(schedules::ScheduleField),
 }
 
 impl SettingsPicker {
@@ -28,6 +30,7 @@ impl SettingsPicker {
             Self::RewriteModel => "settings-rewrite-model",
             Self::Permissions(Provider::Codex) => "settings-codex-permissions",
             Self::Permissions(Provider::Claude) => "settings-claude-permissions",
+            Self::Schedule(field) => field.anchor(),
         }
     }
     pub(super) fn title(self) -> &'static str {
@@ -36,6 +39,7 @@ impl SettingsPicker {
             Self::DefaultEffort => "Default effort",
             Self::RewriteModel => "Rewrite model",
             Self::Permissions(_) => "Default permissions for new conversations",
+            Self::Schedule(field) => field.title(),
         }
     }
 }
@@ -292,6 +296,9 @@ impl ChatsView {
             .unwrap_or_else(|| self.app_settings.clone())
     }
     pub(super) fn settings_picker_choices(&self, picker: SettingsPicker) -> Vec<PickerChoice> {
+        if let SettingsPicker::Schedule(field) = picker {
+            return self.schedule_choices(field);
+        }
         let settings = self.settings_for_edit();
         if let SettingsPicker::Permissions(provider) = picker {
             return PermissionMode::ALL
@@ -985,7 +992,7 @@ impl ChatsView {
 
     pub(super) fn render_settings(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let settings = self.settings_for_edit();
@@ -1040,7 +1047,9 @@ impl ChatsView {
             SettingsSection::Browser => self.render_browser_page(&settings, cx),
             SettingsSection::Commands => self.render_commands_page(&settings, cx),
             SettingsSection::LinkedChats => self.render_linked_chats_page(&settings, cx),
-            SettingsSection::ScheduledTasks => self.render_scheduled_tasks_page(&settings, cx),
+            SettingsSection::ScheduledTasks => {
+                self.render_scheduled_tasks_page(&settings, window, cx)
+            }
         };
         let header = div()
             .w_full()

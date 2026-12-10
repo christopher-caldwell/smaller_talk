@@ -31,9 +31,49 @@ impl CadenceKind {
     }
 }
 
-fn next_of<T: PartialEq + Clone>(items: &[T], current: &T) -> T {
-    let at = items.iter().position(|item| item == current).unwrap_or(0);
-    items[(at + 1) % items.len()].clone()
+/// A form field chosen from a dropdown.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ScheduleField {
+    Repeat,
+    Day,
+    Folder,
+    Model,
+    Effort,
+    Permissions,
+}
+
+impl ScheduleField {
+    pub(crate) fn anchor(self) -> &'static str {
+        match self {
+            Self::Repeat => "schedule-repeat",
+            Self::Day => "schedule-day",
+            Self::Folder => "schedule-folder",
+            Self::Model => "schedule-model",
+            Self::Effort => "schedule-effort",
+            Self::Permissions => "schedule-permissions",
+        }
+    }
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::Repeat => "Repeat",
+            Self::Day => "Day",
+            Self::Folder => "Folder",
+            Self::Model => "Model",
+            Self::Effort => "Effort",
+            Self::Permissions => "Permissions for each run",
+        }
+    }
+}
+
+/// A value chosen in one of the form's dropdowns.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ScheduleChoice {
+    Repeat(CadenceKind),
+    Day(u8),
+    Folder(Option<String>),
+    Model(Provider, String),
+    Effort(Option<String>),
+    Permissions(PermissionMode),
 }
 
 /// An hour and minute written as HH:MM.
@@ -196,6 +236,32 @@ pub(crate) struct ScheduleUi {
     pub form: Option<ScheduleForm>,
     /// Each chat a schedule started, by chat.
     pub chats: HashMap<Uuid, ScheduledChat>,
+    /// Why a schedule's last Run now, switch or Delete was refused, shown under its row,
+    /// and whether a run of it was going then.
+    pub notices: HashMap<Uuid, (String, bool)>,
+}
+
+impl ScheduleUi {
+    /// An action on a schedule's row was refused: say why under that row.
+    pub(crate) fn action_failed(&mut self, id: Uuid, error: String) {
+        let busy = self
+            .summaries
+            .iter()
+            .any(|summary| summary.schedule.id == id && summary.busy);
+        self.notices.insert(id, (error, busy));
+    }
+
+    /// The schedules were read again. A notice goes with its schedule, and one given while a
+    /// run was going goes once that run is over.
+    pub(crate) fn loaded(&mut self, summaries: Vec<ScheduleSummary>) {
+        self.notices.retain(|id, (_, while_busy)| {
+            summaries
+                .iter()
+                .find(|summary| summary.schedule.id == *id)
+                .is_some_and(|summary| summary.busy || !*while_busy)
+        });
+        self.summaries = summaries;
+    }
 }
 
 enum ScheduleAction {
@@ -216,9 +282,21 @@ impl ChatsView {
         });
     }
 
-    fn schedule_action(&self, action: ScheduleAction) {
+    fn schedule_action(&mut self, action: ScheduleAction) {
+        if let ScheduleAction::Enable(id, _)
+        | ScheduleAction::Delete(id)
+        | ScheduleAction::RunNow(id) = &action
+        {
+            self.schedule_ui.notices.remove(id);
+        }
         let scheduler = self.services.scheduler.clone();
         let notices = self.sender.clone();
+        let target = match &action {
+            ScheduleAction::Save(_) => None,
+            ScheduleAction::Enable(id, _)
+            | ScheduleAction::Delete(id)
+            | ScheduleAction::RunNow(id) => Some(*id),
+        };
         self.services.runtime.spawn(async move {
             let result = match action {
                 ScheduleAction::Save(schedule) => {
@@ -234,8 +312,8 @@ impl ChatsView {
                 ScheduleAction::Delete(id) => scheduler.delete(id).await,
                 ScheduleAction::RunNow(id) => scheduler.run_now(id).await,
             };
-            if let Err(error) = result {
-                let _ = notices.send(UiEvent::ScheduleFailed(error.to_string()));
+            if let (Err(error), Some(id)) = (result, target) {
+                let _ = notices.send(UiEvent::ScheduleFailed(id, error.to_string()));
             }
             let result = scheduler.summaries().await.map_err(|e| e.to_string());
             let _ = notices.send(UiEvent::Schedules(result));
@@ -428,29 +506,148 @@ impl ChatsView {
         }
     }
 
-    fn cycle_form(
+    /// The dropdown choices for one of the form's fields.
+    pub(super) fn schedule_choices(&self, field: ScheduleField) -> Vec<PickerChoice> {
+        let Some(form) = &self.schedule_ui.form else {
+            return Vec::new();
+        };
+        let choice = |label: String, selected: bool, choice: ScheduleChoice| PickerChoice {
+            label,
+            selected,
+            action: PickerAction::Schedule(choice),
+        };
+        let execution = &form.execution;
+        match field {
+            ScheduleField::Repeat => CadenceKind::ALL
+                .into_iter()
+                .map(|kind| {
+                    choice(
+                        kind.label().into(),
+                        kind == form.kind,
+                        ScheduleChoice::Repeat(kind),
+                    )
+                })
+                .collect(),
+            ScheduleField::Day => (0..7u8)
+                .map(|day| {
+                    choice(
+                        WEEKDAY_NAMES[usize::from(day)].into(),
+                        day == form.weekday,
+                        ScheduleChoice::Day(day),
+                    )
+                })
+                .collect(),
+            ScheduleField::Folder => std::iter::once(None)
+                .chain(self.projects.iter().map(|p| Some(p.id.to_string())))
+                .map(|project| {
+                    choice(
+                        self.project_label(project.as_deref()),
+                        project == form.project,
+                        ScheduleChoice::Folder(project),
+                    )
+                })
+                .collect(),
+            ScheduleField::Model => self
+                .schedule_models()
+                .into_iter()
+                .map(|(provider, model)| {
+                    let label = self
+                        .schedule_model(provider, Some(&model))
+                        .map_or_else(|| model.clone(), |m| m.label.clone());
+                    choice(
+                        format!("{} · {label}", provider.label()),
+                        execution.provider == provider
+                            && execution.model.as_deref() == Some(model.as_str()),
+                        ScheduleChoice::Model(provider, model),
+                    )
+                })
+                .collect(),
+            ScheduleField::Effort => {
+                let efforts = self
+                    .schedule_model(execution.provider, execution.model.as_deref())
+                    .map(|m| m.efforts.clone())
+                    .unwrap_or_default();
+                std::iter::once(None)
+                    .chain(efforts.into_iter().map(Some))
+                    .map(|effort| {
+                        choice(
+                            effort
+                                .as_deref()
+                                .map_or_else(|| "Provider default".into(), effort_label),
+                            effort == execution.effort,
+                            ScheduleChoice::Effort(effort),
+                        )
+                    })
+                    .collect()
+            }
+            ScheduleField::Permissions => PermissionMode::ALL
+                .into_iter()
+                .map(|mode| {
+                    choice(
+                        mode.label().into(),
+                        mode == execution.permission_mode(),
+                        ScheduleChoice::Permissions(mode),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    /// A choice made in one of the form's dropdowns.
+    pub(super) fn choose_schedule(
         &mut self,
+        choice: ScheduleChoice,
+        window: &mut Window,
         cx: &mut Context<Self>,
-        change: impl FnOnce(&Self, &mut ScheduleForm),
     ) {
-        if let Some(mut form) = self.schedule_ui.form.take() {
-            change(self, &mut form);
-            self.schedule_ui.form = Some(form);
+        if let ScheduleChoice::Repeat(kind) = choice {
+            self.set_kind(kind, window, cx);
+            return;
+        }
+        let effort_of = |this: &Self, provider, model: &str| {
+            this.schedule_model(provider, Some(model))
+                .and_then(|m| m.default_effort.clone())
+        };
+        let default_effort = match &choice {
+            ScheduleChoice::Model(provider, model) => effort_of(self, *provider, model),
+            _ => None,
+        };
+        let Some(form) = &mut self.schedule_ui.form else {
+            return;
+        };
+        match choice {
+            ScheduleChoice::Repeat(_) => {}
+            ScheduleChoice::Day(day) => form.weekday = day,
+            ScheduleChoice::Folder(project) => form.project = project,
+            ScheduleChoice::Model(provider, model) => {
+                let mode = form.execution.permission_mode();
+                form.execution = ExecutionSettings {
+                    provider,
+                    model: Some(model),
+                    effort: default_effort,
+                    plan_mode: false,
+                    permissions: [(provider, mode)].into(),
+                };
+            }
+            ScheduleChoice::Effort(effort) => form.execution.effort = effort,
+            ScheduleChoice::Permissions(mode) => {
+                form.execution.permissions = [(form.execution.provider, mode)].into();
+            }
         }
         cx.notify();
     }
 
-    /// The next Repeat choice. The time or minute field it shows keeps the minute chosen.
-    fn cycle_kind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// A new Repeat choice. The time or minute field it shows keeps the minute chosen.
+    fn set_kind(&mut self, kind: CadenceKind, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &mut self.schedule_ui.form else {
             return;
         };
         let from = form.kind;
-        form.kind = next_of(&CadenceKind::ALL, &from);
+        form.kind = kind;
         let (time_editor, minute_editor) = (form.editors.time.clone(), form.editors.minute.clone());
         let (time, minute) = carry_minute(
             from,
-            form.kind,
+            kind,
             &time_editor.read(cx).content(),
             &minute_editor.read(cx).content(),
         );
@@ -467,8 +664,59 @@ impl ChatsView {
         cx.notify();
     }
 
-    fn render_schedule_form(&self, cx: &Context<Self>) -> Option<gpui::Div> {
+    /// A bordered button with a chevron that opens a field's list of choices.
+    fn schedule_dropdown(
+        &self,
+        field: ScheduleField,
+        label: String,
+        width: gpui::Pixels,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let open = self.popup.is_some_and(
+            |p| matches!(p, Popup::Settings(settings::SettingsPicker::Schedule(f)) if f == field),
+        );
+        let button = control(field.anchor(), cx, move |this, window, cx| {
+            this.open_picker(
+                Popup::Settings(settings::SettingsPicker::Schedule(field)),
+                window,
+                cx,
+            )
+        })
+        .w(width)
+        .h(px(28.))
+        .px_2()
+        .bg(rgb(COMPOSER))
+        .border_color(rgb(if open { FOCUS } else { BORDER }))
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+        .child(icon("chevron-down").size(px(11.)).text_color(rgb(MUTED)));
+        self.picker_control(None, field.anchor(), button, cx)
+            .flex_shrink_0()
+    }
+
+    fn render_schedule_form(&self, window: &Window, cx: &Context<Self>) -> Option<gpui::Div> {
         let form = self.schedule_ui.form.as_ref()?;
+        // A text box with a thin border that brightens while it has focus.
+        let input = |editor: &Entity<Composer>| {
+            div()
+                .px_2()
+                .py_1()
+                .min_h(px(28.))
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(if editor.focus_handle(cx).is_focused(window) {
+                    FOCUS
+                } else {
+                    BORDER
+                }))
+                .bg(rgb(COMPOSER))
+                .text_size(px(13.))
+                .child(editor.clone())
+        };
+        let narrow =
+            |editor: &Entity<Composer>, width: f32| input(editor).w(px(width)).flex_shrink_0();
         let label = |text: &'static str| {
             div()
                 .w(px(130.))
@@ -476,30 +724,29 @@ impl ChatsView {
                 .text_size(px(13.))
                 .child(text)
         };
-        let input = |editor: &Entity<Composer>| {
+        let inline = |text: &'static str| {
             div()
-                .flex_1()
-                .min_w(px(0.))
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .bg(rgb(COMPOSER))
+                .flex_shrink_0()
                 .text_size(px(13.))
-                .child(editor.clone())
+                .text_color(rgb(MUTED))
+                .child(text)
         };
-        let cycler =
-            |id: &'static str,
-             text: String,
-             action: fn(&mut ChatsView, &mut Window, &mut Context<ChatsView>)| {
-                control(id, cx, action)
-                    .px_2()
-                    .py_1()
-                    .bg(rgb(COMPOSER))
-                    .min_w(px(0.))
-                    .truncate()
-                    .tooltip(hint("Click to change"))
-                    .child(text)
-            };
+        let line = |name: &'static str| row().w_full().gap_2().child(label(name));
+        let heading = |text: &'static str| {
+            div()
+                .text_size(px(13.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(text)
+        };
+        let group = |title: &'static str| {
+            div()
+                .px_3()
+                .py_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(heading(title))
+        };
         let e = &form.editors;
         let execution = &form.execution;
         let model = self.schedule_model(execution.provider, execution.model.as_deref());
@@ -516,119 +763,74 @@ impl ChatsView {
             .as_deref()
             .map_or_else(|| "Provider default".into(), effort_label);
         let mode = execution.permission_mode();
-        let line =
-            |l: &'static str, value: gpui::AnyElement| setting_row().child(label(l)).child(value);
-        let mut fields = surface()
-            .child(line("Title", input(&e.title).into_any_element()))
-            .child(separator())
-            .child(line("Prompt", input(&e.prompt).into_any_element()))
-            .child(separator())
-            .child(line(
-                "Repeat",
-                cycler(
-                    "schedule-kind",
-                    form.kind.label().into(),
-                    |this, window, cx| this.cycle_kind(window, cx),
-                )
-                .into_any_element(),
-            ));
+
+        let what = group("What to run")
+            .child(line("Title").child(input(&e.title).flex_1().min_w(px(0.))))
+            .child(
+                row()
+                    .w_full()
+                    .gap_2()
+                    .items_start()
+                    .child(label("Prompt").pt_1())
+                    .child(input(&e.prompt).flex_1().min_w(px(0.)).min_h(px(84.))),
+            );
+
+        let mut when = line("Repeat").flex_wrap().child(self.schedule_dropdown(
+            ScheduleField::Repeat,
+            form.kind.label().into(),
+            px(150.),
+            cx,
+        ));
         if form.kind == CadenceKind::EveryHours {
-            fields = fields
-                .child(line("Hours between", input(&e.hours).into_any_element()))
-                .child(line("Minute past", input(&e.minute).into_any_element()));
+            when = when
+                .child(inline("Hours between"))
+                .child(narrow(&e.hours, 48.))
+                .child(inline("Minute past"))
+                .child(narrow(&e.minute, 48.));
         } else {
             if form.kind == CadenceKind::Weekly {
-                fields = fields.child(line(
-                    "Day",
-                    cycler(
-                        "schedule-weekday",
-                        WEEKDAY_NAMES[usize::from(form.weekday.min(6))].into(),
-                        |this, _, cx| this.cycle_form(cx, |_, f| f.weekday = (f.weekday + 1) % 7),
-                    )
-                    .into_any_element(),
+                when = when.child(inline("on")).child(self.schedule_dropdown(
+                    ScheduleField::Day,
+                    WEEKDAY_NAMES[usize::from(form.weekday.min(6))].into(),
+                    px(120.),
+                    cx,
                 ));
             }
-            fields = fields.child(line("Time (local)", input(&e.time).into_any_element()));
+            when = when
+                .child(inline("at"))
+                .child(narrow(&e.time, 64.))
+                .child(inline("local time"));
         }
-        fields = fields
-            .child(separator())
-            .child(line(
-                "Folder",
-                cycler(
-                    "schedule-project",
-                    self.project_label(form.project.as_deref()),
-                    |this, _, cx| {
-                        this.cycle_form(cx, |this, f| {
-                            let mut choices: Vec<Option<String>> = vec![None];
-                            choices.extend(this.projects.iter().map(|p| Some(p.id.to_string())));
-                            f.project = next_of(&choices, &f.project);
-                        })
-                    },
-                )
-                .into_any_element(),
-            ))
-            .child(line(
-                "Model",
-                cycler("schedule-model", model_label, |this, _, cx| {
-                    this.cycle_form(cx, |this, f| {
-                        let models = this.schedule_models();
-                        if models.is_empty() {
-                            return;
-                        }
-                        let current = (
-                            f.execution.provider,
-                            f.execution.model.clone().unwrap_or_default(),
-                        );
-                        let (provider, model) = next_of(&models, &current);
-                        let mode = f.execution.permission_mode();
-                        let effort = this
-                            .schedule_model(provider, Some(&model))
-                            .and_then(|m| m.default_effort.clone());
-                        f.execution = ExecutionSettings {
-                            provider,
-                            model: Some(model),
-                            effort,
-                            plan_mode: false,
-                            permissions: [(provider, mode)].into(),
-                        };
-                    })
-                })
-                .into_any_element(),
-            ));
+        let when = group("When").child(when);
+
+        let mut how = group("How")
+            .child(line("Folder").child(self.schedule_dropdown(
+                ScheduleField::Folder,
+                self.project_label(form.project.as_deref()),
+                px(260.),
+                cx,
+            )))
+            .child(line("Model").child(self.schedule_dropdown(
+                ScheduleField::Model,
+                model_label,
+                px(260.),
+                cx,
+            )));
         if model.is_some_and(|m| !m.efforts.is_empty()) {
-            fields = fields.child(line(
-                "Effort",
-                cycler("schedule-effort", effort_text, |this, _, cx| {
-                    this.cycle_form(cx, |this, f| {
-                        let Some(model) =
-                            this.schedule_model(f.execution.provider, f.execution.model.as_deref())
-                        else {
-                            return;
-                        };
-                        let mut choices: Vec<Option<String>> = vec![None];
-                        choices.extend(model.efforts.iter().cloned().map(Some));
-                        f.execution.effort = next_of(&choices, &f.execution.effort);
-                    })
-                })
-                .into_any_element(),
-            ));
+            how = how.child(line("Effort").child(self.schedule_dropdown(
+                ScheduleField::Effort,
+                effort_text,
+                px(180.),
+                cx,
+            )));
         }
-        fields = fields
-            .child(line(
-                "Permissions",
-                cycler(
-                    "schedule-permissions",
-                    mode.label().into(),
-                    |this, _, cx| {
-                        this.cycle_form(cx, |_, f| {
-                            let next =
-                                next_of(&PermissionMode::ALL, &f.execution.permission_mode());
-                            f.execution.permissions = [(f.execution.provider, next)].into();
-                        })
-                    },
-                )
-                .into_any_element(),
-            ))
+        how = how
+            .child(line("Permissions").child(self.schedule_dropdown(
+                ScheduleField::Permissions,
+                mode.label().into(),
+                px(180.),
+                cx,
+            )))
             .when(
                 matches!(
                     mode,
@@ -637,18 +839,21 @@ impl ChatsView {
                         | PermissionMode::AcceptEdits
                 ),
                 |s| {
-                    s.child(div().px_3().pb_2().child(caption(
+                    s.child(div().pl(px(138.)).child(caption(
                         "With this mode a run can stop to ask for an approval. Nobody sees \
                          it until you open the chat, and the run is stopped at its deadline.",
                     )))
                 },
             )
+            .child(line("Keep last runs").child(narrow(&e.keep, 64.)))
+            .child(line("Deadline (minutes)").child(narrow(&e.deadline, 64.)));
+
+        let fields = surface()
+            .child(what)
             .child(separator())
-            .child(line("Keep last runs", input(&e.keep).into_any_element()))
-            .child(line(
-                "Deadline (minutes)",
-                input(&e.deadline).into_any_element(),
-            ));
+            .child(when)
+            .child(separator())
+            .child(how);
         let error = form.error.clone().map(|error| {
             div()
                 .w_full()
@@ -721,6 +926,11 @@ impl ChatsView {
             }
             Some((text, outcome == RunOutcome::Failed))
         });
+        let notice = self
+            .schedule_ui
+            .notices
+            .get(&id)
+            .map(|(text, _)| text.clone());
         let button = |name: &'static str, label: &'static str| {
             control(
                 element_id(name, id),
@@ -770,6 +980,15 @@ impl ChatsView {
                                 .text_color(rgb(if failed { DANGER } else { MUTED }))
                                 .child(text),
                         )
+                    })
+                    .when_some(notice, |s, text| {
+                        s.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(DANGER))
+                                .debug_selector(|| "schedule-row-notice".into())
+                                .child(text),
+                        )
                     }),
             )
             .child(button("schedule-run-now", "Run now"))
@@ -787,6 +1006,7 @@ impl ChatsView {
     pub(super) fn render_scheduled_tasks_page(
         &self,
         settings: &AppSettings,
+        window: &Window,
         cx: &Context<Self>,
     ) -> gpui::Div {
         let setting = setting_row()
@@ -851,7 +1071,7 @@ impl ChatsView {
                     )
                 }),
         );
-        if let Some(form) = self.render_schedule_form(cx) {
+        if let Some(form) = self.render_schedule_form(window, cx) {
             page = page.child(form);
         }
         if self.schedule_ui.summaries.is_empty() {
@@ -1037,13 +1257,42 @@ mod tests {
     }
 
     #[test]
-    fn choices_cycle_back_to_the_first() {
+    fn a_refused_row_action_is_shown_under_its_row_until_it_no_longer_applies() {
+        let summary = |id: Uuid, busy: bool| ScheduleSummary {
+            schedule: Schedule {
+                id,
+                title: "Eval summary".into(),
+                prompt: "Summarize.".into(),
+                project_id: None,
+                execution: ExecutionSettings::default(),
+                cadence: Cadence::default(),
+                enabled: true,
+                next_due_at: None,
+                keep_runs: DEFAULT_KEEP_RUNS,
+                deadline_minutes: DEFAULT_DEADLINE_MINUTES,
+                created_at: chrono::Utc::now(),
+            },
+            last_run: None,
+            busy,
+        };
+        let (running, idle) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut ui = ScheduleUi::default();
+        ui.loaded(vec![summary(running, true), summary(idle, false)]);
+        ui.action_failed(running, "A run of this schedule is still going.".into());
+        ui.action_failed(idle, "Turn on scheduled tasks first.".into());
+        // The tab reads the schedules again right after the refusal: both stay.
+        ui.loaded(vec![summary(running, true), summary(idle, false)]);
         assert_eq!(
-            next_of(&CadenceKind::ALL, &CadenceKind::Weekly),
-            CadenceKind::EveryHours
+            ui.notices.get(&running).map(|n| n.0.as_str()),
+            Some("A run of this schedule is still going.")
         );
-        assert_eq!(next_of(&[1, 2, 3], &1), 2);
-        // An unknown current value starts the cycle again.
-        assert_eq!(next_of(&[1, 2, 3], &9), 2);
+        assert!(ui.notices.contains_key(&idle));
+        // Once the run is over, "still going" no longer applies.
+        ui.loaded(vec![summary(running, false), summary(idle, false)]);
+        assert!(!ui.notices.contains_key(&running));
+        assert!(ui.notices.contains_key(&idle));
+        // A deleted schedule takes its notice with it.
+        ui.loaded(vec![summary(running, false)]);
+        assert!(ui.notices.is_empty());
     }
 }

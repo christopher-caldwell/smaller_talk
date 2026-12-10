@@ -1,0 +1,447 @@
+{
+  "schema_version": 1,
+  "run_id": "9b810c26b4114b959b31c1033d6a50f4",
+  "started_at": "2026-12-10T01:22:58.698529+00:00",
+  "benchmark_protocol": 1,
+  "label": "issue-28-scheduled-tasks",
+  "context": "busy",
+  "outcome": "completed",
+  "expected_attempts": 10,
+  "source": {
+    "revision": "a286558b15a914aedd60d39bf99795692e3e1baf",
+    "branch": "feat/28-scheduled-tasks",
+    "dirty": false
+  },
+  "host": {
+    "macos": "26.7.3",
+    "machine": "arm64",
+    "cpu_count": 8,
+    "memory_bytes": 25769803776
+  },
+  "interval_s": 1.0,
+  "aggregation": "median of independent run summaries; peaks are sampled",
+  "footprint_accounting": "sum of per-process accounting, not deduplicated group physical memory",
+  "results": [
+    {
+      "scenario": "playback",
+      "build": "baseline",
+      "binary_sha256": "15c9a5d4b0a0241911f64bdda616f69d989496ddd15254ab81b7c0218b1c1968",
+      "attempts": {
+        "completed": 5
+      },
+      "verification": [
+        "verified_automated"
+      ],
+      "model": "benchmark-playback",
+      "effort": "low",
+      "provider_version": null,
+      "provider_sha256": null,
+      "workload": {
+        "prompt_sha256": "4a200020904b043d85308502826d1b4973316de24987f085e499cb5b71f7df27",
+        "response_fixture_sha256": "834c676700832d26df148da7449e6044ea138f6c029e2e86b4c3ddf82f38ad6f",
+        "history_sha256": "fa60cf7e6205b52577c511131ba6f9c7c93a3a897cd89a9b8905140fa49da9f5",
+        "history_messages": 200,
+        "workspace_revision": "39222c06056f610903b079d2a4f9d70d7211cc0e",
+        "settle_s": 3,
+        "retention_cycles": 3,
+        "chunk_chars": 80,
+        "chunk_interval_s": 0.08
+      },
+      "sample_errors": 0,
+      "malformed_records": 0,
+      "phases": [
+        {
+          "phase": "launch",
+          "runs": 5,
+          "samples": 5,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 11.797,
+          "app_rss_peak_mib": 11.797,
+          "group_rss_peak_mib": 11.797,
+          "app_footprint_median_mib": 3.25,
+          "app_footprint_peak_mib": 3.25,
+          "group_footprint_peak_mib": 3.25
+        },
+        {
+          "phase": "settle",
+          "runs": 5,
+          "samples": 17,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 113.117,
+          "app_rss_peak_mib": 113.266,
+          "group_rss_peak_mib": 113.266,
+          "app_footprint_median_mib": 119.735,
+          "app_footprint_peak_mib": 120.501,
+          "group_footprint_peak_mib": 120.501
+        },
+        {
+          "phase": "idle",
+          "runs": 5,
+          "samples": 14,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 113.266,
+          "app_rss_peak_mib": 113.312,
+          "group_rss_peak_mib": 113.312,
+          "app_footprint_median_mib": 66.407,
+          "app_footprint_peak_mib": 66.439,
+          "group_footprint_peak_mib": 66.439
+        },
+        {
+          "phase": "work",
+          "runs": 5,
+          "samples": 22,
+          "codex_samples": 0,
+          "non_app_process_samples": 22,
+          "other_process_names": [
+            "Python"
+          ],
+          "app_rss_median_mib": 130.258,
+          "app_rss_peak_mib": 132.016,
+          "group_rss_peak_mib": 150.156,
+          "app_footprint_median_mib": 134.22,
+          "app_footprint_peak_mib": 135.032,
+          "group_footprint_peak_mib": 143.705
+        },
+        {
+          "phase": "post",
+          "runs": 5,
+          "samples": 15,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 127.312,
+          "app_rss_peak_mib": 127.312,
+          "group_rss_peak_mib": 127.312,
+          "app_footprint_median_mib": 82.767,
+          "app_footprint_peak_mib": 135.126,
+          "group_footprint_peak_mib": 135.126
+        },
+        {
+          "phase": "closed-baseline",
+          "runs": 5,
+          "samples": 14,
+          "codex_samples": 0,
+          "non_app_process_samples": 2,
+          "other_process_names": [
+            "gh",
+            "git"
+          ],
+          "app_rss_median_mib": 127.656,
+          "app_rss_peak_mib": 127.656,
+          "group_rss_peak_mib": 128.953,
+          "app_footprint_median_mib": 134.267,
+          "app_footprint_peak_mib": 135.439,
+          "group_footprint_peak_mib": 136.439
+        },
+        {
+          "phase": "history-1",
+          "runs": 5,
+          "samples": 44,
+          "codex_samples": 0,
+          "non_app_process_samples": 2,
+          "other_process_names": [
+            "gh",
+            "git"
+          ],
+          "app_rss_median_mib": 241.906,
+          "app_rss_peak_mib": 305.391,
+          "group_rss_peak_mib": 305.391,
+          "app_footprint_median_mib": 222.806,
+          "app_footprint_peak_mib": 285.33,
+          "group_footprint_peak_mib": 285.33
+        },
+        {
+          "phase": "retained-1",
+          "runs": 5,
+          "samples": 15,
+          "codex_samples": 0,
+          "non_app_process_samples": 1,
+          "other_process_names": [
+            "gh",
+            "git"
+          ],
+          "app_rss_median_mib": 138.094,
+          "app_rss_peak_mib": 139.797,
+          "group_rss_peak_mib": 139.797,
+          "app_footprint_median_mib": 93.048,
+          "app_footprint_peak_mib": 146.626,
+          "group_footprint_peak_mib": 146.345
+        },
+        {
+          "phase": "history-2",
+          "runs": 5,
+          "samples": 45,
+          "codex_samples": 0,
+          "non_app_process_samples": 1,
+          "other_process_names": [
+            "gh"
+          ],
+          "app_rss_median_mib": 255.062,
+          "app_rss_peak_mib": 335.453,
+          "group_rss_peak_mib": 335.453,
+          "app_footprint_median_mib": 120.533,
+          "app_footprint_peak_mib": 179.97,
+          "group_footprint_peak_mib": 179.97
+        },
+        {
+          "phase": "retained-2",
+          "runs": 5,
+          "samples": 15,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 141.297,
+          "app_rss_peak_mib": 163.922,
+          "group_rss_peak_mib": 163.922,
+          "app_footprint_median_mib": 95.329,
+          "app_footprint_peak_mib": 148.423,
+          "group_footprint_peak_mib": 148.423
+        },
+        {
+          "phase": "history-3",
+          "runs": 5,
+          "samples": 45,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 301.531,
+          "app_rss_peak_mib": 343.531,
+          "group_rss_peak_mib": 343.531,
+          "app_footprint_median_mib": 112.423,
+          "app_footprint_peak_mib": 166.705,
+          "group_footprint_peak_mib": 166.705
+        },
+        {
+          "phase": "retained-3",
+          "runs": 5,
+          "samples": 15,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 142.125,
+          "app_rss_peak_mib": 142.391,
+          "group_rss_peak_mib": 142.391,
+          "app_footprint_median_mib": 92.72,
+          "app_footprint_peak_mib": 144.892,
+          "group_footprint_peak_mib": 144.892
+        }
+      ]
+    },
+    {
+      "scenario": "playback",
+      "build": "candidate",
+      "binary_sha256": "1ccacc2c3b409b4055681bc103bb90bb3a21f376a8e12ad028d9145807393643",
+      "attempts": {
+        "completed": 5
+      },
+      "verification": [
+        "verified_automated"
+      ],
+      "model": "benchmark-playback",
+      "effort": "low",
+      "provider_version": null,
+      "provider_sha256": null,
+      "workload": {
+        "prompt_sha256": "4a200020904b043d85308502826d1b4973316de24987f085e499cb5b71f7df27",
+        "response_fixture_sha256": "834c676700832d26df148da7449e6044ea138f6c029e2e86b4c3ddf82f38ad6f",
+        "history_sha256": "fa60cf7e6205b52577c511131ba6f9c7c93a3a897cd89a9b8905140fa49da9f5",
+        "history_messages": 200,
+        "workspace_revision": "39222c06056f610903b079d2a4f9d70d7211cc0e",
+        "settle_s": 3,
+        "retention_cycles": 3,
+        "chunk_chars": 80,
+        "chunk_interval_s": 0.08
+      },
+      "sample_errors": 0,
+      "malformed_records": 0,
+      "phases": [
+        {
+          "phase": "launch",
+          "runs": 5,
+          "samples": 5,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 11.891,
+          "app_rss_peak_mib": 11.891,
+          "group_rss_peak_mib": 11.891,
+          "app_footprint_median_mib": 3.266,
+          "app_footprint_peak_mib": 3.266,
+          "group_footprint_peak_mib": 3.266
+        },
+        {
+          "phase": "settle",
+          "runs": 5,
+          "samples": 16,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 112.984,
+          "app_rss_peak_mib": 113.094,
+          "group_rss_peak_mib": 113.094,
+          "app_footprint_median_mib": 120.11,
+          "app_footprint_peak_mib": 120.361,
+          "group_footprint_peak_mib": 120.361
+        },
+        {
+          "phase": "idle",
+          "runs": 5,
+          "samples": 15,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 113.094,
+          "app_rss_peak_mib": 113.094,
+          "group_rss_peak_mib": 113.094,
+          "app_footprint_median_mib": 66.22,
+          "app_footprint_peak_mib": 66.22,
+          "group_footprint_peak_mib": 66.22
+        },
+        {
+          "phase": "work",
+          "runs": 5,
+          "samples": 24,
+          "codex_samples": 0,
+          "non_app_process_samples": 24,
+          "other_process_names": [
+            "Python"
+          ],
+          "app_rss_median_mib": 130.625,
+          "app_rss_peak_mib": 132.562,
+          "group_rss_peak_mib": 150.625,
+          "app_footprint_median_mib": 133.626,
+          "app_footprint_peak_mib": 135.423,
+          "group_footprint_peak_mib": 143.97
+        },
+        {
+          "phase": "post",
+          "runs": 5,
+          "samples": 15,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 127.719,
+          "app_rss_peak_mib": 127.719,
+          "group_rss_peak_mib": 127.719,
+          "app_footprint_median_mib": 80.986,
+          "app_footprint_peak_mib": 135.22,
+          "group_footprint_peak_mib": 135.22
+        },
+        {
+          "phase": "closed-baseline",
+          "runs": 5,
+          "samples": 15,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 128.078,
+          "app_rss_peak_mib": 128.078,
+          "group_rss_peak_mib": 128.078,
+          "app_footprint_median_mib": 82.095,
+          "app_footprint_peak_mib": 135.673,
+          "group_footprint_peak_mib": 135.673
+        },
+        {
+          "phase": "history-1",
+          "runs": 5,
+          "samples": 46,
+          "codex_samples": 0,
+          "non_app_process_samples": 1,
+          "other_process_names": [
+            "gh",
+            "git"
+          ],
+          "app_rss_median_mib": 236.078,
+          "app_rss_peak_mib": 313.422,
+          "group_rss_peak_mib": 313.422,
+          "app_footprint_median_mib": 224.798,
+          "app_footprint_peak_mib": 280.439,
+          "group_footprint_peak_mib": 280.439
+        },
+        {
+          "phase": "retained-1",
+          "runs": 5,
+          "samples": 15,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 138.125,
+          "app_rss_peak_mib": 138.734,
+          "group_rss_peak_mib": 138.734,
+          "app_footprint_median_mib": 93.392,
+          "app_footprint_peak_mib": 145.72,
+          "group_footprint_peak_mib": 145.72
+        },
+        {
+          "phase": "history-2",
+          "runs": 5,
+          "samples": 45,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 281.344,
+          "app_rss_peak_mib": 309.781,
+          "group_rss_peak_mib": 309.781,
+          "app_footprint_median_mib": 124.658,
+          "app_footprint_peak_mib": 178.892,
+          "group_footprint_peak_mib": 178.892
+        },
+        {
+          "phase": "retained-2",
+          "runs": 5,
+          "samples": 15,
+          "codex_samples": 0,
+          "non_app_process_samples": 2,
+          "other_process_names": [
+            "gh"
+          ],
+          "app_rss_median_mib": 139.891,
+          "app_rss_peak_mib": 144.094,
+          "group_rss_peak_mib": 144.094,
+          "app_footprint_median_mib": 140.861,
+          "app_footprint_peak_mib": 143.236,
+          "group_footprint_peak_mib": 145.955
+        },
+        {
+          "phase": "history-3",
+          "runs": 5,
+          "samples": 47,
+          "codex_samples": 0,
+          "non_app_process_samples": 4,
+          "other_process_names": [
+            "gh",
+            "git"
+          ],
+          "app_rss_median_mib": 285.453,
+          "app_rss_peak_mib": 362.641,
+          "group_rss_peak_mib": 372.641,
+          "app_footprint_median_mib": 115.173,
+          "app_footprint_peak_mib": 165.173,
+          "group_footprint_peak_mib": 166.533
+        },
+        {
+          "phase": "retained-3",
+          "runs": 5,
+          "samples": 15,
+          "codex_samples": 0,
+          "non_app_process_samples": 1,
+          "other_process_names": [
+            "gh"
+          ],
+          "app_rss_median_mib": 141.234,
+          "app_rss_peak_mib": 141.234,
+          "group_rss_peak_mib": 141.234,
+          "app_footprint_median_mib": 88.048,
+          "app_footprint_peak_mib": 142.283,
+          "group_footprint_peak_mib": 142.283
+        }
+      ]
+    }
+  ]
+}

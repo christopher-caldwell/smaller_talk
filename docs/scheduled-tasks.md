@@ -9,14 +9,14 @@ The feature adds migration `0011_schedules.sql`. Run `just db-migrate` before st
 ## Use
 
 1. Turn on **Settings → Scheduled Tasks → Run scheduled tasks**.
-2. Click **New schedule** and fill in the form:
+2. Click **New schedule** and fill in the form. It has three parts: **What to run** (title and prompt), **When** (repeat and time) and **How** (folder, model, effort, permissions, runs kept and deadline). Repeat, day, folder, model, effort and permissions are chosen from dropdown lists.
    - **Title** names the schedule. Each run's chat is titled with it and the local date and time, such as "Morning summary · Dec 9, 09:00". A second run in the same minute, such as **Run now** right after a timed run, adds " (2)".
    - **Prompt** is the first message of every run.
    - **Repeat** is one of four presets, in local time: every N hours (at a minute past the hour, counted from midnight), daily, weekdays (Monday to Friday) or weekly on one day. There is no cron syntax. Every N hours asks for **Hours between** and **Minute past**; the others ask for **Time (local)** as HH:MM. Changing Repeat keeps the minute you chose.
    - **Folder** is the project whose folder the run works in, or the folder Smaller Talk was launched in.
-   - **Model**, **Effort** and **Permissions** are fixed for the schedule. They start from your defaults for new chats. Click a value to move to the next choice.
+   - **Model**, **Effort** and **Permissions** are fixed for the schedule. They start from your defaults for new chats.
    - **Keep last runs** (10 by default) and **Deadline** (30 minutes by default) are described below.
-3. **Save schedule**. If a field needs correcting, the form says which above the button and stays open. The list shows each schedule's cadence, provider, folder, next due time and its last run's outcome, with **Run now**, **Edit**, **Delete** and an on/off switch.
+3. **Save schedule**. If a field needs correcting, the form says which above the button and stays open. The list shows each schedule's cadence, provider, folder, next due time and its last run's outcome, with **Run now**, **Edit**, **Delete** and an on/off switch. If one of these is refused, such as **Run now** while a run of that schedule is still going, the reason is shown under the schedule.
 
 A run's chat appears in the sidebar like any new chat, with "Started by schedule <title>" above its transcript. You can open it and keep talking in it.
 

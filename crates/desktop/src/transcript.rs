@@ -719,58 +719,34 @@ impl ChatsView {
             .iter()
             .filter(|s| s.status == StepStatus::Completed)
             .count();
+        // Styled after Claude's own task list: unstarted steps are dashed and dim, the
+        // current one is an open ring in full ink, finished ones are checked and quiet.
         let mut card = div()
             .w_full()
-            .px_3()
-            .py_2()
-            .rounded_lg()
+            .px_4()
+            .py_3()
+            .rounded_xl()
             .border_1()
             .border_color(quiet_border())
             .bg(rgb(PANEL))
             .flex()
             .flex_col()
-            .gap_1()
-            .text_size(px(13.))
+            .gap(px(10.))
+            .text_size(px(14.))
             .line_height(px(20.))
             .child(
-                row()
+                div()
                     .text_size(px(12.))
                     .text_color(rgb(MUTED))
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(rgb(TEXT))
-                            .child("Tasks"),
-                    )
                     .child(format!("{done} of {} done", steps.len())),
             );
         for step in steps {
-            let ring = div()
-                .mt(px(4.))
-                .size(px(12.))
-                .flex_shrink_0()
-                .rounded_full()
-                .border_1()
-                .flex()
-                .items_center()
-                .justify_center();
-            let (marker, text) = match step.status {
-                StepStatus::Pending => (ring.border_color(rgb(MUTED)), div().text_color(rgb(TEXT))),
-                StepStatus::InProgress => (
-                    ring.border_color(rgb(ACCENT))
-                        .child(div().size(px(6.)).rounded_full().bg(rgb(ACCENT))),
-                    div()
-                        .text_color(rgb(TEXT))
-                        .font_weight(gpui::FontWeight::MEDIUM),
-                ),
+            let (name, tint, text) = match step.status {
+                StepStatus::Pending => ("task-pending", MUTED, div().text_color(rgb(MUTED))),
+                StepStatus::InProgress => ("task-active", TEXT, div().text_color(rgb(TEXT))),
                 StepStatus::Completed => (
-                    ring.border_color(rgb(ACCENT)).bg(rgb(ACCENT)).child(
-                        div()
-                            .text_size(px(9.))
-                            .line_height(px(12.))
-                            .text_color(rgb(SELECTED_INK))
-                            .child("✓"),
-                    ),
+                    "task-done",
+                    ACCENT,
                     div().text_color(rgb(MUTED)).line_through(),
                 ),
             };
@@ -778,9 +754,9 @@ impl ChatsView {
                 div()
                     .flex()
                     .items_start()
-                    .gap_2()
+                    .gap(px(10.))
                     .min_w(px(0.))
-                    .child(marker)
+                    .child(icon(name).mt(px(2.)).text_color(rgb(tint)))
                     .child(text.flex_1().min_w(px(0.)).child(step.text)),
             );
         }

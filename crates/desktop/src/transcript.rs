@@ -1,13 +1,13 @@
 use gpui::{
-    AnyElement, ClipboardItem, Context, DispatchPhase, Entity, HighlightStyle, IntoElement,
-    MouseMoveEvent, MouseUpEvent, ScrollHandle, Styled, Window, canvas, div, list, prelude::*, px,
-    rgb,
+    Animation, AnimationExt, AnyElement, ClipboardItem, Context, DispatchPhase, Entity,
+    HighlightStyle, IntoElement, MouseMoveEvent, MouseUpEvent, ScrollHandle, Styled,
+    Transformation, Window, canvas, div, list, prelude::*, px, rgb,
 };
 use smaller_talk_domain::{
     ChatDelegations, ChatPlan, Delegation, DelegationStatus, Message, MessageOrigin, MessageRole,
     OriginKind, StepStatus,
 };
-use std::{ops::Range, sync::Arc};
+use std::{ops::Range, sync::Arc, time::Duration};
 use uuid::Uuid;
 
 use crate::{
@@ -719,8 +719,8 @@ impl ChatsView {
             .iter()
             .filter(|s| s.status == StepStatus::Completed)
             .count();
-        // Styled after Claude's own task list: unstarted steps are dashed and dim, the
-        // current one is an open ring in full ink, finished ones are checked and quiet.
+        // Steps still to do are an open bullet in full ink, the current one spins while the
+        // turn runs, and finished ones are a green check with quiet text.
         let mut card = div()
             .w_full()
             .px_4()
@@ -740,15 +740,30 @@ impl ChatsView {
                     .text_color(rgb(MUTED))
                     .child(format!("{done} of {} done", steps.len())),
             );
-        for step in steps {
-            let (name, tint, text) = match step.status {
-                StepStatus::Pending => ("task-pending", MUTED, div().text_color(rgb(MUTED))),
-                StepStatus::InProgress => ("task-active", TEXT, div().text_color(rgb(TEXT))),
-                StepStatus::Completed => (
-                    "task-done",
-                    ACCENT,
-                    div().text_color(rgb(MUTED)).line_through(),
-                ),
+        // A step left in progress by a turn that ended holds still, so nothing keeps redrawing.
+        let running = self.states[&chat].activity.is_some();
+        for (index, step) in steps.into_iter().enumerate() {
+            let (name, tint, ink) = match step.status {
+                StepStatus::Pending => ("task-pending", MUTED, TEXT),
+                StepStatus::InProgress => ("task-active", ACCENT, TEXT),
+                StepStatus::Completed => ("task-done", ACCENT, MUTED),
+            };
+            let mark = icon(name).mt(px(2.)).text_color(rgb(tint));
+            let mark = if step.status == StepStatus::InProgress && running {
+                mark.with_animation(
+                    element_id("plan-step", format!("{chat}-{index}")),
+                    Animation::new(Duration::from_millis(1000))
+                        .repeat()
+                        .with_max_fps(30.),
+                    |mark, phase| {
+                        mark.with_transformation(Transformation::rotate(gpui::radians(
+                            phase * std::f32::consts::TAU,
+                        )))
+                    },
+                )
+                .into_any_element()
+            } else {
+                mark.into_any_element()
             };
             card = card.child(
                 div()
@@ -756,8 +771,14 @@ impl ChatsView {
                     .items_start()
                     .gap(px(10.))
                     .min_w(px(0.))
-                    .child(icon(name).mt(px(2.)).text_color(rgb(tint)))
-                    .child(text.flex_1().min_w(px(0.)).child(step.text)),
+                    .child(mark)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_color(rgb(ink))
+                            .child(step.text),
+                    ),
             );
         }
         card.into_any_element()

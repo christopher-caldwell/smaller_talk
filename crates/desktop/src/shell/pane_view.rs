@@ -8,6 +8,23 @@ const MIN_PANE_WIDTH: f32 = 280.;
 const MIN_PANE_HEIGHT: f32 = 200.;
 
 impl ChatsView {
+    /// The step of the current turn's plan that the agent is on, if it has one.
+    pub(super) fn current_step(&self, id: Uuid) -> Option<String> {
+        let state = self.states.get(&id)?;
+        // Only the current turn's plan describes what the agent is doing now.
+        let latest_user = state
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == MessageRole::User)
+            .map(|m| m.id);
+        state
+            .plan
+            .active()
+            .filter(|_| state.plan.anchor.is_some() && state.plan.anchor == latest_user)
+            .map(|s| s.active_form.unwrap_or(s.text))
+    }
+
     pub(super) fn render_panes(
         &mut self,
         window: &mut Window,
@@ -363,18 +380,7 @@ impl ChatsView {
         let state = &self.states[&id];
         let status = state.activity.filter(|_| state.pending.is_none());
         let error = state.error.clone();
-        // Only the current turn's plan describes what the agent is doing now.
-        let latest_user = state
-            .messages
-            .iter()
-            .rev()
-            .find(|m| m.role == MessageRole::User)
-            .map(|m| m.id);
-        let step = state
-            .plan
-            .active()
-            .filter(|_| state.plan.anchor.is_some() && state.plan.anchor == latest_user)
-            .map(|s| s.active_form.unwrap_or(s.text));
+        let step = self.current_step(id);
         if let Some(status) = status.filter(|_| !compact_request) {
             let status = row()
                 .child(self.render_activity(id, status, ACCENT, false, cx))

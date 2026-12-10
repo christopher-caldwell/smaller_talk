@@ -21,6 +21,8 @@ mod repository;
 pub use repository::*;
 mod runner;
 pub use runner::*;
+mod approvals;
+pub use approvals::*;
 
 /// An adapter failure with its original diagnostic retained behind an application-owned type.
 #[derive(Debug)]
@@ -156,7 +158,7 @@ pub struct ExecutionRequest {
     pub settings: ExecutionSettings,
     pub attachments: Vec<Attachment>,
     pub prior_context: Option<String>,
-    /// The app's linked-chat tools for this chat, when the setting is on.
+    /// The app's own tools (linked chats, schedules) for this chat, while either setting is on.
     pub linked_chats: Option<LinkedChatsEndpoint>,
 }
 
@@ -454,6 +456,7 @@ pub struct ConversationService {
     plans: Option<Arc<dyn PlanStore>>,
     delegations: Option<Arc<dyn DelegationStore>>,
     linked_chats: Option<Arc<dyn LinkedChatEndpoints>>,
+    app_approvals: Option<Arc<AppApprovals>>,
     active: Arc<std::sync::Mutex<std::collections::HashSet<Uuid>>>,
 }
 
@@ -568,6 +571,7 @@ impl ConversationService {
             plans: None,
             delegations: None,
             linked_chats: None,
+            app_approvals: None,
             active: Arc::default(),
         }
     }
@@ -609,6 +613,11 @@ impl ConversationService {
     /// Offer the linked-chat tools to each turn while the setting is on.
     pub fn with_linked_chats(mut self, endpoints: Arc<dyn LinkedChatEndpoints>) -> Self {
         self.linked_chats = Some(endpoints);
+        self
+    }
+    /// Let the app's own tools ask the user in the calling chat's running turn.
+    pub fn with_app_approvals(mut self, approvals: Arc<AppApprovals>) -> Self {
+        self.app_approvals = Some(approvals);
         self
     }
     pub fn with_delegations(mut self, store: Arc<dyn DelegationStore>) -> Self {
@@ -760,7 +769,7 @@ impl ConversationService {
         }
         let mut preferences = ChatPreferences::default();
         let mut workspace = self.workspace.clone();
-        let mut linked_chats_enabled = false;
+        let mut app_tools_enabled = false;
         if let Some((queries, _)) = &self.workspace_data {
             preferences = queries
                 .preferences(chat_id)
@@ -780,7 +789,8 @@ impl ConversationService {
                     .app_settings()
                     .await
                     .map_err(SendMessageError::Storage)?;
-                linked_chats_enabled = settings.linked_chats_enabled;
+                app_tools_enabled =
+                    settings.linked_chats_enabled || settings.scheduled_tasks_enabled;
                 if !settings.provider(preferences.execution.provider).enabled {
                     return Err(SendMessageError::Execution(ExecutionError::new(format!(
                         "{} is disabled. Enable it in Settings or select another model. Queued messages are preserved.",
@@ -1131,7 +1141,7 @@ impl ConversationService {
                 delegations: delegations.clone(),
             });
         }
-        let linked_chats = match (&self.linked_chats, linked_chats_enabled) {
+        let linked_chats = match (&self.linked_chats, app_tools_enabled) {
             (Some(endpoints), true) => match endpoints.endpoint(chat_id).await {
                 Ok(endpoint) => Some(endpoint),
                 // The turn can still run; it only lacks the tools.
@@ -1146,6 +1156,28 @@ impl ConversationService {
             _ => None,
         };
         let (events, mut stream) = mpsc::unbounded_channel();
+        // Answers to the app's own questions are kept; the rest go on to the provider.
+        let (_attached, _forwarding, responses) = match &self.app_approvals {
+            Some(approvals) => {
+                let attached = approvals.attach(chat_id, &events);
+                let (forward, provider_responses) = mpsc::unbounded_channel();
+                let mut responses = responses;
+                let approvals = approvals.clone();
+                let forwarding = tokio::spawn(async move {
+                    while let Some(response) = responses.recv().await {
+                        if !approvals.answer(chat_id, &response) {
+                            let _ = forward.send(response);
+                        }
+                    }
+                });
+                (
+                    Some(attached),
+                    Some(AbortExecution(forwarding.abort_handle())),
+                    provider_responses,
+                )
+            }
+            None => (None, None, responses),
+        };
         let executor = self.executor.clone();
         let request = ExecutionRequest {
             linked_chats,

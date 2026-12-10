@@ -256,7 +256,10 @@ impl CodexAdapter {
         if let (Some(endpoint), Some(name)) = (&request.linked_chats, &linked_server) {
             thread_params["config"]["mcp_servers"] = json!({ name: {
                 "url": endpoint.url,
-                "bearer_token_env_var": crate::linked_chats::TOKEN_VARIABLE
+                "bearer_token_env_var": crate::linked_chats::TOKEN_VARIABLE,
+                // Codex gives up on a tool call after 60 seconds by default; a schedule tool
+                // waits for the user's approval for longer.
+                "tool_timeout_sec": smaller_talk_application::APP_APPROVAL_WAIT.as_secs() + 60
             }});
         }
         if let Some(binding) = &request.binding {

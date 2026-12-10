@@ -242,8 +242,10 @@ fn main() -> anyhow::Result<()> {
         claude_config: std::env::var_os("CLAUDE_CONFIG_DIR").map(std::path::PathBuf::from),
     });
     let skills = Arc::new(SkillService::new(router.clone()));
-    // Offered to a turn only while the setting is on; it listens once a turn asks.
+    // Offered to a turn only while Linked Chats or Scheduled Tasks is on; it listens once a
+    // turn asks.
     let linked_server = smaller_talk_infrastructure::LinkedChatServer::new();
+    let app_approvals = Arc::new(AppApprovals::default());
     let conversation = Arc::new(
         ConversationService::new(
             store.clone(),
@@ -261,7 +263,8 @@ fn main() -> anyhow::Result<()> {
         .with_display(store.clone())
         .with_plans(store.clone())
         .with_delegations(store.clone())
-        .with_linked_chats(Arc::new(linked_server.clone())),
+        .with_linked_chats(Arc::new(linked_server.clone()))
+        .with_app_approvals(app_approvals.clone()),
     );
     runtime.block_on(store.recover_queues())?;
     let (queue_output, coordinator_events) = tokio::sync::mpsc::unbounded_channel();
@@ -309,6 +312,14 @@ fn main() -> anyhow::Result<()> {
         },
         schedule_output,
     ));
+    linked_server.attach_schedules(Arc::new(ScheduleToolService::new(ScheduleToolPorts {
+        scheduler: scheduler.clone(),
+        settings: store.clone(),
+        workspace: store.clone(),
+        chats: store.clone(),
+        conversation: conversation.clone(),
+        approvals: app_approvals,
+    })));
     runtime
         .block_on(scheduler.recover())
         .context("Could not recover scheduled runs; run `just db-migrate`.")?;

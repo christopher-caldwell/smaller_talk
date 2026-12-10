@@ -1020,7 +1020,8 @@ impl ChatsView {
                     .child(div().text_size(px(13.)).child("Run scheduled tasks"))
                     .child(caption(
                         "Run a saved prompt as a new chat at set times, while Smaller Talk \
-                         is open.",
+                         is open. Agents in your chats can also list and manage schedules; \
+                         every change they make asks you first.",
                     )),
             )
             .child(toggle(
@@ -1044,7 +1045,7 @@ impl ChatsView {
                  permissions you choose for it. A prompt that reads web pages or mail can be \
                  steered by what it reads. Runs due while the app is closed or the Mac is \
                  asleep are recorded as missed, not caught up. A run's chat cannot start \
-                 linked chats.",
+                 linked chats or change schedules.",
             ));
         if !settings.scheduled_tasks_enabled {
             return page;

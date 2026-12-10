@@ -20,6 +20,25 @@ The feature adds migration `0011_schedules.sql`. Run `just db-migrate` before st
 
 A run's chat appears in the sidebar like any new chat, with "Started by schedule <title>" above its transcript. You can open it and keep talking in it.
 
+## From a chat
+
+While **Run scheduled tasks** is on, the agent in any chat can manage schedules for you. Ask it in plain words, such as "every weekday at 8:30, summarise yesterday's commits". Linked Chats does not need to be on.
+
+| Tool | What it does |
+| --- | --- |
+| `list_schedules` | Lists every schedule with its id, prompt, repeat, settings, next run and last outcome. Never asks. |
+| `create_schedule` | A new schedule, turned on. |
+| `update_schedule` | Changes only what the agent names. |
+| `set_schedule_enabled` | Turns a schedule on or off. |
+| `delete_schedule` | Deletes a schedule and its run history; its chats stay. |
+| `run_schedule_now` | Starts a run now, like **Run now**. |
+
+- **Every change asks you first, in every permission mode, Full access included.** The card shows the title, repeat, prompt, folder, model, permissions and limits, or for a change, each value before and after. Nothing is saved until you approve. If you do not answer within 15 minutes, or the turn ends first, nothing changes and the agent is told so.
+- **A new schedule uses the chat's folder and permission mode.** Provider, model and effort default to the chat's; the agent may choose others you can choose. Changing a schedule's model keeps the schedule's own permission mode. Edit permissions in Settings.
+- **Not in Plan mode.** Changes are refused there; the agent can include them in its plan.
+- **A run's chat can only list schedules.** One firing cannot make or change schedules.
+- The agent reads no instructions about this; the tool descriptions say what it needs. Turning the setting on or off adds or removes the tools at the chat's next turn.
+
 ## When runs happen
 
 - **Only while the app is open** and the setting is on. Closing every window keeps the app running; quitting it does not.
@@ -57,7 +76,8 @@ Each schedule keeps the chats of its last **Keep last runs** runs. When a run fi
 
 - **Every run is a model turn nobody watches**, with the permissions you chose. A prompt that reads web pages, mail or files from others can be steered by what it reads. Choose the narrowest permissions that do the job, and keep the deadline short.
 - **Supervised, Provider default and Auto-accept edits can stop for an approval** that nobody sees until you open the chat. The run waits until its deadline and is then stopped. The form says so when you choose one of them.
-- **A scheduled run's chat cannot start linked chats.** The `start_chat` tool is not offered to it and is refused if called, so one firing is one provider process.
+- **A scheduled run's chat cannot start linked chats or change schedules.** The `start_chat` tool and the schedule tools that change anything are not offered to it and are refused if called, so one firing is one provider process and cannot make more firings.
+- **A schedule made from a chat is an approved schedule like any other.** A prompt the agent was steered into writing is still shown in full on the card before it is saved.
 - **Each run uses provider quota.**
 
 ## Memory
@@ -66,7 +86,7 @@ With the setting off, or with no schedule on, nothing runs: the scheduler holds 
 
 ## Limits
 
-- No schedules are created by agents, and there are no notifications.
+- There are no notifications.
 - macOS App Nap may delay the scheduler while the window is closed or hidden; this is not tested. A run that fires with the lid closed and no network fails.
 - A chat you wrote in is never deleted by retention.
 

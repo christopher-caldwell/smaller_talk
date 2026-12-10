@@ -98,7 +98,9 @@ impl ClaudeAdapter {
                 "url": endpoint.url,
                 "headers": {
                     "Authorization": format!("Bearer ${{{}}}", crate::linked_chats::TOKEN_VARIABLE)
-                }
+                },
+                // In milliseconds. A schedule tool waits for the user's approval.
+                "timeout": (smaller_talk_application::APP_APPROVAL_WAIT.as_secs() + 60) * 1000
             }}});
             arguments.extend(["--mcp-config".into(), config.to_string().into()]);
         }

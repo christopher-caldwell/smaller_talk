@@ -94,6 +94,44 @@ fn a_child_shows_who_started_it_and_opens_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_background_follow_up_in_any_chat_is_a_quiet_marker(cx: &mut TestAppContext) {
+    let mut harness = Harness::new();
+    let chat = harness.chat;
+    let marker = Uuid::new_v4();
+    let store = harness.store.clone();
+    let runtime = harness.runtime.handle().clone();
+    let (view, cx) = harness.open("Answer", cx);
+    // As in the app: the chat is open when the entry is queued and its origin saved.
+    runtime
+        .block_on(store.record_origin(&MessageOrigin {
+            message_id: marker,
+            chat_id: chat,
+            origin_chat_id: chat,
+            kind: OriginKind::BackgroundFollowUp,
+        }))
+        .unwrap();
+    let message = Message {
+        id: marker,
+        chat_id: chat,
+        role: MessageRole::User,
+        body: BACKGROUND_FOLLOW_UP_TEXT.into(),
+        created_at: chrono::Utc::now(),
+    };
+    view.update(cx, |v, cx| {
+        v.apply_event(
+            UiEvent::Queue(QueueEvent::Conversation(ConversationEvent::UserMessage(
+                message,
+            ))),
+            cx,
+        );
+    });
+    wait(&view, cx, |v| v.origins.contains_key(&marker));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("background-follow-up").is_some());
+    assert!(cx.debug_bounds("linked-note").is_none());
+}
+
+#[gpui::test]
 fn a_note_is_a_card_with_only_what_the_other_agent_wrote(cx: &mut TestAppContext) {
     let mut harness = Harness::new();
     let child = linked_child(&harness);

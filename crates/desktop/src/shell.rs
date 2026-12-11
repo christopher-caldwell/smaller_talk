@@ -1386,10 +1386,12 @@ impl ChatsView {
                     {
                         self.catalogs.insert(catalog.provider, Ok(catalog.clone()));
                     }
-                    // A message an agent wrote has an origin, saved before it was queued.
+                    // A message an agent wrote has an origin, saved before it was queued. Any
+                    // chat can get the marker of an agent's reply to finished background work.
                     if let ConversationEvent::UserMessage(message) = &event
                         && (self.parents.contains_key(&message.chat_id)
-                            || self.parents.values().any(|p| *p == message.chat_id))
+                            || self.parents.values().any(|p| *p == message.chat_id)
+                            || message.body == BACKGROUND_FOLLOW_UP_TEXT)
                     {
                         let links = self.services.links.clone();
                         let sender = self.sender.clone();

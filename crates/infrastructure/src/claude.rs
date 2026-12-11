@@ -27,13 +27,15 @@ mod inputs;
 mod plan;
 mod session;
 pub(crate) use session::ClaudeSessions;
-use session::{ClaudeProcess, Startup};
+use session::{ClaudeProcess, ProcessWatch, Startup};
 
 // Long silent tool calls are allowed, but a disconnected backend must leave the queue recoverable.
 const TURN_INACTIVITY_LIMIT: Duration = Duration::from_secs(10 * 60);
 // Claude starts a follow-up turn right after the `result` that precedes it. A run's end that
 // Claude took into the turn instead starts none, so the wait for it is bounded.
 const FOLLOW_UP_GRACE: Duration = Duration::from_secs(5);
+/// Claude Code's documented switch: `0` makes it wait for MCP servers before the first query.
+const WAIT_FOR_MCP_VARIABLE: &str = "MCP_CONNECTION_NONBLOCKING";
 
 #[derive(Clone)]
 pub struct ClaudeAdapter {
@@ -211,9 +213,16 @@ impl ClaudeAdapter {
             if let Some(session) = session {
                 cmd.args(["--resume", session]);
             }
+            // By default Claude takes the first message before its MCP servers connect. A
+            // new session's first message then sees no connector tools at all, so Claude
+            // cannot use them for it. A resumed session's history already announced them, so
+            // each one not yet connected is announced as gone, then again in full once it
+            // connects: thousands of tokens that stay in the conversation for every restart
+            // (issue #51). Waiting, which Claude caps, avoids both.
+            cmd.env(WAIT_FOR_MCP_VARIABLE, "0");
         }
         let mut child = cmd.spawn().map_err(|e| ExecutionError::with_source("Could not start Claude Code. Install/sign in to Claude or set SMALLER_TALK_CLAUDE_BIN.", e))?;
-        let event = |kind| {
+        let event = move |kind| {
             let event = DiagnosticEvent::new("claude", kind);
             match chat {
                 Some(chat) => event.chat(chat),
@@ -228,12 +237,17 @@ impl ClaudeAdapter {
                 startup.is_some_and(|(_, session)| session.is_some()),
             )
             .record();
+        let tracking = child.id().map(|pid| self.sessions.track(pid));
         if let Some(stderr) = child.stderr.take() {
-            let ended = event("process_ended").fact("pid", child.id());
+            let pid = child.id();
             tokio::spawn(async move {
-                // Stderr closes when the process exits, which is the moment worth recording.
+                let _tracking = tracking;
+                // Stderr closes when the process exits, which is the moment worth recording,
+                // so the event is made then and carries that time.
                 let text = crate::codex::read_stderr(stderr).await;
-                let ended = ended.fact("stderr_bytes", text.len());
+                let ended = event("process_ended")
+                    .fact("pid", pid)
+                    .fact("stderr_bytes", text.len());
                 match text.trim().is_empty() {
                     true => ended.record(),
                     false => ended.detail(text).record(),
@@ -305,11 +319,36 @@ impl ClaudeAdapter {
             None => None,
         };
         let mut reused = false;
-        let mut process = match self
+        let parked = self
             .sessions
             .take(request.chat_id, resume, Some(&startup))
-            .await?
+            .await?;
+        if request.continuation
+            && parked
+                .as_ref()
+                .is_some_and(|process| !process.watch.unread())
+            && let Some(process) = parked
         {
+            // A turn of this chat already read the follow-up while skipping what came before
+            // its own message, so there is nothing left to show.
+            DiagnosticEvent::new("claude", "follow_up_already_read")
+                .chat(request.chat_id)
+                .record();
+            if let Some(native) = resume {
+                self.sessions
+                    .park(request.chat_id, native.to_owned(), startup, process)
+                    .await;
+            }
+            return Ok(());
+        }
+        if request.continuation && parked.is_none() {
+            // The process that started the follow-up is gone, and its words with it.
+            DiagnosticEvent::new("claude", "follow_up_lost")
+                .chat(request.chat_id)
+                .record();
+            return Ok(());
+        }
+        let mut process = match parked {
             Some(process) => {
                 // Frames a parked process wrote while idle are still waiting to be read.
                 DiagnosticEvent::new("claude", "process_reused")
@@ -322,10 +361,17 @@ impl ClaudeAdapter {
             }
             None => {
                 let started_at = Instant::now();
+                // A new process waits for its MCP servers; say so rather than look stuck.
+                let _ = events.send(ExecutionEvent::Activity(Activity::Connecting));
                 let (child, mut stdin, mut stdout) = self
                     .start(Some((&startup, resume)), Some(request.chat_id))
                     .await?;
                 let initialized = Self::initialize(&mut stdin, &mut stdout).await?;
+                DiagnosticEvent::new("claude", "process_initialized")
+                    .chat(request.chat_id)
+                    .fact("startup_ms", started_at.elapsed().as_millis() as u64)
+                    .fact("resumes_session", resume.is_some())
+                    .record();
                 if let Ok(catalog) = model_catalog(&initialized) {
                     catalog_updated(catalog);
                 }
@@ -337,59 +383,64 @@ impl ClaudeAdapter {
                     .collect();
                 // The stdout reader stays with its child across turns.
                 let (frames, incoming) = mpsc::channel(64);
+                let watch = Arc::new(ProcessWatch::default());
+                let reader_watch = watch.clone();
                 tokio::spawn(async move {
                     loop {
                         let frame = read(&mut stdout).await;
+                        if let Ok(value) = &frame {
+                            reader_watch.observe(value);
+                        }
                         let failed = frame.is_err();
                         if frames.send(frame).await.is_err() || failed {
                             break;
                         }
                     }
                 });
-                ClaudeProcess {
-                    child,
-                    stdin,
-                    incoming,
-                    commands,
-                    started_at,
-                }
+                ClaudeProcess::new(child, stdin, incoming, commands, started_at, watch)
             }
         };
         let ClaudeProcess {
             stdin,
             incoming,
             commands,
+            watch,
             ..
         } = &mut process;
-        let content = self
-            .content(
-                &request.prompt,
-                request.prior_context.as_deref(),
-                &request.attachments,
-                &request.skills,
-                &request.workspace,
-                commands,
-            )
-            .await?;
         let mut replay_inputs: VecDeque<_> = request.retry_inputs.iter().cloned().collect();
         let mut replay_id: Option<String> = None;
         let initial_id = uuid::Uuid::new_v4().to_string();
-        write(stdin, &json!({ "uuid": initial_id, "type": "user", "message": { "role": "user", "content": content }, "parent_tool_use_id": null, "session_id": request.binding.as_ref().map(|b| &b.native_session_id) })).await?;
+        let mut inputs = inputs::Inputs::default();
+        // A follow-up is a turn Claude already started by itself when background work ended;
+        // this turn only shows it, so nothing is written.
+        if !request.continuation {
+            let content = self
+                .content(
+                    &request.prompt,
+                    request.prior_context.as_deref(),
+                    &request.attachments,
+                    &request.skills,
+                    &request.workspace,
+                    commands,
+                )
+                .await?;
+            write(stdin, &json!({ "uuid": initial_id, "type": "user", "message": { "role": "user", "content": content }, "parent_tool_use_id": null, "session_id": request.binding.as_ref().map(|b| &b.native_session_id) })).await?;
+            inputs.wrote(initial_id.as_str());
+        }
         let _ = events.send(ExecutionEvent::Activity(Activity::Working));
         let mut streamed_ids = HashSet::new();
-        let mut inputs = inputs::Inputs::default();
-        inputs.wrote(initial_id.as_str());
         let mut pending_steer: Option<SteerCommand> = None;
         let mut controls_open = true;
         let mut replay_verified = false;
         let mut native_session = None;
         let mut interactions: VecDeque<(Interaction, Value)> = VecDeque::new();
         let mut last_progress = Instant::now();
-        let mut saw_own_input = false;
+        let mut saw_own_input = request.continuation;
         // A parked process may have written frames after its last turn ended, such as a
         // follow-up it started by itself. Until Claude acknowledges this turn's message, what
-        // it sends belongs to an earlier turn and must not become this turn's reply.
-        let mut acknowledged = !reused;
+        // it sends belongs to an earlier turn and must not become this turn's reply, unless
+        // showing that follow-up is what this turn is for.
+        let mut acknowledged = !reused || request.continuation;
         let mut runs = delegation::TurnRuns::default();
         // Set once every message written is answered but delegated runs keep the turn open.
         let mut waiting_for_runs = false;
@@ -402,6 +453,7 @@ impl ClaudeAdapter {
             .fact("uuid", initial_id.as_str())
             .fact("resumes_session", resume.is_some())
             .fact("replays", replay_inputs.len())
+            .fact("follow_up", request.continuation)
             .record();
         loop {
             let value = tokio::select! {
@@ -444,6 +496,7 @@ impl ClaudeAdapter {
                 }
             };
             last_progress = Instant::now();
+            let turn_frame = watch.read(&value);
             if !acknowledged {
                 acknowledged = (value["type"] == "command_lifecycle"
                     && value["command_uuid"].as_str() == Some(initial_id.as_str()))
@@ -628,6 +681,15 @@ impl ClaudeAdapter {
                         )?;
                     }
                 }
+                // Several background tasks ending together start one turn each, and all but one
+                // end at once with nothing to say. The follow-up shown is the one that acts.
+                Some("result")
+                    if request.continuation && turn_frame == session::TurnFrame::EndedEmpty =>
+                {
+                    DiagnosticEvent::new("claude", "empty_follow_up_skipped")
+                        .chat(request.chat_id)
+                        .record();
+                }
                 Some("result") => {
                     if value["is_error"].as_bool() == Some(true) {
                         return Err(ExecutionError::new(format!(
@@ -764,6 +826,7 @@ impl ExecutionAdapter for ClaudeAdapter {
     ) -> Result<smaller_talk_application::CompactionOutcome, ExecutionError> {
         let session = request.binding.native_session_id.clone();
         let execution = ExecutionRequest {
+            continuation: false,
             chat_id: request.chat_id,
             binding: Some(request.binding),
             workspace: request.workspace,
@@ -1107,6 +1170,20 @@ fn record_frame(
                 .fact("subagent", !value["parent_tool_use_id"].is_null())
                 .fact("blocks", block_types())
                 .fact("text_chars", text_chars);
+            // The API's own count of what this request sent, so a log shows exactly how much
+            // a change such as a process restart added to the conversation.
+            let usage = &value["message"]["usage"];
+            if usage.is_object() {
+                let count = |key: &str| usage[key].as_u64().unwrap_or(0);
+                event = event
+                    .fact(
+                        "context_tokens",
+                        count("input_tokens")
+                            + count("cache_creation_input_tokens")
+                            + count("cache_read_input_tokens"),
+                    )
+                    .fact("cache_write_tokens", count("cache_creation_input_tokens"));
+            }
             if let Some(error) = value["error"].as_str() {
                 event = event.fact("error", error);
             }
@@ -1121,7 +1198,8 @@ fn record_frame(
                 )
                 .fact("num_turns", value["num_turns"].clone())
                 .fact("duration_ms", value["duration_ms"].clone())
-                .fact("stop_reason", value["stop_reason"].clone());
+                .fact("stop_reason", value["stop_reason"].clone())
+                .fact("cost_usd", value["total_cost_usd"].clone());
             if is_error {
                 event = event.detail(
                     value["result"]

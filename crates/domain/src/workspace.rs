@@ -234,6 +234,8 @@ pub struct ProviderCapabilities {
 pub enum Activity {
     Compacting,
     Starting,
+    /// A new provider process is waiting for its tool servers before it takes the message.
+    Connecting,
     Working,
     Thinking,
     Responding,
@@ -245,6 +247,7 @@ impl Activity {
         match self {
             Self::Compacting => "Compacting…",
             Self::Starting => "Starting…",
+            Self::Connecting => "Connecting tools…",
             Self::Working => "Working…",
             Self::Thinking => "Thinking…",
             Self::Responding => "Responding…",

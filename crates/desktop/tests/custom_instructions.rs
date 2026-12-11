@@ -155,6 +155,7 @@ async fn send(
     service
         .send_turn(
             SendTurnInput {
+                follow_up: false,
                 skills: Vec::new(),
                 chat_id: chat,
                 prompt: "Original user message".into(),
@@ -604,6 +605,7 @@ async fn authenticated_instructions_resume_edit_clear_and_plan_both_providers() 
             let service = service.clone();
             let task = tokio::spawn(async move {
                 service.send_turn(SendTurnInput {
+            follow_up: false,
             skills: Vec::new(), chat_id: chat, prompt: if index == 3 { "Do not use tools or change files. Reply with exactly: done" } else { "Do not use tools or change files. Give a very short greeting using the currently active saved preferences." }.into(), attachments: vec![], retry_of: None }, output, receiver).await
             });
             let answer = tokio::time::timeout(Duration::from_secs(120), async {

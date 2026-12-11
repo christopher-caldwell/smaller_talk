@@ -16,6 +16,7 @@ async fn turn(
     let (output, mut events) = mpsc::unbounded_channel();
     let (responses, receiver) = mpsc::unbounded_channel();
     let input = SendTurnInput {
+        follow_up: false,
         skills: Vec::new(),
         chat_id,
         prompt: prompt.into(),
@@ -307,4 +308,125 @@ async fn authenticated_queue_and_steering_both_providers() {
             provider.label()
         );
     }
+}
+
+#[tokio::test]
+#[ignore = "Requires an authenticated Claude CLI; set SMALLER_TALK_LIVE=1"]
+async fn authenticated_claude_background_follow_up_shows_as_its_own_turn() {
+    assert_eq!(std::env::var("SMALLER_TALK_LIVE").as_deref(), Ok("1"));
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("workspace");
+    std::fs::create_dir(&folder).unwrap();
+    let path = temp.path().join("follow-up.sqlite3");
+    create_empty_database(&path).await.unwrap();
+    migrate_existing(&path).await.unwrap();
+    let db = Arc::new(SqliteChatStore::new(open_existing(&path).await.unwrap()));
+    let router = AgentRouter::new(
+        CodexAdapter::new("codex"),
+        ClaudeAdapter::new(
+            std::env::var("SMALLER_TALK_CLAUDE_BIN").unwrap_or_else(|_| "claude".into()),
+        ),
+    );
+    let mut follow_ups = router.background_follow_ups().unwrap();
+    let catalog = router.capabilities(Provider::Claude).await.unwrap();
+    let model = catalog
+        .models
+        .iter()
+        .find(|m| m.id.contains("haiku"))
+        .unwrap_or(&catalog.models[0]);
+    let chat = ChatService::new(db.clone(), db.clone())
+        .create_empty_chat()
+        .await
+        .unwrap();
+    let prefs = ChatPreferences {
+        execution: ExecutionSettings {
+            provider: Provider::Claude,
+            model: Some(model.id.clone()),
+            effort: None,
+            plan_mode: false,
+            permissions: [(Provider::Claude, PermissionMode::FullAccess)].into(),
+        },
+        ..Default::default()
+    };
+    WorkspaceService::new(db.clone(), db.clone())
+        .save_preferences(chat.id, prefs)
+        .await
+        .unwrap();
+    let service = Arc::new(
+        ConversationService::new(
+            db.clone(),
+            db.clone(),
+            db.clone(),
+            db.clone(),
+            router,
+            folder.clone(),
+        )
+        .with_workspace(db.clone(), db.clone()),
+    );
+    let (output, mut events) = mpsc::unbounded_channel();
+    let queue = QueueCoordinator::start(
+        db.clone(),
+        db.clone(),
+        Arc::new(EnqueueService::<SqliteUnitOfWork>::new(
+            db.clone(),
+            db.clone(),
+        )),
+        service,
+        output,
+    );
+    let delivery = BackgroundFollowUps::new(db.clone(), queue.clone());
+    queue
+        .enqueue(EnqueueInput {
+            chat_id: chat.id,
+            draft: Draft {
+                text: "Use the Bash tool with run_in_background set to true to run exactly \
+                       `sleep 8 && echo BACKGROUND-DONE-58`. Do not wait for it or check on it. \
+                       Reply only STARTED-17. When it finishes, reply with its output."
+                    .into(),
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(150);
+    let mut finished = 0;
+    loop {
+        tokio::select! {
+            chat_id = follow_ups.recv() => delivery.deliver(chat_id.unwrap()).await,
+            event = tokio::time::timeout_at(deadline, events.recv()) => {
+                match event.expect("live follow-up timed out").unwrap() {
+                    QueueEvent::Finished(_, result) => {
+                        result.unwrap();
+                        finished += 1;
+                        if finished == 2 {
+                            break;
+                        }
+                    }
+                    QueueEvent::Error(_, error) => panic!("queue: {error}"),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let history = db.list_messages(chat.id).await.unwrap();
+    let marker = history
+        .iter()
+        .position(|m| m.body == BACKGROUND_FOLLOW_UP_TEXT)
+        .expect("a follow-up entry");
+    assert_eq!(
+        db.origin(history[marker].id).await.unwrap().unwrap().kind,
+        OriginKind::BackgroundFollowUp
+    );
+    assert!(
+        history[..marker]
+            .iter()
+            .any(|m| m.role == MessageRole::Assistant && m.body.contains("STARTED-17")),
+        "{history:#?}"
+    );
+    assert!(
+        history[marker..]
+            .iter()
+            .any(|m| m.role == MessageRole::Assistant && m.body.contains("BACKGROUND-DONE-58")),
+        "{history:#?}"
+    );
 }

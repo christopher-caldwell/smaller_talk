@@ -1643,3 +1643,72 @@ async fn question_answer_is_saved_between_assistant_segments_without_becoming_st
         .unwrap();
     assert_eq!(links, 0);
 }
+
+#[tokio::test]
+async fn a_background_follow_up_shows_the_agents_own_reply_once_and_is_marked() {
+    let mut s = setup().await;
+    let chat = s.chats.create_empty_chat().await.unwrap().id;
+    let follow_ups = BackgroundFollowUps::new(s.db.clone(), s.queue.clone());
+    s.queue
+        .enqueue(EnqueueInput {
+            chat_id: chat,
+            draft: draft("first"),
+        })
+        .await
+        .unwrap();
+    let first = next_run(&mut s).await;
+    assert!(!first.request.continuation);
+    // One waiting entry shows the reply however often the provider reports it.
+    follow_ups.deliver(chat).await;
+    follow_ups.deliver(chat).await;
+    let queued: Vec<_> =
+        s.db.queue(chat)
+            .await
+            .unwrap()
+            .entries
+            .into_iter()
+            .filter(|e| e.state == "pending")
+            .collect();
+    assert_eq!(queued.len(), 1);
+    let marker = queued[0].id;
+    assert_eq!(
+        s.db.origin(marker).await.unwrap().unwrap().kind,
+        OriginKind::BackgroundFollowUp
+    );
+    assert_eq!(s.db.origins_in_chat(chat).await.unwrap().len(), 1);
+    finish(first, Ok(()));
+
+    let shown = next_run(&mut s).await;
+    assert!(shown.request.continuation);
+    assert_eq!(shown.request.prompt, BACKGROUND_FOLLOW_UP_TEXT);
+    finish(shown, Ok(()));
+    event(
+        &mut s,
+        |e| matches!(e, QueueEvent::Finished(c, Ok(())) if *c == chat),
+    )
+    .await;
+    event(
+        &mut s,
+        |e| matches!(e, QueueEvent::Finished(c, Ok(())) if *c == chat),
+    )
+    .await;
+    let history = s.db.list_messages(chat).await.unwrap();
+    assert!(
+        history
+            .iter()
+            .any(|m| m.id == marker && m.role == MessageRole::User)
+    );
+    let at = history.iter().position(|m| m.id == marker).unwrap();
+    assert!(
+        history[at..]
+            .iter()
+            .any(|m| m.role == MessageRole::Assistant && m.body == "Answer"),
+        "{history:#?}"
+    );
+
+    // Once shown, the next report queues a new entry.
+    follow_ups.deliver(chat).await;
+    let again = next_run(&mut s).await;
+    assert!(again.request.continuation);
+    finish(again, Ok(()));
+}

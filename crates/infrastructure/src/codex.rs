@@ -11,7 +11,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{ChildStdin, ChildStdout, Command},
     sync::mpsc,
-    time::{Instant, sleep_until, timeout},
+    time::{Instant, sleep_until, timeout, timeout_at},
 };
 
 const ADAPTER_KEY: &str = "codex";
@@ -20,11 +20,18 @@ const CLIENT_TITLE: &str = "Smaller Talk";
 const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 mod delegation;
+mod session;
+
+pub(crate) use session::CodexSessions;
+use session::{CodexProcess, CommandWatch, ConnectorStartup};
 
 const TURN_INACTIVITY_LIMIT: Duration = Duration::from_secs(10 * 60);
 const TERMINAL_NOTIFICATION_GRACE: Duration = Duration::from_secs(2);
 const TURN_STATUS_TIMEOUT: Duration = Duration::from_secs(5);
-const TURN_STATUS_REQUEST: u64 = 5;
+/// How long a new thread gets to report its MCP servers, when it has any.
+const CONNECTOR_REPORT_GRACE: Duration = Duration::from_millis(300);
+/// Codex gives each MCP server 10 seconds to start by default.
+const CONNECTOR_STARTUP_LIMIT: Duration = Duration::from_secs(15);
 
 struct CodexPermissions {
     approval: &'static str,
@@ -57,6 +64,7 @@ fn codex_permissions(mode: PermissionMode) -> Option<CodexPermissions> {
 #[derive(Clone, Debug)]
 pub struct CodexAdapter {
     executable: PathBuf,
+    sessions: std::sync::Arc<CodexSessions>,
 }
 
 impl CodexAdapter {
@@ -66,7 +74,140 @@ impl CodexAdapter {
     pub fn new(executable: impl Into<PathBuf>) -> Self {
         Self {
             executable: executable.into(),
+            sessions: Default::default(),
         }
+    }
+
+    pub(crate) fn with_sessions(mut self, sessions: std::sync::Arc<CodexSessions>) -> Self {
+        self.sessions = sessions;
+        self
+    }
+
+    /// Start an app-server, open the chat's thread, and wait for its connectors.
+    async fn start_process(
+        &self,
+        request: &ExecutionRequest,
+        thread_method: &str,
+        thread_params: Value,
+        startup: Value,
+        events: &mpsc::UnboundedSender<ExecutionEvent>,
+    ) -> Result<CodexProcess, ExecutionError> {
+        let mut command = Command::new(&self.executable);
+        command
+            .args(["app-server", "--stdio"])
+            .current_dir(&request.workspace)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        if let Some(endpoint) = &request.linked_chats {
+            // Codex reads the token from its environment, so it is not in the thread's config.
+            command.env(crate::linked_chats::TOKEN_VARIABLE, &endpoint.token);
+        }
+
+        let mut child = command.spawn().map_err(|error| {
+            ExecutionError::with_source(
+                format!(
+                    "could not start Codex at {}: {error}. Set SMALLER_TALK_CODEX_BIN if it is not on PATH",
+                    self.executable.display()
+                ),
+                error,
+            )
+        })?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| ExecutionError::new("Codex app-server did not open stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| ExecutionError::new("Codex app-server did not open stdout"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| ExecutionError::new("Codex app-server did not open stderr"))?;
+        let chat = request.chat_id;
+        let spawned_at = Instant::now();
+        DiagnosticEvent::new("codex", "process_spawned")
+            .chat(chat)
+            .fact("pid", child.id())
+            .fact("resumes_session", request.binding.is_some())
+            .record();
+        let tracking = child.id().map(|pid| self.sessions.track(pid));
+        // Drains stderr for the process's life; what it said is in the diagnostics. Its end
+        // is the process's, so it holds the tracking until then.
+        tokio::spawn(async move {
+            let _tracking = tracking;
+            let text = read_stderr(stderr).await;
+            let ended = DiagnosticEvent::new("codex", "process_ended")
+                .chat(chat)
+                .fact("stderr_bytes", text.len());
+            match text.trim().is_empty() {
+                true => ended.record(),
+                false => ended.detail(text).record(),
+            }
+        });
+        let mut stdout = BufReader::new(stdout);
+
+        send_request(
+            &mut stdin,
+            1,
+            "initialize",
+            json!({
+                "clientInfo": {
+                    "name": CLIENT_NAME,
+                    "title": CLIENT_TITLE,
+                    "version": CLIENT_VERSION
+                },
+                "capabilities": {
+                    "experimentalApi": true,
+                    "requestAttestation": false
+                }
+            }),
+        )
+        .await?;
+        let _ = read_response(&mut stdout, &mut stdin, 1).await?;
+        send_notification(&mut stdin, "initialized", json!({})).await?;
+
+        // A dedicated reader avoids cancelling read_line midway through a JSON frame. It is
+        // unbounded so a parked process never stalls on output nobody reads yet.
+        let (frames, mut incoming) = mpsc::unbounded_channel();
+        let commands = std::sync::Arc::new(CommandWatch::default());
+        let watch = commands.clone();
+        tokio::spawn(async move {
+            loop {
+                let frame = read_message(&mut stdout).await;
+                if let Ok(value) = &frame {
+                    watch.observe(value);
+                }
+                let failed = frame.is_err();
+                if frames.send(frame).is_err() || failed {
+                    break;
+                }
+            }
+        });
+
+        // A resumed thread reports its MCP servers before it answers, a new one just after.
+        let mut connectors = ConnectorStartup::default();
+        send_request(&mut stdin, 2, thread_method, thread_params).await?;
+        let thread_response = read_reply(&mut stdin, &mut incoming, 2, &mut connectors).await?;
+        let thread_id = thread_response
+            .pointer("/thread/id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                ExecutionError::new("Codex app-server returned a thread response without an ID")
+            })?
+            .to_owned();
+        wait_for_connectors(&mut stdin, &mut incoming, &mut connectors, events).await?;
+        DiagnosticEvent::new("codex", "process_initialized")
+            .chat(chat)
+            .fact("startup_ms", spawned_at.elapsed().as_millis() as u64)
+            .fact("connectors", connectors.reported())
+            .fact("connectors_still_starting", connectors.starting())
+            .record();
+        Ok(CodexProcess::new(
+            child, stdin, incoming, thread_id, startup, commands, 3,
+        ))
     }
 
     pub(crate) async fn discover_skills(
@@ -152,83 +293,14 @@ impl CodexAdapter {
         mut responses: mpsc::UnboundedReceiver<InteractionResponse>,
         mut controls: mpsc::UnboundedReceiver<SteerCommand>,
     ) -> Result<(), ExecutionError> {
-        let mut command = Command::new(&self.executable);
-        command
-            .args(["app-server", "--stdio"])
-            .current_dir(&request.workspace)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+        if request.continuation {
+            // Codex never starts a turn by itself, so there is nothing to show.
+            return Ok(());
+        }
         let linked_server = request
             .linked_chats
             .as_ref()
             .map(|_| crate::linked_chats::server_name(&request.workspace));
-        if let Some(endpoint) = &request.linked_chats {
-            // Codex reads the token from its environment, so it is not in the thread's config.
-            command.env(crate::linked_chats::TOKEN_VARIABLE, &endpoint.token);
-        }
-
-        let mut child = command.spawn().map_err(|error| {
-            ExecutionError::with_source(
-                format!(
-                    "could not start Codex at {}: {error}. Set SMALLER_TALK_CODEX_BIN if it is not on PATH",
-                    self.executable.display()
-                ),
-                error,
-            )
-        })?;
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| ExecutionError::new("Codex app-server did not open stdin"))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| ExecutionError::new("Codex app-server did not open stdout"))?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| ExecutionError::new("Codex app-server did not open stderr"))?;
-        let chat = request.chat_id;
-        DiagnosticEvent::new("codex", "process_spawned")
-            .chat(chat)
-            .fact("pid", child.id())
-            .fact("resumes_session", request.binding.is_some())
-            .record();
-        let stderr_task = tokio::spawn(async move {
-            let text = read_stderr(stderr).await;
-            let ended = DiagnosticEvent::new("codex", "process_ended")
-                .chat(chat)
-                .fact("stderr_bytes", text.len());
-            match text.trim().is_empty() {
-                true => ended.record(),
-                false => ended.detail(text.clone()).record(),
-            }
-            text
-        });
-        let mut stdout = BufReader::new(stdout);
-
-        send_request(
-            &mut stdin,
-            1,
-            "initialize",
-            json!({
-                "clientInfo": {
-                    "name": CLIENT_NAME,
-                    "title": CLIENT_TITLE,
-                    "version": CLIENT_VERSION
-                },
-                "capabilities": {
-                    "experimentalApi": true,
-                    "requestAttestation": false
-                }
-            }),
-        )
-        .await?;
-        let _ = read_response(&mut stdout, &mut stdin, 1).await?;
-        send_notification(&mut stdin, "initialized", json!({})).await?;
-
         let thread_method = match request.binding.as_ref() {
             Some(binding) if binding.adapter_key == ADAPTER_KEY => "thread/resume",
             Some(binding) => {
@@ -262,19 +334,45 @@ impl CodexAdapter {
                 "tool_timeout_sec": smaller_talk_application::APP_APPROVAL_WAIT.as_secs() + 60
             }});
         }
+        // The token is in the process's environment, so it is compared too: a process is
+        // never reused with a different chat's token.
+        let startup = json!({
+            "executable": self.executable.to_string_lossy(),
+            "thread": thread_params,
+            "linkedChats": request.linked_chats.as_ref().map(|endpoint| json!({
+                "url": endpoint.url, "token": endpoint.token
+            })),
+        });
         if let Some(binding) = &request.binding {
             thread_params["threadId"] = json!(binding.native_session_id);
             thread_params["excludeTurns"] = json!(true);
         }
-        send_request(&mut stdin, 2, thread_method, thread_params).await?;
-        let thread_response = read_response(&mut stdout, &mut stdin, 2).await?;
-        let thread_id = thread_response
-            .pointer("/thread/id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                ExecutionError::new("Codex app-server returned a thread response without an ID")
-            })?
-            .to_owned();
+        let reused = self
+            .sessions
+            .take(
+                request.chat_id,
+                request
+                    .binding
+                    .as_ref()
+                    .map(|binding| binding.native_session_id.as_str()),
+                &startup,
+            )
+            .await;
+        let mut process = match reused {
+            Some(process) => {
+                DiagnosticEvent::new("codex", "process_reused")
+                    .chat(request.chat_id)
+                    .fact("pid", process.pid())
+                    .record();
+                process
+            }
+            None => {
+                let _ = events.send(ExecutionEvent::Activity(Activity::Connecting));
+                self.start_process(&request, thread_method, thread_params, startup, &events)
+                    .await?
+            }
+        };
+        let thread_id = process.thread_id.clone();
         let binding = ExecutionBinding {
             instructions_fingerprint: None,
             adapter_key: ADAPTER_KEY.to_owned(),
@@ -336,7 +434,9 @@ impl CodexAdapter {
                 "Choose an available model before entering Plan mode",
             ));
         }
-        send_request(&mut stdin, 3, "turn/start", params).await?;
+        let requests = process.turn_requests();
+        let (stdin, incoming) = process.pipes();
+        send_request(stdin, requests.turn, "turn/start", params).await?;
         let _ = events.send(ExecutionEvent::Activity(Activity::Working));
 
         let mut text_items: Vec<(String, String)> = Vec::new();
@@ -344,17 +444,6 @@ impl CodexAdapter {
         let mut native_turn: Option<String> = None;
         let mut pending_steer: Option<SteerCommand> = None;
         let mut controls_open = true;
-        // A dedicated reader avoids cancelling read_line midway through a JSON frame.
-        let (frames, mut incoming) = mpsc::channel(64);
-        tokio::spawn(async move {
-            loop {
-                let frame = read_message(&mut stdout).await;
-                let failed = frame.is_err();
-                if frames.send(frame).await.is_err() || failed {
-                    break;
-                }
-            }
-        });
         let mut turn_response_received = false;
         let mut turn_completed = false;
         let mut final_text = None;
@@ -371,7 +460,7 @@ impl CodexAdapter {
                     let response = response.ok_or_else(|| ExecutionError::new("The chat closed while Codex was waiting for an answer"))?;
                     if interactions.front().is_some_and(|(interaction, _)| interaction.id == response.id) {
                         let (interaction, request) = interactions.pop_front().expect("matched request");
-                        if let Some(answer) = write_interaction_response(&mut stdin, &request, &interaction, response).await? {
+                        if let Some(answer) = write_interaction_response(stdin, &request, &interaction, response).await? {
                             close_text_segment(&mut text_items, &mut offsets);
                             final_text = None;
                             let _ = events.send(ExecutionEvent::QuestionAnswered(answer));
@@ -385,7 +474,7 @@ impl CodexAdapter {
                     if status_requested {
                         return Err(ExecutionError::new("Codex went idle and did not confirm the turn status. Review the conversation before retrying."));
                     }
-                    send_request(&mut stdin, TURN_STATUS_REQUEST, "thread/turns/list",
+                    send_request(stdin, requests.status, "thread/turns/list",
                         json!({"threadId": thread_id, "sortDirection": "desc", "limit": 1, "itemsView": "notLoaded"})).await?;
                     reconcile_at = Some(Instant::now() + TURN_STATUS_TIMEOUT);
                     status_requested = true;
@@ -413,7 +502,7 @@ impl CodexAdapter {
                         }
                     }
                     let input = native_input(&command.input.text_with_files(), &command.input.attachments, &command.input.skills)?;
-                    send_request(&mut stdin, 4, "turn/steer", json!({"threadId": thread_id, "expectedTurnId": turn_id, "input":input})).await?;
+                    send_request(stdin, requests.steer, "turn/steer", json!({"threadId": thread_id, "expectedTurnId": turn_id, "input":input})).await?;
                     pending_steer = Some(command);
                     continue;
                 }
@@ -454,6 +543,16 @@ impl CodexAdapter {
                     ("turn_status", &params["turn"]["status"]),
                     ("item_type", &params["item"]["type"]),
                     ("will_retry", &params["willRetry"]),
+                    // The latest request's size, as the API counted it, and how much of it
+                    // the prompt cache served.
+                    (
+                        "context_tokens",
+                        &params["tokenUsage"]["last"]["inputTokens"],
+                    ),
+                    (
+                        "cached_tokens",
+                        &params["tokenUsage"]["last"]["cachedInputTokens"],
+                    ),
                 ] {
                     if !field.is_null() {
                         event = event.fact(key, field.clone());
@@ -466,7 +565,7 @@ impl CodexAdapter {
             }
             if value.get("method").is_some() && value.get("id").is_some() {
                 if allow_linked_chat_tool(
-                    &mut stdin,
+                    stdin,
                     &value,
                     linked_server.as_deref(),
                     &request.settings,
@@ -475,8 +574,7 @@ impl CodexAdapter {
                 {
                     continue;
                 }
-                let interaction =
-                    read_interaction(&mut stdin, &value, linked_server.as_deref()).await?;
+                let interaction = read_interaction(stdin, &value, linked_server.as_deref()).await?;
                 interactions.push_back((interaction, value));
                 if interactions.len() == 1 {
                     crate::approvals::show_interaction(
@@ -486,8 +584,7 @@ impl CodexAdapter {
                 }
                 continue;
             }
-            if value.get("method").is_none() && value.get("id") == Some(&json!(TURN_STATUS_REQUEST))
-            {
+            if value.get("method").is_none() && value.get("id") == Some(&json!(requests.status)) {
                 if status_requested {
                     let turn = value["result"]["data"]
                         .as_array()
@@ -509,7 +606,7 @@ impl CodexAdapter {
             if value["method"] == "skills/changed" {
                 let _ = events.send(ExecutionEvent::SkillsChanged);
             }
-            if value.get("id") == Some(&json!(4)) {
+            if value.get("id") == Some(&json!(requests.steer)) {
                 if let Some(command) = pending_steer.take() {
                     if value.get("error").is_some() {
                         let _ = command
@@ -529,10 +626,10 @@ impl CodexAdapter {
                 }
                 continue;
             }
-            if value.get("id") == Some(&json!(3)) && value.get("error").is_some() {
+            if value.get("id") == Some(&json!(requests.turn)) && value.get("error").is_some() {
                 return Err(rpc_error(&value));
             }
-            if value.get("id") == Some(&json!(3)) {
+            if value.get("id") == Some(&json!(requests.turn)) {
                 turn_response_received = true;
                 native_turn = value
                     .pointer("/result/turn/id")
@@ -751,37 +848,6 @@ impl CodexAdapter {
         while let Ok(command) = controls.try_recv() {
             let _ = command.result.send(SteerOutcome::NotRunning);
         }
-        // The app-server exits after stdin closes. Bound shutdown in case a future version keeps
-        // ancillary work alive after its turn has completed.
-        drop(stdin);
-        match timeout(Duration::from_secs(5), child.wait()).await {
-            Ok(Ok(status)) if status.success() => {}
-            Ok(Ok(status)) => {
-                let stderr = match stderr_task.await {
-                    Ok(stderr) => stderr,
-                    Err(error) => {
-                        return Err(ExecutionError::with_source(
-                            format!("could not read Codex stderr: {error}"),
-                            error,
-                        ));
-                    }
-                };
-                return Err(ExecutionError::new(format!(
-                    "Codex app-server exited with {status}: {}",
-                    summarize_stderr(&stderr)
-                )));
-            }
-            Ok(Err(error)) => {
-                return Err(ExecutionError::with_source(
-                    format!("could not wait for Codex app-server: {error}"),
-                    error,
-                ));
-            }
-            Err(_) => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-            }
-        }
         if !request.settings.plan_mode
             && let Some(text) = final_text
         {
@@ -792,6 +858,9 @@ impl CodexAdapter {
                 "Codex completed a turn without acknowledging turn/start",
             ));
         }
+        // Kept for the chat's next message. A turn that fails or is stopped drops the process
+        // instead, which kills it.
+        self.sessions.park(request.chat_id, process).await;
         Ok(())
     }
 }
@@ -802,6 +871,10 @@ impl ExecutionAdapter for CodexAdapter {
         &self,
         request: smaller_talk_application::CompactionRequest,
     ) -> Result<smaller_talk_application::CompactionOutcome, ExecutionError> {
+        // A warm process would keep the thread from before compaction and continue it.
+        self.sessions
+            .close_thread(&request.binding.native_session_id)
+            .await;
         let (mut child, mut stdin, mut stdout) = timeout(Duration::from_secs(25), async {
             let mut child = Command::new(&self.executable).args(["app-server", "--stdio"])
                 .current_dir(&request.workspace).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true)
@@ -933,6 +1006,63 @@ async fn read_response(
             return Err(rpc_error(&value));
         }
         return Ok(value.get("result").cloned().unwrap_or(Value::Null));
+    }
+}
+
+/// Like `read_response`, from the reader's frames, noting MCP servers' startup on the way.
+async fn read_reply(
+    stdin: &mut ChildStdin,
+    incoming: &mut mpsc::UnboundedReceiver<Result<Value, ExecutionError>>,
+    id: u64,
+    connectors: &mut ConnectorStartup,
+) -> Result<Value, ExecutionError> {
+    loop {
+        let value = incoming
+            .recv()
+            .await
+            .ok_or_else(|| ExecutionError::new("Codex disconnected"))??;
+        connectors.observe(&value);
+        if value.get("method").is_some() && value.get("id").is_some() {
+            handle_server_request(stdin, &value).await?;
+            continue;
+        }
+        if value.get("id") != Some(&json!(id)) {
+            continue;
+        }
+        if value.get("error").is_some() {
+            return Err(rpc_error(&value));
+        }
+        return Ok(value.get("result").cloned().unwrap_or(Value::Null));
+    }
+}
+
+/// Codex lists the skills of connector-backed plugins only once its connectors are ready, and
+/// appends the whole list to the thread again whenever it changes: a turn started sooner
+/// leaves them out, and the next one that sees them adds thousands of tokens.
+async fn wait_for_connectors(
+    stdin: &mut ChildStdin,
+    incoming: &mut mpsc::UnboundedReceiver<Result<Value, ExecutionError>>,
+    connectors: &mut ConnectorStartup,
+    events: &mpsc::UnboundedSender<ExecutionEvent>,
+) -> Result<(), ExecutionError> {
+    let started = Instant::now();
+    loop {
+        let until = match connectors.reported() {
+            0 => started + CONNECTOR_REPORT_GRACE,
+            _ if connectors.starting() == 0 => return Ok(()),
+            _ => started + CONNECTOR_STARTUP_LIMIT,
+        };
+        let Ok(frame) = timeout_at(until, incoming.recv()).await else {
+            return Ok(());
+        };
+        let value = frame.ok_or_else(|| ExecutionError::new("Codex disconnected"))??;
+        connectors.observe(&value);
+        if value.get("method").is_some() && value.get("id").is_some() {
+            handle_server_request(stdin, &value).await?;
+        }
+        if value["method"] == "skills/changed" {
+            let _ = events.send(ExecutionEvent::SkillsChanged);
+        }
     }
 }
 
@@ -1205,15 +1335,6 @@ pub(crate) async fn read_stderr(mut stderr: impl tokio::io::AsyncRead + Unpin) -
     output
 }
 
-fn summarize_stderr(stderr: &str) -> &str {
-    let trimmed = stderr.trim();
-    if trimmed.is_empty() {
-        "no diagnostic output"
-    } else {
-        trimmed
-    }
-}
-
 fn native_input(
     text: &str,
     attachments: &[Attachment],
@@ -1276,6 +1397,7 @@ mod tests {
 
     fn request(workspace: PathBuf) -> ExecutionRequest {
         ExecutionRequest {
+            continuation: false,
             skills: Vec::new(),
             retry_inputs: Vec::new(),
             instructions: Default::default(),
@@ -1361,6 +1483,7 @@ for line in sys.stdin:
         CodexAdapter::new(&script)
             .execute(
                 ExecutionRequest {
+                    continuation: false,
                     skills: Vec::new(),
                     retry_inputs: Vec::new(),
                     instructions: Default::default(),
@@ -1382,6 +1505,12 @@ for line in sys.stdin:
             .await
             .expect("fixture turn completes");
 
+        assert_eq!(
+            receiver.recv().await,
+            Some(ExecutionEvent::Activity(
+                smaller_talk_domain::Activity::Connecting
+            ))
+        );
         assert!(matches!(
             receiver.recv().await,
             Some(ExecutionEvent::BindingEstablished(binding))
@@ -1392,7 +1521,7 @@ for line in sys.stdin:
         while let Some(event) = receiver.recv().await {
             match event {
                 ExecutionEvent::TextDelta(delta) => text.push_str(&delta),
-                ExecutionEvent::Activity(_) => working = true,
+                ExecutionEvent::Activity(smaller_talk_domain::Activity::Working) => working = true,
                 _ => {}
             }
         }

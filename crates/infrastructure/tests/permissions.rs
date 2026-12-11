@@ -20,6 +20,7 @@ fn request(
         Provider::Claude
     };
     ExecutionRequest {
+        continuation: false,
         chat_id: Uuid::new_v4(),
         workspace: root.into(),
         prompt: "Synthetic permission check".into(),

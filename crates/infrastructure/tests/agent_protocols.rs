@@ -17,6 +17,7 @@ fn request(root: &std::path::Path, provider: Provider) -> ExecutionRequest {
     let image = root.join("image.png");
     std::fs::write(&image, b"image-data").unwrap();
     ExecutionRequest {
+        continuation: false,
         skills: Vec::new(),
         retry_inputs: Vec::new(),
         instructions: InstructionSnapshot {

@@ -69,6 +69,10 @@ for line in sys.stdin:
     send({"type":"user","uuid":frame["uuid"],"session_id":session})
     if text == "crash":
         sys.exit(1)
+    if text == "slow":
+        # A command that runs until the turn is stopped.
+        (root / f"running-{pid}").write_text("")
+        continue
     turns += 1
     if text in ("background", "background-twice"):
         # A background command outlives the turn; when it ends, Claude starts a turn itself.
@@ -513,6 +517,45 @@ async fn quitting_asks_every_claude_process_to_stop() {
         .await
         .expect("asked to stop");
     }
+}
+
+#[tokio::test]
+async fn stopping_a_turn_asks_claude_to_stop_its_command() {
+    let fixture = Arc::new(Fixture::new());
+    let mut request = fixture.request();
+    request.prompt = "slow".into();
+    let running = fixture.clone();
+    let turn = tokio::spawn(async move {
+        let (events, _stream) = mpsc::unbounded_channel();
+        running.router.execute(request, events).await
+    });
+    let pid = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(pid) = fs::read_to_string(fixture.root().join("starts"))
+                .ok()
+                .and_then(|starts| starts.lines().last().map(str::to_owned))
+                && fixture.root().join(format!("running-{pid}")).exists()
+            {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("the turn should start");
+    // What Stop does.
+    turn.abort();
+    assert!(turn.await.unwrap_err().is_cancelled());
+    // Killed outright, Claude would leave its command running; closing its input does not
+    // stop it either.
+    let stopped = fixture.root().join(format!("term-{pid}"));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !stopped.exists() {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("asked to stop");
 }
 
 #[tokio::test]

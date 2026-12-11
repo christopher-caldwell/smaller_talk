@@ -397,14 +397,7 @@ impl ClaudeAdapter {
                         }
                     }
                 });
-                ClaudeProcess {
-                    child,
-                    stdin,
-                    incoming,
-                    commands,
-                    started_at,
-                    watch,
-                }
+                ClaudeProcess::new(child, stdin, incoming, commands, started_at, watch)
             }
         };
         let ClaudeProcess {

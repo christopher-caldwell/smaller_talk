@@ -45,7 +45,8 @@ impl Startup {
 }
 
 pub(super) struct ClaudeProcess {
-    pub child: Child,
+    /// Taken only to stop the process.
+    child: Option<Child>,
     pub stdin: ChildStdin,
     pub incoming: mpsc::Receiver<Result<Value, ExecutionError>>,
     pub commands: Vec<String>,
@@ -187,23 +188,70 @@ impl WatchState {
 }
 
 impl ClaudeProcess {
+    pub fn new(
+        child: Child,
+        stdin: ChildStdin,
+        incoming: mpsc::Receiver<Result<Value, ExecutionError>>,
+        commands: Vec<String>,
+        started_at: Instant,
+        watch: Arc<ProcessWatch>,
+    ) -> Self {
+        Self {
+            child: Some(child),
+            stdin,
+            incoming,
+            commands,
+            started_at,
+            watch,
+        }
+    }
+
+    fn running(&mut self) -> Result<bool, ExecutionError> {
+        match self.child.as_mut() {
+            Some(child) => Ok(child.try_wait().map_err(process_error)?.is_none()),
+            None => Ok(false),
+        }
+    }
+
     async fn terminate(mut self) -> Result<(), ExecutionError> {
-        if self.child.try_wait().map_err(process_error)?.is_some() {
+        let Some(mut child) = self.child.take() else {
+            return Ok(());
+        };
+        if child.try_wait().map_err(process_error)?.is_some() {
             return Ok(());
         }
         // Killed outright, Claude leaves its background commands running with nothing to
         // stop them, such as a dev server holding its port. Asked to stop, it stops them.
-        if self.watch.tasks() > 0
-            && let Some(pid) = self.child.id()
-        {
-            ask_to_stop(pid);
-            if timeout(STOP_GRACE, self.child.wait()).await.is_ok() {
-                return Ok(());
-            }
+        if self.watch.tasks() > 0 {
+            return stop(child).await;
         }
-        self.child.kill().await.map_err(process_error)?;
+        child.kill().await.map_err(process_error)?;
         Ok(())
     }
+}
+
+/// A turn that is stopped or fails drops its process. Killed outright, Claude would leave the
+/// command it was running going, with nothing left to stop it; asked to stop, it stops the
+/// command and exits. Closing its input is not enough: Claude keeps running.
+impl Drop for ClaudeProcess {
+    fn drop(&mut self) {
+        if let Some(child) = self.child.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(stop(child));
+        }
+    }
+}
+
+/// SIGTERM, then a kill if Claude has not exited after `STOP_GRACE`.
+async fn stop(mut child: Child) -> Result<(), ExecutionError> {
+    if let Some(pid) = child.id() {
+        ask_to_stop(pid);
+        if timeout(STOP_GRACE, child.wait()).await.is_ok() {
+            return Ok(());
+        }
+    }
+    child.kill().await.map_err(process_error)
 }
 
 fn process_error(error: std::io::Error) -> ExecutionError {
@@ -303,12 +351,7 @@ impl ClaudeSessions {
         // Claude started when it ended, so it waits.
         let fresh =
             session.process.started_at.elapsed() < FRESHNESS_LIMIT || session.process.watch.busy();
-        let running = session
-            .process
-            .child
-            .try_wait()
-            .map_err(process_error)?
-            .is_none();
+        let running = session.process.running()?;
         if same_chat && same_session && same_startup && fresh && running {
             return Ok(Some(session.process));
         }
@@ -370,7 +413,7 @@ impl ClaudeSessions {
                 let Some(index) = idle.iter().position(|session| session.token == token) else {
                     return;
                 };
-                let running = matches!(idle[index].process.child.try_wait(), Ok(None));
+                let running = matches!(idle[index].process.running(), Ok(true));
                 // Background work would stop with the process, so it waits for the work.
                 if running && idle[index].process.watch.busy() {
                     if !kept_for_work {

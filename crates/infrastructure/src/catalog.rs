@@ -39,9 +39,10 @@ impl AgentRouter {
         self.claude_sessions.follow_ups()
     }
 
-    /// Ask every Claude process to stop, with the background commands it started. For quitting.
-    pub fn stop_claude_processes(&self) {
+    /// Ask every Claude and Codex process to stop, with the commands it started. For quitting.
+    pub fn stop_agent_processes(&self) {
         self.claude_sessions.stop_all();
+        self.codex_sessions.stop_all();
     }
 
     pub fn new(codex: CodexAdapter, claude: ClaudeAdapter) -> Arc<Self> {

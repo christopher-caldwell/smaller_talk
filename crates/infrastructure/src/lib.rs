@@ -2,6 +2,7 @@ mod attachments;
 mod catalog;
 mod claude;
 mod codex;
+mod live_processes;
 
 pub use attachments::LocalAttachments;
 pub use catalog::AgentRouter;

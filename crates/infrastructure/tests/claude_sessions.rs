@@ -501,7 +501,7 @@ async fn quitting_asks_every_claude_process_to_stop() {
     let [busy, parked] = fixture.processes()[..] else {
         panic!("two processes");
     };
-    fixture.router.stop_claude_processes();
+    fixture.router.stop_agent_processes();
     // The app exits next and the system reaps them; here, each one's own record shows it.
     for pid in [busy, parked] {
         let stopped = fixture.root().join(format!("term-{pid}"));

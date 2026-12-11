@@ -23,7 +23,7 @@ mod delegation;
 mod session;
 
 pub(crate) use session::CodexSessions;
-use session::{CodexProcess, ConnectorStartup};
+use session::{CodexProcess, CommandWatch, ConnectorStartup};
 
 const TURN_INACTIVITY_LIMIT: Duration = Duration::from_secs(10 * 60);
 const TERMINAL_NOTIFICATION_GRACE: Duration = Duration::from_secs(2);
@@ -133,8 +133,11 @@ impl CodexAdapter {
             .fact("pid", child.id())
             .fact("resumes_session", request.binding.is_some())
             .record();
-        // Drains stderr for the process's life; what it said is in the diagnostics.
+        let tracking = child.id().map(|pid| self.sessions.track(pid));
+        // Drains stderr for the process's life; what it said is in the diagnostics. Its end
+        // is the process's, so it holds the tracking until then.
         tokio::spawn(async move {
+            let _tracking = tracking;
             let text = read_stderr(stderr).await;
             let ended = DiagnosticEvent::new("codex", "process_ended")
                 .chat(chat)
@@ -169,9 +172,14 @@ impl CodexAdapter {
         // A dedicated reader avoids cancelling read_line midway through a JSON frame. It is
         // unbounded so a parked process never stalls on output nobody reads yet.
         let (frames, mut incoming) = mpsc::unbounded_channel();
+        let commands = std::sync::Arc::new(CommandWatch::default());
+        let watch = commands.clone();
         tokio::spawn(async move {
             loop {
                 let frame = read_message(&mut stdout).await;
+                if let Ok(value) = &frame {
+                    watch.observe(value);
+                }
                 let failed = frame.is_err();
                 if frames.send(frame).is_err() || failed {
                     break;
@@ -198,7 +206,7 @@ impl CodexAdapter {
             .fact("connectors_still_starting", connectors.starting())
             .record();
         Ok(CodexProcess::new(
-            child, stdin, incoming, thread_id, startup, 3,
+            child, stdin, incoming, thread_id, startup, commands, 3,
         ))
     }
 
@@ -354,7 +362,7 @@ impl CodexAdapter {
             Some(process) => {
                 DiagnosticEvent::new("codex", "process_reused")
                     .chat(request.chat_id)
-                    .fact("pid", process.child.id())
+                    .fact("pid", process.pid())
                     .record();
                 process
             }
@@ -427,8 +435,7 @@ impl CodexAdapter {
             ));
         }
         let requests = process.turn_requests();
-        let stdin = &mut process.stdin;
-        let incoming = &mut process.incoming;
+        let (stdin, incoming) = process.pipes();
         send_request(stdin, requests.turn, "turn/start", params).await?;
         let _ = events.send(ExecutionEvent::Activity(Activity::Working));
 

@@ -455,7 +455,7 @@ fn main() -> anyhow::Result<()> {
             let receiver = root.update(cx, |view, cx| {
                 // First, and at once: nothing else ends them with the app.
                 view.kill_commands();
-                quitting_router.stop_claude_processes();
+                quitting_router.stop_agent_processes();
                 view.persist_all(cx)
             });
             async move {

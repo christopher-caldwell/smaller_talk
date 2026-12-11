@@ -13,7 +13,7 @@ use uuid::Uuid;
 /// A Codex app-server whose two MCP servers take 0.4 seconds to start. It logs what it does,
 /// with its pid, to `log` beside it.
 const SCRIPT: &str = r#"#!/usr/bin/env python3
-import json, os, pathlib, sys, threading, time
+import json, os, pathlib, signal, sys, threading, time
 
 lock = threading.Lock()
 def send(value):
@@ -37,6 +37,23 @@ def connect(thread):
         log("connectors ready")
         status(thread, "ready")
     threading.Thread(target=ready, daemon=True).start()
+
+def stopped(*_):
+    # Codex stops the commands it started, then exits.
+    log("term")
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stopped)
+
+def command(thread, turn, item, state):
+    send({"method": f"item/{state}", "params": {"threadId": thread, "turnId": turn,
+          "item": {"type": "commandExecution", "id": item, "status": "inProgress"}}})
+
+def finish_when_asked(thread, turn):
+    # The test creates `finish-command` to let the command end.
+    while not (root / "finish-command").exists():
+        time.sleep(0.02)
+    command(thread, turn, "server", "completed")
+    log("command finished")
 
 log("start")
 thread = None
@@ -62,8 +79,18 @@ for line in sys.stdin:
     elif method == "turn/start":
         log(f"turn {request['id']} {request['params']['threadId']}")
         turn = f"turn-{request['id']}"
+        prompt = json.dumps(request["params"]["input"])
         send({"id": request["id"], "result": {"turn": {"id": turn}}})
         send({"method": "turn/started", "params": {"threadId": thread, "turn": {"id": turn}}})
+        if "slow" in prompt:
+            # A command that runs until the turn is stopped.
+            command(thread, turn, "tests", "started")
+            log("running")
+            continue
+        if "background" in prompt:
+            # A command left running after the turn, such as a dev server.
+            command(thread, turn, "server", "started")
+            threading.Thread(target=finish_when_asked, args=(thread, turn), daemon=True).start()
         send({"method": "item/agentMessage/delta",
               "params": {"threadId": thread, "turnId": turn, "delta": f"pid={pid}"}})
         send({"method": "turn/completed",
@@ -125,7 +152,7 @@ impl Fixture {
     /// What the fixture processes did, in order, each line led by the process's pid.
     fn log(&self) -> Vec<String> {
         fs::read_to_string(self.root().join("log"))
-            .unwrap()
+            .unwrap_or_default()
             .lines()
             .map(str::to_owned)
             .collect()
@@ -165,6 +192,16 @@ async fn logged(fixture: &Fixture, line: &str) {
     })
     .await
     .unwrap_or_else(|_| panic!("expected {line:?} in {:?}", fixture.log()));
+}
+
+async fn logged_suffix(fixture: &Fixture, suffix: &str) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !fixture.log().iter().any(|logged| logged.ends_with(suffix)) {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("expected a line ending {suffix:?} in {:?}", fixture.log()));
 }
 
 fn position(log: &[String], line: &str) -> usize {
@@ -291,4 +328,58 @@ async fn another_chat_takes_the_warm_slot() {
     assert_eq!(starts.len(), 2);
     logged(&fixture, &format!("{} exit", starts[0])).await;
     assert!(!fixture.log().contains(&format!("{} exit", starts[1])));
+}
+
+#[tokio::test]
+async fn stopping_a_turn_closes_codex_so_it_stops_its_command() {
+    let fixture = Arc::new(Fixture::new());
+    let mut request = fixture.request();
+    request.prompt = "slow".into();
+    let running = fixture.clone();
+    let turn = tokio::spawn(async move {
+        let (events, _stream) = mpsc::unbounded_channel();
+        running.router.execute(request, events).await
+    });
+    logged_suffix(&fixture, " running").await;
+    let pid = fixture.starts()[0].clone();
+    // What Stop does.
+    turn.abort();
+    assert!(turn.await.unwrap_err().is_cancelled());
+    // Killed outright, the fixture could not log its exit, and Codex its command's end.
+    logged(&fixture, &format!("{pid} exit")).await;
+}
+
+#[tokio::test]
+async fn a_command_left_running_keeps_its_process_until_it_ends() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request();
+    request.prompt = "background".into();
+    fixture.turn(request).await;
+    let pid = fixture.starts()[0].clone();
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(121)).await;
+    tokio::time::resume();
+    // Another chat's turn takes the warm slot only from an idle process.
+    fixture.turn(fixture.request()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!fixture.log().contains(&format!("{pid} exit")));
+
+    fs::write(fixture.root().join("finish-command"), "").unwrap();
+    logged(&fixture, &format!("{pid} command finished")).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(121)).await;
+    tokio::time::resume();
+    logged(&fixture, &format!("{pid} exit")).await;
+}
+
+#[tokio::test]
+async fn quitting_asks_codex_processes_to_stop() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request();
+    request.prompt = "background".into();
+    fixture.turn(request).await;
+    let pid = fixture.starts()[0].clone();
+    fixture.router.stop_agent_processes();
+    logged(&fixture, &format!("{pid} term")).await;
 }

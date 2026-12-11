@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     ffi::OsString,
     path::PathBuf,
     sync::{Arc, Weak},
@@ -8,6 +8,8 @@ use std::{
 
 use serde_json::Value;
 use smaller_talk_application::{DiagnosticEvent, ExecutionError};
+
+use crate::live_processes::{LiveProcesses, ProcessTracking, ask_to_stop};
 use tokio::{
     process::{Child, ChildStdin},
     sync::{Mutex, OwnedMutexGuard, mpsc},
@@ -204,28 +206,6 @@ impl ClaudeProcess {
     }
 }
 
-/// SIGTERM: Claude stops the background commands it started, then exits.
-fn ask_to_stop(pid: u32) {
-    if let Some(pid) = i32::try_from(pid)
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-    {
-        let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
-    }
-}
-
-/// Forgets the process when dropped, once it has ended.
-pub(super) struct ProcessTracking {
-    live: Arc<std::sync::Mutex<HashSet<u32>>>,
-    pid: u32,
-}
-
-impl Drop for ProcessTracking {
-    fn drop(&mut self) {
-        self.live.lock().expect("live processes").remove(&self.pid);
-    }
-}
-
 fn process_error(error: std::io::Error) -> ExecutionError {
     ExecutionError::with_source("Could not stop the previous Claude process", error)
 }
@@ -233,7 +213,7 @@ fn process_error(error: std::io::Error) -> ExecutionError {
 pub(crate) struct ClaudeSessions {
     idle: Mutex<Vec<IdleSession>>,
     /// Every Claude process still running, parked or in a turn.
-    live: Arc<std::sync::Mutex<HashSet<u32>>>,
+    live: LiveProcesses,
     leases: Mutex<HashMap<String, Weak<Mutex<()>>>>,
     follow_ups: mpsc::UnboundedSender<Uuid>,
     follow_up_receiver: std::sync::Mutex<Option<mpsc::UnboundedReceiver<Uuid>>>,
@@ -244,7 +224,7 @@ impl Default for ClaudeSessions {
         let (follow_ups, receiver) = mpsc::unbounded_channel();
         Self {
             idle: Mutex::default(),
-            live: Arc::default(),
+            live: LiveProcesses::default(),
             leases: Mutex::default(),
             follow_ups,
             follow_up_receiver: std::sync::Mutex::new(Some(receiver)),
@@ -268,19 +248,12 @@ struct IdleSession {
 impl ClaudeSessions {
     /// Note a started process until it ends, so it can be stopped with the app.
     pub(super) fn track(&self, pid: u32) -> ProcessTracking {
-        self.live.lock().expect("live processes").insert(pid);
-        ProcessTracking {
-            live: self.live.clone(),
-            pid,
-        }
+        self.live.track(pid)
     }
 
-    /// Ask every Claude process to stop, as the app quits. Nothing else ends them: a process
-    /// with background work does not end when its input closes, and neither does the work.
+    /// Ask every Claude process to stop, as the app quits.
     pub(crate) fn stop_all(&self) {
-        for pid in self.live.lock().expect("live processes").iter() {
-            ask_to_stop(*pid);
-        }
+        self.live.ask_all_to_stop();
     }
 
     /// Each chat whose parked process started a turn by itself, as it happens. The first call

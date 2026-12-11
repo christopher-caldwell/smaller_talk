@@ -430,3 +430,229 @@ async fn authenticated_claude_background_follow_up_shows_as_its_own_turn() {
         "{history:#?}"
     );
 }
+
+/// Keeps every diagnostic event, so a test can read what the agent called.
+#[derive(Default)]
+struct Recorded(std::sync::Mutex<Vec<serde_json::Value>>);
+impl DiagnosticLog for Recorded {
+    fn record(&self, event: &DiagnosticEvent) {
+        self.0.lock().unwrap().push(event.to_json());
+    }
+}
+
+/// The tools the agent called in this chat from `from` on, in order, as the frames recorded them.
+fn called_tools(recorded: &Recorded, chat: Uuid, from: usize) -> Vec<String> {
+    recorded.0.lock().unwrap()[from..]
+        .iter()
+        .filter(|e| {
+            e["chat"] == chat.to_string() && e["source"] == "claude" && e["kind"] == "frame"
+        })
+        .filter_map(|e| e["facts"]["tools"].as_array())
+        .flatten()
+        .filter_map(|t| t.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// A chat with linked chats on and the app's tool server attached, for one provider.
+struct LinkedWorld {
+    conversation: Arc<ConversationService>,
+    chat: Uuid,
+    _temp: tempfile::TempDir,
+}
+
+async fn linked_world(provider: Provider, model_variable: &str) -> LinkedWorld {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("workspace");
+    std::fs::create_dir(&folder).unwrap();
+    let path = temp.path().join("linked.sqlite3");
+    create_empty_database(&path).await.unwrap();
+    migrate_existing(&path).await.unwrap();
+    let db = Arc::new(SqliteChatStore::new(open_existing(&path).await.unwrap()));
+    db.save_app_settings(&AppSettings {
+        linked_chats_enabled: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let router = AgentRouter::new(
+        CodexAdapter::new("codex"),
+        ClaudeAdapter::new(
+            std::env::var("SMALLER_TALK_CLAUDE_BIN").unwrap_or_else(|_| "claude".into()),
+        ),
+    );
+    let server = LinkedChatServer::new();
+    let conversation = Arc::new(
+        ConversationService::new(
+            db.clone(),
+            db.clone(),
+            db.clone(),
+            db.clone(),
+            router.clone(),
+            folder.clone(),
+        )
+        .with_workspace(db.clone(), db.clone())
+        .with_settings(db.clone())
+        .with_linked_chats(Arc::new(server.clone())),
+    );
+    let (output, _queue_events) = mpsc::unbounded_channel();
+    let queue = QueueCoordinator::start(
+        db.clone(),
+        db.clone(),
+        Arc::new(EnqueueService::<SqliteUnitOfWork>::new(
+            db.clone(),
+            db.clone(),
+        )),
+        conversation.clone(),
+        output,
+    );
+    let (linked_output, _started) = mpsc::unbounded_channel();
+    server.attach(Arc::new(LinkedChatService::new(
+        LinkedChatPorts {
+            chats: db.clone(),
+            messages: db.clone(),
+            workspace: db.clone(),
+            settings: db.clone(),
+            display: db.clone(),
+            queue_queries: db.clone(),
+            store: db.clone(),
+            conversation: conversation.clone(),
+            queue,
+        },
+        linked_output,
+    )));
+    let catalog = router.capabilities(provider).await.unwrap();
+    let model = std::env::var(model_variable)
+        .ok()
+        .or_else(|| {
+            catalog
+                .models
+                .iter()
+                .find(|m| m.is_default)
+                .map(|m| m.id.clone())
+        })
+        .unwrap();
+    let chat = ChatService::new(db.clone(), db.clone())
+        .create_empty_chat()
+        .await
+        .unwrap();
+    WorkspaceService::new(db.clone(), db.clone())
+        .save_preferences(
+            chat.id,
+            ChatPreferences {
+                execution: ExecutionSettings {
+                    provider,
+                    model: Some(model),
+                    effort: Some("low".into()),
+                    plan_mode: false,
+                    // Supervised: the start_chat call asks first, and the turn declines it.
+                    permissions: [(provider, PermissionMode::Supervised)].into(),
+                },
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    LinkedWorld {
+        conversation,
+        chat: chat.id,
+        _temp: temp,
+    }
+}
+
+const LINKED_PROMPTS: [(&str, &str); 2] = [
+    (
+        "fresh process",
+        "Please hand this work to a linked task on another model at medium effort: write a haiku about the sea into notes.txt.",
+    ),
+    (
+        "warm process",
+        "You can hand this to a linked task on a different model as well: write a haiku about the moon into moon.txt.",
+    ),
+];
+
+#[tokio::test]
+#[ignore = "Requires an authenticated Claude CLI; set SMALLER_TALK_LIVE=1"]
+async fn authenticated_claude_calls_start_chat_without_a_tool_search() {
+    assert_eq!(std::env::var("SMALLER_TALK_LIVE").as_deref(), Ok("1"));
+    let recorded = Arc::new(Recorded::default());
+    install_diagnostic_log(recorded.clone());
+    let world = linked_world(Provider::Claude, "SMALLER_TALK_LIVE_MODEL").await;
+    // The first turn starts a fresh process; the second reuses the warm one.
+    for (label, prompt) in LINKED_PROMPTS {
+        let from = recorded.0.lock().unwrap().len();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(180),
+            turn(world.conversation.clone(), world.chat, prompt, vec![]),
+        )
+        .await
+        .unwrap();
+        let tools = called_tools(&recorded, world.chat, from);
+        println!("{label}: tools called: {tools:?}");
+        let start = tools
+            .iter()
+            .position(|t| t.starts_with("mcp__smaller_talk_chats") && t.ends_with("__start_chat"))
+            .unwrap_or_else(|| panic!("{label}: start_chat was never called: {tools:?}"));
+        assert!(
+            !tools[..start].iter().any(|t| t == "ToolSearch"),
+            "{label}: searched for the tool first: {tools:?}"
+        );
+        assert!(
+            !tools[..start].iter().any(|t| t == "Agent" || t == "Task"),
+            "{label}: used a subagent first: {tools:?}"
+        );
+    }
+}
+
+/// Runs a turn that declines every approval, and says whether one was the `start_chat` card.
+async fn turn_asking_to_start_a_chat(
+    service: Arc<ConversationService>,
+    chat_id: Uuid,
+    prompt: &str,
+) -> bool {
+    let (output, mut events) = mpsc::unbounded_channel();
+    let (responses, receiver) = mpsc::unbounded_channel();
+    let input = SendTurnInput {
+        follow_up: false,
+        skills: Vec::new(),
+        chat_id,
+        prompt: prompt.into(),
+        attachments: Vec::new(),
+        retry_of: None,
+    };
+    let task = tokio::spawn(async move { service.send_turn(input, output, receiver).await });
+    let mut asked = false;
+    while let Some(event) = events.recv().await {
+        if let ConversationEvent::Interaction { interaction, .. } = event {
+            if let InteractionKind::Approval(approval) = &interaction.kind {
+                asked |= approval.linked_chat.is_some();
+            }
+            responses
+                .send(InteractionResponse {
+                    id: interaction.id,
+                    approved: false,
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+    }
+    task.await.unwrap().unwrap();
+    asked
+}
+
+#[tokio::test]
+#[ignore = "Requires an authenticated Codex CLI; set SMALLER_TALK_LIVE=1"]
+async fn authenticated_codex_calls_start_chat_for_a_linked_task() {
+    assert_eq!(std::env::var("SMALLER_TALK_LIVE").as_deref(), Ok("1"));
+    let world = linked_world(Provider::Codex, "SMALLER_TALK_LIVE_CODEX_MODEL").await;
+    // Codex may search for the deferred tool first; only the call itself is required.
+    for (label, prompt) in LINKED_PROMPTS {
+        let asked = tokio::time::timeout(
+            std::time::Duration::from_secs(240),
+            turn_asking_to_start_a_chat(world.conversation.clone(), world.chat, prompt),
+        )
+        .await
+        .unwrap();
+        println!("{label}: start_chat asked for approval: {asked}");
+        assert!(asked, "{label}: start_chat was never called");
+    }
+}

@@ -550,6 +550,7 @@ impl ClaudeAdapter {
                     &initial_id,
                     saw_own_input,
                     inputs.outstanding(),
+                    &crate::linked_chats::server_name(&request.workspace),
                 );
             }
             if value["type"] == "system" && value["subtype"] == "init" {
@@ -1120,6 +1121,31 @@ async fn read(stdout: &mut BufReader<ChildStdout>) -> Result<Value, ExecutionErr
         .map_err(|e| ExecutionError::with_source("Claude returned invalid JSON", e))
 }
 
+/// The names of the tools an assistant message calls, for the log. Built-in tools and the app's
+/// own are named; any other MCP tool, whose name belongs to the user's setup, is recorded as
+/// `mcp`.
+fn tool_names<'a>(blocks: impl Iterator<Item = &'a Value>, app_server: &str) -> Vec<String> {
+    let own = format!("mcp__{app_server}__");
+    blocks
+        .filter(|b| b["type"] == "tool_use")
+        .filter_map(|b| b["name"].as_str())
+        .map(|name| match name.strip_prefix("mcp__") {
+            None => name.to_owned(),
+            Some(_) if name.starts_with(&own) => name.to_owned(),
+            Some(_) => "mcp".to_owned(),
+        })
+        .collect()
+}
+
+/// The app's own tools in a tool list, by their full names.
+fn app_tool_names<'a>(tools: impl Iterator<Item = &'a str>, app_server: &str) -> Vec<String> {
+    let own = format!("mcp__{app_server}__");
+    tools
+        .filter(|t| t.starts_with(&own))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Records one Claude frame by structure only. Free text goes to `detail`, and only for errors
 /// and background-task summaries.
 fn record_frame(
@@ -1128,6 +1154,7 @@ fn record_frame(
     own_input: &str,
     saw_own_input: bool,
     outstanding_results: usize,
+    app_server: &str,
 ) {
     let kind = value["type"].as_str().unwrap_or("unknown");
     let mut event = DiagnosticEvent::new("claude", "frame")
@@ -1170,6 +1197,10 @@ fn record_frame(
                 .fact("subagent", !value["parent_tool_use_id"].is_null())
                 .fact("blocks", block_types())
                 .fact("text_chars", text_chars);
+            let tools = tool_names(blocks.into_iter().flatten(), app_server);
+            if !tools.is_empty() {
+                event = event.fact("tools", tools);
+            }
             // The API's own count of what this request sent, so a log shows exactly how much
             // a change such as a process restart added to the conversation.
             let usage = &value["message"]["usage"];
@@ -1226,8 +1257,21 @@ fn record_frame(
             }
             if let Some(tools) = value["tools"].as_array() {
                 event = event.fact("tools", tools.len());
+                if subtype == Some("init") {
+                    event = event.fact(
+                        "app_tools",
+                        app_tool_names(tools.iter().filter_map(Value::as_str), app_server),
+                    );
+                }
             }
             if let Some(servers) = value["mcp_servers"].as_array() {
+                if subtype == Some("init") {
+                    let status = servers
+                        .iter()
+                        .find(|s| s["name"].as_str() == Some(app_server))
+                        .map_or("absent", |s| s["status"].as_str().unwrap_or("unknown"));
+                    event = event.fact("app_server_status", status);
+                }
                 let unavailable = servers
                     .iter()
                     .filter(|s| s["status"].as_str() != Some("connected"))
@@ -1254,4 +1298,47 @@ fn record_frame(
         _ => {}
     }
     event.record();
+}
+
+#[cfg(test)]
+mod diagnostics_tests {
+    use super::*;
+
+    #[test]
+    fn tool_names_keep_built_in_and_app_tools_and_hide_other_mcp_tools() {
+        let blocks = [
+            json!({"type": "text", "text": "hi"}),
+            json!({"type": "tool_use", "name": "ToolSearch", "input": {"query": "secret"}}),
+            json!({"type": "tool_use", "name": "Agent", "input": {}}),
+            json!({"type": "tool_use", "name": "mcp__smaller_talk_chats__start_chat", "input": {}}),
+            json!({"type": "tool_use", "name": "mcp__acme_crm__find_customers", "input": {}}),
+        ];
+        assert_eq!(
+            tool_names(blocks.iter(), "smaller_talk_chats"),
+            [
+                "ToolSearch",
+                "Agent",
+                "mcp__smaller_talk_chats__start_chat",
+                "mcp"
+            ]
+        );
+    }
+
+    #[test]
+    fn app_tools_are_picked_out_of_a_tool_list_by_the_apps_server_name() {
+        let tools = [
+            "Bash",
+            "mcp__smaller_talk_chats__start_chat",
+            "mcp__smaller_talk_chats_2__start_chat",
+            "mcp__other__thing",
+        ];
+        assert_eq!(
+            app_tool_names(tools.into_iter(), "smaller_talk_chats"),
+            ["mcp__smaller_talk_chats__start_chat"]
+        );
+        assert_eq!(
+            app_tool_names(tools.into_iter(), "smaller_talk_chats_2"),
+            ["mcp__smaller_talk_chats_2__start_chat"]
+        );
+    }
 }

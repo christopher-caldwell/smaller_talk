@@ -356,6 +356,16 @@ async fn call(endpoint: &LinkedChatsEndpoint, tool: &str, arguments: Value) -> (
     )
 }
 
+async fn instructions(run: &Run) -> Option<String> {
+    let endpoint = run.request.linked_chats.as_ref().unwrap();
+    let (_, reply) = post(
+        endpoint,
+        &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}),
+    )
+    .await;
+    reply["result"]["instructions"].as_str().map(str::to_owned)
+}
+
 async fn tool_names(run: &Run) -> Vec<String> {
     let endpoint = run.request.linked_chats.as_ref().unwrap();
     let (_, reply) = post(
@@ -574,10 +584,13 @@ async fn run_now_starts_a_run_whose_chat_may_only_look() {
         .asked(&run, "run_schedule_now", json!({"schedule_id": id}), true)
         .await;
     assert!(!error, "{text}");
+    assert_eq!(instructions(&run).await, None, "linked chats are off");
     run.answer("Done.");
     let scheduled = setup.next_run().await;
     assert_eq!(scheduled.request.prompt, "Summarise yesterday's commits.");
     assert_eq!(tool_names(&scheduled).await, ["list_schedules"]);
+    // Schedules need no instructions, and a scheduled run starts no chats.
+    assert_eq!(instructions(&scheduled).await, None);
     let endpoint = scheduled.request.linked_chats.clone().unwrap();
     let (text, error) = call(&endpoint, "delete_schedule", json!({"schedule_id": id})).await;
     assert!(error);
@@ -643,4 +656,25 @@ async fn bad_requests_and_plan_mode_are_refused_without_a_card() {
         "no card for a refused call"
     );
     run.answer("Done.");
+}
+
+#[tokio::test]
+async fn a_scheduled_run_is_not_told_about_start_chat_even_with_linked_chats_on() {
+    let mut setup = setup(true, true).await;
+    let chat = setup.chat(PermissionMode::FullAccess, false).await;
+    let run = setup.turn(chat).await;
+    assert!(
+        instructions(&run)
+            .await
+            .is_some_and(|t| t.contains("start_chat"))
+    );
+    setup.asked(&run, "create_schedule", weekdays(), true).await;
+    let id = setup.schedules().await[0].id;
+    setup
+        .asked(&run, "run_schedule_now", json!({"schedule_id": id}), true)
+        .await;
+    run.answer("Done.");
+    let scheduled = setup.next_run().await;
+    assert_eq!(instructions(&scheduled).await, None);
+    scheduled.answer("Done.");
 }

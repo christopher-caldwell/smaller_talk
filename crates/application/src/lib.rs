@@ -776,6 +776,7 @@ impl ConversationService {
         let mut preferences = ChatPreferences::default();
         let mut workspace = self.workspace.clone();
         let mut app_tools_enabled = false;
+        let mut app_settings = AppSettings::default();
         if let Some((queries, _)) = &self.workspace_data {
             preferences = queries
                 .preferences(chat_id)
@@ -797,6 +798,7 @@ impl ConversationService {
                     .map_err(SendMessageError::Storage)?;
                 app_tools_enabled =
                     settings.linked_chats_enabled || settings.scheduled_tasks_enabled;
+                app_settings = settings.clone();
                 if !settings.provider(preferences.execution.provider).enabled {
                     return Err(SendMessageError::Execution(ExecutionError::new(format!(
                         "{} is disabled. Enable it in Settings or select another model. Queued messages are preserved.",
@@ -1096,6 +1098,13 @@ impl ConversationService {
         let user_created_at = user_message.created_at;
         let _ = output.send(ConversationEvent::UserMessage(user_message));
         let started_at = std::time::Instant::now();
+        let mut app_tool_groups = Vec::new();
+        if app_settings.linked_chats_enabled {
+            app_tool_groups.push("linked_chats");
+        }
+        if app_settings.scheduled_tasks_enabled {
+            app_tool_groups.push("schedules");
+        }
         DiagnosticEvent::new("turn", "turn_started")
             .chat(chat_id)
             .fact("turn", turn.id.to_string())
@@ -1112,6 +1121,7 @@ impl ConversationService {
             .fact("replayed_inputs", retry_inputs.len())
             .fact("attachments", attachments.len())
             .fact("skills", input.skills.len())
+            .fact("app_tool_groups", app_tool_groups)
             .record();
         let mut plan = match &self.plans {
             Some(store) => store.plan(chat_id).await.unwrap_or_else(|error| {

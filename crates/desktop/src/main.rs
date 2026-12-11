@@ -360,14 +360,17 @@ fn main() -> anyhow::Result<()> {
         store.clone(),
         store.clone(),
     ));
-    let diagnostics = Arc::new(DiagnosticsService::new(
-        store.clone(),
-        store.clone(),
-        store.clone(),
-        store.clone(),
-        diagnostics_log,
-        generator,
-    ));
+    let diagnostics = Arc::new(
+        DiagnosticsService::new(
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            diagnostics_log,
+            generator,
+        )
+        .with_app_context(store.clone(), store.clone()),
+    );
     let services = shell::Services {
         diagnostics,
         plans: store.clone(),

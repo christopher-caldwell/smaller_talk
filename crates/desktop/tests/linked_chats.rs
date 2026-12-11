@@ -295,6 +295,19 @@ async fn call(run: &Run, tool: &str, arguments: Value) -> (String, bool) {
     )
 }
 
+/// The `instructions` the server returns to `initialize` for this run's chat, if any.
+async fn instructions(run: &Run) -> Option<String> {
+    let endpoint = run.request.linked_chats.as_ref().unwrap();
+    let (_, reply) = post(
+        endpoint,
+        Some(&endpoint.token),
+        &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}),
+        &[],
+    )
+    .await;
+    reply["result"]["instructions"].as_str().map(str::to_owned)
+}
+
 async fn tool_names(run: &Run) -> Vec<String> {
     let endpoint = run.request.linked_chats.as_ref().unwrap();
     let (_, reply) = post(
@@ -395,13 +408,19 @@ async fn tools_are_offered_only_while_the_setting_is_on() {
             "read_linked_chat"
         ]
     );
-    // Turning it off later refuses calls from turns that were offered the tools.
+    let told = instructions(&run)
+        .await
+        .expect("a parent is told about start_chat");
+    assert!(told.contains("call start_chat"), "{told}");
+    // Turning it off later refuses calls from turns that were offered the tools, and stops
+    // the instructions.
     on.db
         .save_app_settings(&AppSettings::default())
         .await
         .unwrap();
     let (text, error) = call(&run, "list_linked_chats", json!({})).await;
     assert!(error && text.contains("turned off"), "{text}");
+    assert_eq!(instructions(&run).await, None);
     run.answer("hi");
 }
 
@@ -531,6 +550,11 @@ async fn a_started_chat_inherits_the_parent_and_its_answer_wakes_the_parent() {
 
     // The child is a child: no start_chat, and refused if called anyway.
     assert!(!tool_names(&child_run).await.contains(&"start_chat".into()));
+    assert_eq!(
+        instructions(&child_run).await,
+        None,
+        "a child starts no chats"
+    );
     let (text, error) = call(
         &child_run,
         "start_chat",

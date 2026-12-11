@@ -7,8 +7,8 @@
 //! quote chat content, so only the anonymizing model reads it.
 
 use crate::{
-    ChatQueries, ExecutionError, MessageQueries, PersistenceError, QueueQueries,
-    TextGenerationInput, TextGenerator, WorkspaceQueries,
+    ChatQueries, ExecutionError, LinkStore, MessageQueries, PersistenceError, QueueQueries,
+    SettingsQueries, TextGenerationInput, TextGenerator, WorkspaceQueries,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -160,6 +160,20 @@ pub struct DiagnosticsService {
     workspace: Arc<dyn WorkspaceQueries>,
     sources: Arc<dyn DiagnosticSources>,
     generator: Arc<dyn TextGenerator>,
+    context: Option<(Arc<dyn SettingsQueries>, Arc<dyn LinkStore>)>,
+}
+
+/// How a chat relates to others, as far as what it may start: the facts a bundle records.
+pub fn link_relation(has_parent: bool, has_children: bool, scheduled_run: bool) -> &'static str {
+    if scheduled_run {
+        "scheduled_run"
+    } else if has_parent {
+        "child"
+    } else if has_children {
+        "parent"
+    } else {
+        "none"
+    }
 }
 
 impl DiagnosticsService {
@@ -178,7 +192,37 @@ impl DiagnosticsService {
             workspace,
             sources,
             generator,
+            context: None,
         }
+    }
+
+    /// Adds the app toggles and the chat's link relation to the bundle's `settings.json`.
+    pub fn with_app_context(
+        mut self,
+        settings: Arc<dyn SettingsQueries>,
+        links: Arc<dyn LinkStore>,
+    ) -> Self {
+        self.context = Some((settings, links));
+        self
+    }
+
+    async fn app_context(&self, chat: Uuid) -> Value {
+        let Some((settings, links)) = &self.context else {
+            return Value::Null;
+        };
+        let toggles = settings.app_settings().await.ok();
+        let relation = async {
+            let parent = links.link_of_child(chat).await.ok()?.is_some();
+            let children = !links.links_of_parent(chat).await.ok()?.is_empty();
+            let scheduled = links.is_scheduled_run(chat).await.ok()?;
+            Some(link_relation(parent, children, scheduled))
+        }
+        .await;
+        json!({
+            "linked_chats_enabled": toggles.as_ref().map(|s| s.linked_chats_enabled),
+            "scheduled_tasks_enabled": toggles.as_ref().map(|s| s.scheduled_tasks_enabled),
+            "link_relation": relation,
+        })
     }
 
     /// Collects one chat's evidence, has the chat's model anonymize it, and saves a zip.
@@ -228,7 +272,13 @@ impl DiagnosticsService {
             None => json!("This chat has no provider session yet."),
         };
         let environment = self.sources.environment().await;
-        let settings = settings_summary(&input.settings, &preferences, &queue, last_turn.as_ref());
+        let mut settings =
+            settings_summary(&input.settings, &preferences, &queue, last_turn.as_ref());
+        if let (Some(map), Value::Object(app)) =
+            (settings.as_object_mut(), self.app_context(id).await)
+        {
+            map.extend(app);
+        }
         let evidence = bounded_evidence(Evidence {
             environment: &environment,
             settings: &settings,
@@ -481,6 +531,15 @@ fn find_ignoring_ascii_case(haystack: &str, needle: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chats_link_relation_is_one_label_with_scheduled_runs_first() {
+        assert_eq!(link_relation(false, false, false), "none");
+        assert_eq!(link_relation(false, true, false), "parent");
+        assert_eq!(link_relation(true, false, false), "child");
+        assert_eq!(link_relation(true, false, true), "scheduled_run");
+        assert_eq!(link_relation(false, false, true), "scheduled_run");
+    }
 
     #[test]
     fn redaction_replaces_private_names_regardless_of_case() {

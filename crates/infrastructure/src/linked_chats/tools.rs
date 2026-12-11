@@ -1,9 +1,23 @@
-//! The MCP methods and the tools. The descriptions carry all the guidance the agent gets: no
-//! instruction text is added, so turning a setting on starts no new provider sessions.
+//! The MCP methods and the tools. The descriptions carry the guidance the agent gets, and the
+//! server adds no text to the provider's own instructions, so the instruction fingerprint is
+//! unchanged and turning a setting on starts no new provider sessions.
+//!
+//! Claude Code defers MCP tools behind its tool search by default: a deferred tool is a bare
+//! name in the prompt, with no description, and the agent may never load it (issue #53). So the
+//! two entry points, `start_chat` and `create_schedule`, carry `_meta` `anthropic/alwaysLoad`,
+//! which makes Claude Code send their full descriptions every turn. The other tools stay
+//! deferred: an agent that found an entry point has what it needs to find the rest.
+//!
+//! Codex defers MCP tools behind its own tool search too, ignores `alwaysLoad` and has no
+//! option to keep a tool loaded. For it the only lever is the MCP server's `instructions`,
+//! which `initialize` returns while `start_chat` is offered to the caller. They are MCP server
+//! instructions, not the app's appended instruction text, so they are not fingerprinted. They
+//! are sent to Claude too, where they did no harm. Schedule requests reach `create_schedule` on
+//! both providers without any, so none are added for them.
 use serde_json::{Value, json};
 use smaller_talk_application::{
-    LinkedChatError, LinkedChatService, NewScheduleInput, ScheduleChanges, ScheduleListing,
-    ScheduleToolAccess, ScheduleToolService, StartLinkedChatInput,
+    DiagnosticEvent, LinkedChatError, LinkedChatService, NewScheduleInput, ScheduleChanges,
+    ScheduleListing, ScheduleToolAccess, ScheduleToolService, StartLinkedChatInput,
 };
 use smaller_talk_domain::{Cadence, Provider, READ_ANSWER_BYTES, Schedule, WEEKDAY_NAMES};
 use std::sync::Arc;
@@ -16,6 +30,31 @@ pub(super) struct Services {
     pub links: Option<Arc<LinkedChatService>>,
     pub schedules: Option<Arc<ScheduleToolService>>,
 }
+
+/// Marks a tool as one Claude Code must always load rather than defer. Other clients ignore it.
+fn always_load() -> Value {
+    json!({ "anthropic/alwaysLoad": true })
+}
+
+/// What the agent is told about `start_chat` in `initialize`, while it is offered.
+const START_CHAT_INSTRUCTIONS: &str = "Smaller Talk, the app this chat runs in, can start linked chats: separate chats in its sidebar, each with its own agent, on any model the user has, that the user can open and steer. When the user asks for a linked chat or linked task, a separate chat, or to hand work to another chat or model in a chat of its own, call start_chat (load it through tool search if it is deferred). A built-in subagent is not a linked chat: it runs inside this turn and the user cannot open it. start_chat returns at once; end your turn after it, and you are woken when that chat finishes a turn.";
+
+/// The instructions for this caller: only while `start_chat` is offered to it.
+async fn instructions_for(services: &Services, caller: Uuid) -> Option<&'static str> {
+    let links = services.links.as_ref()?;
+    if !links.offered().await.ok()? || links.starts_no_chats(caller).await.ok()? {
+        return None;
+    }
+    Some(START_CHAT_INSTRUCTIONS)
+}
+
+/// The names of the tools this server offers, for diagnostics: only these are ever recorded.
+const LINK_TOOLS: [&str; 4] = [
+    "start_chat",
+    "send_message",
+    "list_linked_chats",
+    "read_linked_chat",
+];
 
 const SCHEDULE_TOOLS: [&str; 6] = [
     "list_schedules",
@@ -32,13 +71,60 @@ pub(super) async fn answer(services: &Services, caller: Uuid, message: &Value) -
     let method = message.get("method")?.as_str().unwrap_or_default();
     let params = message.get("params").cloned().unwrap_or(Value::Null);
     let result = match method {
-        "initialize" => Ok(initialize(&params)),
+        "initialize" => {
+            let mut reply = initialize(&params);
+            let instructions = instructions_for(services, caller).await;
+            if let Some(text) = instructions {
+                reply["instructions"] = json!(text);
+            }
+            DiagnosticEvent::new("app_mcp", "initialize")
+                .chat(caller)
+                .fact("protocol", reply["protocolVersion"].clone())
+                .fact("instructions", instructions.is_some())
+                .record();
+            Ok(reply)
+        }
         "ping" => Ok(json!({})),
-        "tools/list" => list(services, caller)
-            .await
-            .map(|tools| json!({ "tools": tools }))
-            .map_err(|error| (-32603, error)),
-        "tools/call" => Ok(call(services, caller, &params).await),
+        "tools/list" => {
+            let listed = list(services, caller).await;
+            let event = DiagnosticEvent::new("app_mcp", "tools_list").chat(caller);
+            match &listed {
+                Ok(tools) => {
+                    let names: Vec<&str> =
+                        tools.iter().filter_map(|t| t["name"].as_str()).collect();
+                    let always: Vec<&str> = tools
+                        .iter()
+                        .filter(|t| t["_meta"]["anthropic/alwaysLoad"] == true)
+                        .filter_map(|t| t["name"].as_str())
+                        .collect();
+                    event.fact("tools", names).fact("always_load", always)
+                }
+                Err(_) => event.fact("failed", true),
+            }
+            .record();
+            listed
+                .map(|tools| json!({ "tools": tools }))
+                .map_err(|error| (-32603, error))
+        }
+        "tools/call" => {
+            let reply = call(services, caller, &params).await;
+            // Only a name this server offers is recorded: never the arguments or the reply.
+            let name = params["name"].as_str().unwrap_or_default();
+            let known = LINK_TOOLS.contains(&name) || SCHEDULE_TOOLS.contains(&name);
+            let failed = reply["isError"] == true;
+            let mut event = DiagnosticEvent::new("app_mcp", "tool_call")
+                .chat(caller)
+                .fact("tool", if known { name } else { "unknown" })
+                .fact("outcome", if failed { "error" } else { "ok" });
+            if failed {
+                event = event.fact(
+                    "reason",
+                    refusal_reason(reply["content"][0]["text"].as_str().unwrap_or_default()),
+                );
+            }
+            event.record();
+            Ok(reply)
+        }
         _ => Err((-32601, format!("Method not found: {method}"))),
     };
     Some(match result {
@@ -47,6 +133,28 @@ pub(super) async fn answer(services: &Services, caller: Uuid, message: &Value) -
             json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
         }
     })
+}
+
+/// A fixed label for why a call failed. The refusal text can quote ids and titles, so only the
+/// label is recorded.
+pub(super) fn refusal_reason(text: &str) -> &'static str {
+    if text.contains("unavailable") {
+        "unavailable"
+    } else if text.contains("turned off") {
+        "setting_off"
+    } else if text.contains("not linked") {
+        "not_linked"
+    } else if text.contains("is required")
+        || text.contains("must be")
+        || text.contains("Unknown provider")
+        || text.contains("is not a ")
+    {
+        "bad_input"
+    } else if text.contains("storage failed") {
+        "storage"
+    } else {
+        "refused"
+    }
 }
 
 fn initialize(params: &Value) -> Value {
@@ -107,8 +215,9 @@ pub(super) fn definitions(child: bool) -> Vec<Value> {
         tools.insert(
             0,
             json!({
+                "_meta": always_load(),
                 "name": "start_chat",
-                "description": "Start a separate chat, with its own agent, for a self-contained piece of work in this chat's project folder. The user can open, steer or stop it. Its agent cannot see this conversation, so the brief must say everything it needs. The call returns at once: then end your turn. Do not poll or wait; you are woken with a short note each time that chat finishes a turn you asked for.",
+                "description": "Start a linked chat: a separate chat in the app's sidebar, with its own agent, for a self-contained piece of work in this chat's project folder. The user can open, steer or stop it. Its agent cannot see this conversation, so the brief must say everything it needs. The call returns at once: then end your turn. Do not poll or wait; you are woken with a short note each time that chat finishes a turn you asked for.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -214,6 +323,7 @@ pub(super) fn schedule_definitions(changes: bool) -> Vec<Value> {
     if changes {
         tools.extend([
             json!({
+                "_meta": always_load(),
                 "name": "create_schedule",
                 "description": format!("Save a prompt that Smaller Talk runs as a new chat on a cadence, in local time, while the app is open. Missed runs are not caught up. Runs work in this chat's folder with this chat's permission mode; provider, model and effort default to this chat's. The schedule starts on. {asks}"),
                 "inputSchema": create
@@ -605,5 +715,68 @@ async fn run(
             })
         }
         other => Err(format!("Unknown tool {other:?}.")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn always_loaded(tools: &[Value]) -> Vec<&str> {
+        tools
+            .iter()
+            .filter(|t| t["_meta"]["anthropic/alwaysLoad"] == true)
+            .filter_map(|t| t["name"].as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_parent_is_offered_start_chat_always_loaded_and_nothing_else_is() {
+        let tools = definitions(false);
+        assert_eq!(always_loaded(&tools), ["start_chat"]);
+        // Other tools have no `_meta` at all, so they stay deferred.
+        assert_eq!(tools.iter().filter(|t| !t["_meta"].is_null()).count(), 1);
+    }
+
+    #[test]
+    fn a_child_or_scheduled_run_is_offered_no_always_loaded_tool_for_links() {
+        let tools = definitions(true);
+        assert!(tools.iter().all(|t| t["name"] != "start_chat"));
+        assert!(always_loaded(&tools).is_empty());
+    }
+
+    #[test]
+    fn only_create_schedule_is_always_loaded_and_only_where_it_is_offered() {
+        let all = schedule_definitions(true);
+        assert_eq!(always_loaded(&all), ["create_schedule"]);
+        assert_eq!(all.iter().filter(|t| !t["_meta"].is_null()).count(), 1);
+        let read_only = schedule_definitions(false);
+        assert!(read_only.iter().all(|t| t["name"] != "create_schedule"));
+        assert!(always_loaded(&read_only).is_empty());
+    }
+
+    #[test]
+    fn start_chat_is_described_as_a_linked_chat() {
+        let tools = definitions(false);
+        let text = tools[0]["description"].as_str().unwrap();
+        assert!(text.starts_with("Start a linked chat: a separate chat in the app's sidebar, with its own agent, for a self-contained piece of work in this chat's project folder."));
+    }
+
+    #[test]
+    fn initialize_itself_carries_no_instructions() {
+        assert!(initialize(&json!({}))["instructions"].is_null());
+    }
+
+    #[test]
+    fn a_refusal_is_recorded_as_a_label_never_its_text() {
+        for (text, label) in [
+            ("Linked chats are turned off in Settings.", "setting_off"),
+            ("Chat 1234 is not linked to this chat.", "not_linked"),
+            ("brief is required.", "bad_input"),
+            ("The schedule tools are unavailable.", "unavailable"),
+            ("Something else about \"Acme\".", "refused"),
+        ] {
+            assert_eq!(refusal_reason(text), label);
+        }
     }
 }

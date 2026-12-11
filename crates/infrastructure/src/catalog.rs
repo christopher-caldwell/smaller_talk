@@ -28,6 +28,7 @@ pub struct AgentRouter {
     connections: Mutex<BTreeMap<Provider, Connection>>,
     skill_locations: Mutex<crate::SkillLocations>,
     claude_sessions: Arc<ClaudeSessions>,
+    codex_sessions: Arc<crate::codex::CodexSessions>,
 }
 impl AgentRouter {
     /// Each chat whose parked Claude process started a reply by itself when background work
@@ -47,6 +48,7 @@ impl AgentRouter {
         Arc::new(Self {
             skill_locations: Mutex::new(crate::SkillLocations::default()),
             claude_sessions: Arc::new(ClaudeSessions::default()),
+            codex_sessions: Default::default(),
             connections: Mutex::new(
                 [
                     (
@@ -227,6 +229,7 @@ impl ExecutionAdapter for AgentRouter {
         match request.settings.provider {
             Provider::Codex => {
                 CodexAdapter::new(connection.executable)
+                    .with_sessions(self.codex_sessions.clone())
                     .compact(request)
                     .await
             }
@@ -264,6 +267,7 @@ impl ExecutionAdapter for AgentRouter {
         match request.settings.provider {
             Provider::Codex => {
                 CodexAdapter::new(c.executable)
+                    .with_sessions(self.codex_sessions.clone())
                     .execute_controlled(request, events, responses, controls)
                     .await
             }

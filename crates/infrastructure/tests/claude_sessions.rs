@@ -1,10 +1,10 @@
 #![cfg(unix)]
 
 use smaller_talk_application::{
-    CompactionOutcome, CompactionRequest, ExecutionAdapter, ExecutionEvent, ExecutionRequest,
-    LinkedChatsEndpoint, ProviderControl,
+    CompactionOutcome, CompactionRequest, DiagnosticEvent, DiagnosticLog, ExecutionAdapter,
+    ExecutionEvent, ExecutionRequest, LinkedChatsEndpoint, ProviderControl, install_diagnostic_log,
 };
-use smaller_talk_domain::{Attachment, ExecutionBinding, ExecutionSettings, Provider};
+use smaller_talk_domain::{Activity, Attachment, ExecutionBinding, ExecutionSettings, Provider};
 use smaller_talk_infrastructure::{AgentRouter, ClaudeAdapter, CodexAdapter};
 use std::{
     fs, os::unix::fs::PermissionsExt, path::Path, process::Stdio, sync::Arc, time::Duration,
@@ -13,10 +13,12 @@ use tokio::{process::Command, sync::mpsc};
 use uuid::Uuid;
 
 const SCRIPT: &str = r#"#!/usr/bin/env python3
-import json, os, pathlib, sys
+import json, os, pathlib, sys, threading, time
 
+lock = threading.Lock()
 def send(value):
-    print(json.dumps(value), flush=True)
+    with lock:
+        print(json.dumps(value), flush=True)
 
 root = pathlib.Path(__file__).parent
 pid = os.getpid()
@@ -24,6 +26,9 @@ args = sys.argv[1:]
 is_probe = "--model" not in args
 with (root / "starts").open("a") as log:
     log.write(f"{pid}\n")
+with (root / "waits").open("a") as log:
+    kind = "probe" if is_probe else ("resume" if "--resume" in args else "new")
+    log.write(f"{kind} {os.environ.get('MCP_CONNECTION_NONBLOCKING', '-')}\n")
 with (root / "tokens").open("a") as log:
     token = os.environ.get("SMALLER_TALK_CHATS_TOKEN", "-")
     log.write(f"{token} {' '.join(args).count(token) if token != '-' else 0}\n")
@@ -59,9 +64,25 @@ for line in sys.stdin:
     if text == "crash":
         sys.exit(1)
     turns += 1
+    if text == "background":
+        # A background command outlives the turn; when it ends, Claude starts a turn itself.
+        send({"type":"system","subtype":"background_tasks_changed","session_id":session,"tasks":[{"task_id":"b1","task_type":"local_bash"}]})
+        send({"type":"assistant","session_id":session,"message":{"id":f"started-{turns}","content":[{"type":"text","text":"started"}]}})
+        send({"type":"result","session_id":session,"result":"started","is_error":False})
+        def finish(release=root / f"release-{pid}"):
+            while not release.exists():
+                time.sleep(0.01)
+            send({"type":"system","subtype":"task_notification","session_id":session,"task_id":"b1","status":"completed"})
+            send({"type":"system","subtype":"background_tasks_changed","session_id":session,"tasks":[]})
+            send({"type":"system","subtype":"init","session_id":session})
+            send({"type":"assistant","session_id":session,"message":{"id":"follow-up","content":[{"type":"text","text":"finished in background"}]}})
+            send({"type":"result","session_id":session,"result":"finished in background","is_error":False,"origin":{"kind":"task-notification"}})
+        threading.Thread(target=finish, daemon=True).start()
+        continue
     answer = f"pid={pid},connector={'ready' if turns > 1 else 'connecting'}"
-    send({"type":"assistant","session_id":session,"message":{"id":"visible","content":[{"type":"text","text":answer}]}})
-    send({"type":"result","session_id":session,"result":answer,"is_error":False})
+    usage = {"input_tokens":2,"cache_creation_input_tokens":100 * turns,"cache_read_input_tokens":1000}
+    send({"type":"assistant","session_id":session,"message":{"id":"visible","content":[{"type":"text","text":answer}],"usage":usage}})
+    send({"type":"result","session_id":session,"result":answer,"is_error":False,"total_cost_usd":0.01})
 "#;
 
 struct Fixture {
@@ -85,6 +106,7 @@ impl Fixture {
 
     fn request(&self) -> ExecutionRequest {
         ExecutionRequest {
+            continuation: false,
             chat_id: Uuid::new_v4(),
             workspace: self.root().into(),
             binding: None,
@@ -121,19 +143,38 @@ impl Fixture {
             .collect()
     }
 
+    /// Each process start, as "probe", "new" or "resume", and the MCP wait it was given.
+    fn waits(&self) -> Vec<String> {
+        fs::read_to_string(self.root().join("waits"))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
     async fn turn(&self, request: ExecutionRequest) -> (ExecutionBinding, String) {
+        let (binding, answer, _) = self.turn_with_activity(request).await;
+        (binding, answer)
+    }
+
+    async fn turn_with_activity(
+        &self,
+        request: ExecutionRequest,
+    ) -> (ExecutionBinding, String, Vec<Activity>) {
         let (events, mut stream) = mpsc::unbounded_channel();
         self.router.execute(request, events).await.unwrap();
         let mut binding = None;
         let mut answer = String::new();
+        let mut activity = Vec::new();
         while let Ok(event) = stream.try_recv() {
             match event {
                 ExecutionEvent::BindingEstablished(value) => binding = Some(value),
                 ExecutionEvent::TextDelta(text) => answer.push_str(&text),
+                ExecutionEvent::Activity(value) => activity.push(value),
                 _ => {}
             }
         }
-        (binding.unwrap(), answer)
+        (binding.unwrap(), answer, activity)
     }
 }
 
@@ -190,6 +231,223 @@ async fn reuses_connection_then_expires_and_starts_only_one_process_after_five_m
         "Discovery process"
     );
     assert_eq!(fixture.processes().len(), 4);
+}
+
+#[tokio::test]
+async fn only_a_new_process_for_a_resumed_session_waits_for_mcp_servers_and_says_so() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request();
+    let (binding, _, first) = fixture.turn_with_activity(request.clone()).await;
+    request.binding = Some(binding);
+    let (_, _, reused) = fixture.turn_with_activity(request.clone()).await;
+    let parked = fixture.processes()[0];
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(121)).await;
+    tokio::time::resume();
+    assert_exited(parked).await;
+    let (_, _, resumed) = fixture.turn_with_activity(request.clone()).await;
+
+    // A new session has announced no tools yet, so it keeps Claude's quicker default.
+    let inherited = std::env::var("MCP_CONNECTION_NONBLOCKING").unwrap_or_else(|_| "-".into());
+    assert_eq!(
+        fixture.waits(),
+        [format!("new {inherited}"), "resume 0".to_owned()]
+    );
+    assert!(!first.contains(&Activity::Connecting));
+    assert!(!reused.contains(&Activity::Connecting));
+    assert_eq!(resumed[..2], [Activity::Connecting, Activity::Working]);
+
+    // Compaction resumes the session in its own process, which waits the same way.
+    fixture
+        .router
+        .compact(CompactionRequest {
+            chat_id: request.chat_id,
+            binding: request.binding.clone().unwrap(),
+            workspace: request.workspace.clone(),
+            settings: request.settings.clone(),
+            instructions: request.instructions.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(fixture.waits().last().unwrap(), "resume 0");
+}
+
+#[derive(Default)]
+struct Recorded(std::sync::Mutex<Vec<DiagnosticEvent>>);
+
+impl DiagnosticLog for Recorded {
+    fn record(&self, event: &DiagnosticEvent) {
+        self.0.lock().unwrap().push(event.clone());
+    }
+}
+
+#[tokio::test]
+async fn diagnostics_carry_the_exit_time_and_each_request_size() {
+    let recorded = Arc::new(Recorded::default());
+    // The log is process-wide; no other test in this file installs one.
+    assert!(install_diagnostic_log(recorded.clone()));
+    let fixture = Fixture::new();
+    let mut request = fixture.request();
+    let (binding, _) = fixture.turn(request.clone()).await;
+    request.binding = Some(binding);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    request.prompt = "crash".into();
+    let (events, _stream) = mpsc::unbounded_channel();
+    assert!(
+        fixture
+            .router
+            .execute(request.clone(), events)
+            .await
+            .is_err()
+    );
+
+    let find = |kind: &str| {
+        recorded
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|e| e.chat == Some(request.chat_id) && e.kind == kind)
+            .map(|e| e.at)
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(at) = find("process_ended") {
+                break at;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("the crash should be recorded");
+    let lifetime = (ended - find("process_spawned").unwrap()).num_milliseconds();
+    assert!(lifetime >= 300, "recorded {lifetime} ms after the spawn");
+
+    // Each request's size, as the API counted it, is in the log.
+    let sizes: Vec<_> = recorded
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| e.chat == Some(request.chat_id) && e.kind == "frame")
+        .filter_map(|e| e.facts.get("context_tokens").cloned())
+        .collect();
+    assert_eq!(sizes, [serde_json::json!(1102)]);
+}
+
+async fn assert_running(pid: u32) {
+    let status = Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .unwrap();
+    assert!(status.success(), "the Claude child {pid} should still run");
+}
+
+#[tokio::test]
+async fn background_work_keeps_its_process_and_its_follow_up_shows_as_its_own_turn() {
+    let fixture = Fixture::new();
+    let mut follow_ups = fixture.router.background_follow_ups().unwrap();
+    assert!(fixture.router.background_follow_ups().is_none());
+    let mut request = fixture.request();
+    request.prompt = "background".into();
+    let (binding, answer) = fixture.turn(request.clone()).await;
+    assert_eq!(answer, "started");
+    request.binding = Some(binding);
+    let pid = fixture.processes()[0];
+
+    // Past the idle and restart limits, the process stays: stopping it would stop the
+    // background command, and then lose the reply Claude starts when it ends.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(16 * 60)).await;
+    tokio::time::resume();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_running(pid).await;
+
+    // Another chat's turn does not take its place either.
+    let (_, other) = fixture.turn(fixture.request()).await;
+    assert!(other.starts_with("pid="));
+    assert_running(pid).await;
+
+    fs::write(fixture.root().join(format!("release-{pid}")), "").unwrap();
+    let chat = tokio::time::timeout(Duration::from_secs(5), follow_ups.recv())
+        .await
+        .expect("the parked process starts a follow-up")
+        .unwrap();
+    assert_eq!(chat, request.chat_id);
+
+    request.continuation = true;
+    let (_, shown) = fixture.turn(request.clone()).await;
+    assert_eq!(shown, "finished in background");
+    assert_eq!(
+        fixture.processes().len(),
+        2,
+        "the follow-up needs no new process"
+    );
+
+    // With the work done, the process expires like any other.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(121)).await;
+    tokio::time::resume();
+    assert_exited(pid).await;
+}
+
+#[tokio::test]
+async fn a_follow_up_a_later_turn_already_read_shows_nothing_and_keeps_the_process() {
+    let fixture = Fixture::new();
+    let mut follow_ups = fixture.router.background_follow_ups().unwrap();
+    let mut request = fixture.request();
+    request.prompt = "background".into();
+    let (binding, _) = fixture.turn(request.clone()).await;
+    request.binding = Some(binding);
+    let pid = fixture.processes()[0];
+    fs::write(fixture.root().join(format!("release-{pid}")), "").unwrap();
+    tokio::time::timeout(Duration::from_secs(5), follow_ups.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    // Let Claude finish its own turn, then a message sent before the follow-up entry runs
+    // skips that turn's frames as earlier ones.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    request.prompt = "hello".into();
+    let (_, answer) = fixture.turn(request.clone()).await;
+    assert_eq!(answer, format!("pid={pid},connector=ready"));
+
+    request.continuation = true;
+    let (events, mut stream) = mpsc::unbounded_channel();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        fixture.router.execute(request.clone(), events),
+    )
+    .await
+    .expect("nothing is left to wait for")
+    .unwrap();
+    while let Ok(event) = stream.try_recv() {
+        assert!(!matches!(event, ExecutionEvent::TextDelta(_)), "{event:?}");
+    }
+    request.continuation = false;
+    let (_, again) = fixture.turn(request).await;
+    assert_eq!(again, format!("pid={pid},connector=ready"));
+    assert_eq!(fixture.processes(), [pid]);
+}
+
+#[tokio::test]
+async fn a_follow_up_whose_process_is_gone_shows_nothing() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request();
+    let (binding, _) = fixture.turn(request.clone()).await;
+    request.binding = Some(binding);
+    request.continuation = true;
+    // The process is parked for this chat, but another chat's turn replaced it.
+    fixture.turn(fixture.request()).await;
+    let (events, mut stream) = mpsc::unbounded_channel();
+    fixture.router.execute(request, events).await.unwrap();
+    while let Ok(event) = stream.try_recv() {
+        assert!(!matches!(event, ExecutionEvent::TextDelta(_)), "{event:?}");
+    }
+    assert_eq!(fixture.processes().len(), 2);
 }
 
 #[tokio::test]

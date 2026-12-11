@@ -626,6 +626,19 @@ impl ChatsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if origin.kind == OriginKind::BackgroundFollowUp {
+            // Claude's own reply follows. The stored text was never sent, so only the event
+            // that prompted the reply shows.
+            return row()
+                .debug_selector(|| "background-follow-up".into())
+                .gap_1()
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(rgb(MUTED))
+                .child(icon("task-done").size(px(12.)).text_color(rgb(MUTED)))
+                .child("Background task finished")
+                .into_any_element();
+        }
         let mut card = div()
             .id(element_id("note", message))
             .debug_selector(|| "linked-note".into())
@@ -645,7 +658,7 @@ impl ChatsView {
         let lead = match origin.kind {
             OriginKind::Brief => Some("Brief from"),
             OriginKind::Message => Some("Message from"),
-            OriginKind::Note => None,
+            OriginKind::Note | OriginKind::BackgroundFollowUp => None,
         };
         for (index, section) in crate::notes::sections(origin.kind, text)
             .into_iter()

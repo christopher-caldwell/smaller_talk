@@ -30,6 +30,14 @@ pub struct AgentRouter {
     claude_sessions: Arc<ClaudeSessions>,
 }
 impl AgentRouter {
+    /// Each chat whose parked Claude process started a reply by itself when background work
+    /// ended. The first call takes the stream; later calls get `None`.
+    pub fn background_follow_ups(
+        &self,
+    ) -> Option<tokio::sync::mpsc::UnboundedReceiver<uuid::Uuid>> {
+        self.claude_sessions.follow_ups()
+    }
+
     pub fn new(codex: CodexAdapter, claude: ClaudeAdapter) -> Arc<Self> {
         Arc::new(Self {
             skill_locations: Mutex::new(crate::SkillLocations::default()),

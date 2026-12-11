@@ -30,6 +30,9 @@ pub enum OriginKind {
     Message,
     /// The note that a linked chat finished a turn.
     Note,
+    /// Marks the reply the agent started by itself when background work it started ended;
+    /// the text was never sent. `origin_chat_id` is the chat itself.
+    BackgroundFollowUp,
 }
 
 impl OriginKind {
@@ -38,6 +41,7 @@ impl OriginKind {
             Self::Brief => "brief",
             Self::Message => "message",
             Self::Note => "note",
+            Self::BackgroundFollowUp => "background",
         }
     }
     pub fn from_key(key: &str) -> Option<Self> {
@@ -45,6 +49,7 @@ impl OriginKind {
             "brief" => Some(Self::Brief),
             "message" => Some(Self::Message),
             "note" => Some(Self::Note),
+            "background" => Some(Self::BackgroundFollowUp),
             _ => None,
         }
     }

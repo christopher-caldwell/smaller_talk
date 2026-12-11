@@ -191,6 +191,12 @@ enum Command {
         LinkedEnqueueInput,
         oneshot::Sender<Result<LinkedEnqueueOutcome, EnqueueError>>,
     ),
+    EnqueueFollowUp(
+        Uuid,
+        Uuid,
+        Draft,
+        oneshot::Sender<Result<bool, EnqueueError>>,
+    ),
     Delete(Uuid, oneshot::Sender<Result<(), crate::DeleteChatError>>),
     Refresh(Uuid),
     Ids(Uuid, oneshot::Sender<Result<Vec<Uuid>, ListQueuedIdsError>>),
@@ -227,6 +233,9 @@ struct Coordinator<U: UnitOfWork> {
     output: mpsc::UnboundedSender<QueueEvent>,
     running: HashMap<Uuid, Running>,
     compacting: std::collections::HashSet<Uuid>,
+    /// Each chat's waiting entry that shows the provider's own follow-up to background work.
+    /// Kept in memory: after a restart the process that started the follow-up is gone.
+    follow_ups: HashMap<Uuid, Uuid>,
 }
 impl QueueCoordinator {
     /// Call once after startup recovery, while inside the application's runtime.
@@ -248,6 +257,7 @@ impl QueueCoordinator {
                 output,
                 running: HashMap::new(),
                 compacting: Default::default(),
+                follow_ups: HashMap::new(),
             }
             .run(receiver),
         );
@@ -272,6 +282,20 @@ impl QueueCoordinator {
         let (tx, rx) = oneshot::channel();
         self.commands
             .send(Command::EnqueueLinked(input.chat_id, input, tx))
+            .map_err(|_| EnqueueError::Unavailable)?;
+        rx.await.map_err(|_| EnqueueError::Unavailable)?
+    }
+    /// Queue the entry that shows the turn the provider started by itself when background work
+    /// ended. Returns false when one is already waiting, since it will show that turn too.
+    pub async fn enqueue_follow_up(
+        &self,
+        chat: Uuid,
+        id: Uuid,
+        draft: Draft,
+    ) -> Result<bool, EnqueueError> {
+        let (tx, rx) = oneshot::channel();
+        self.commands
+            .send(Command::EnqueueFollowUp(chat, id, draft, tx))
             .map_err(|_| EnqueueError::Unavailable)?;
         rx.await.map_err(|_| EnqueueError::Unavailable)?
     }
@@ -429,6 +453,10 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
         let service = self.service.clone();
         let sender = self.sender.clone();
         let entry = entry.clone();
+        let follow_up = self.follow_ups.get(&chat) == Some(&entry.id);
+        if follow_up {
+            self.follow_ups.remove(&chat);
+        }
         tokio::spawn(async move {
             let (events, mut rx) = mpsc::unbounded_channel();
             let relay = sender.clone();
@@ -440,6 +468,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
             let result = service
                 .send_queued_turn(
                     SendTurnInput {
+                        follow_up,
                         chat_id: chat,
                         skills: entry.draft.skills,
                         prompt: entry.draft.text,
@@ -472,6 +501,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 | Command::Edit(c, ..)
                 | Command::Enqueue(c, ..)
                 | Command::EnqueueLinked(c, ..)
+                | Command::EnqueueFollowUp(c, ..)
                 | Command::Delete(c, _)
                 | Command::Ids(c, _)
                 | Command::Refresh(c)
@@ -609,6 +639,41 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 let saved = result.is_ok();
                 let _ = reply.send(result);
                 if saved {
+                    self.publish(chat).await?;
+                    self.pump(chat).await?;
+                }
+            }
+            Command::EnqueueFollowUp(chat, id, draft, reply) => {
+                let waiting = match self.follow_ups.get(&chat) {
+                    Some(entry) => self
+                        .queries
+                        .queue(chat)
+                        .await
+                        .map_err(QueueError::from_source)?
+                        .entries
+                        .iter()
+                        .any(|e| e.id == *entry && e.state == "pending"),
+                    None => false,
+                };
+                if waiting {
+                    let _ = reply.send(Ok(false));
+                    return Ok(());
+                }
+                let result = self
+                    .enqueuer
+                    .enqueue(&QueuedMessage {
+                        id,
+                        chat_id: chat,
+                        draft,
+                        state: "pending".into(),
+                        error: None,
+                    })
+                    .await
+                    .map(|()| true);
+                let saved = result.is_ok();
+                let _ = reply.send(result);
+                if saved {
+                    self.follow_ups.insert(chat, id);
                     self.publish(chat).await?;
                     self.pump(chat).await?;
                 }
@@ -868,6 +933,12 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 }
                 if !run.steering_available {
                     return Err("This provider could not verify steering support. The message remains queued.".into());
+                }
+                if self.follow_ups.get(&chat) == Some(&id) {
+                    return Err(
+                        "Claude's reply to finished background work shows once this turn ends."
+                            .into(),
+                    );
                 }
                 let queue = self
                     .queries

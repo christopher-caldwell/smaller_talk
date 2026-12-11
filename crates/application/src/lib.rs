@@ -160,6 +160,9 @@ pub struct ExecutionRequest {
     pub prior_context: Option<String>,
     /// The app's own tools (linked chats, schedules) for this chat, while either setting is on.
     pub linked_chats: Option<LinkedChatsEndpoint>,
+    /// Show the turn the provider already started by itself when background work ended,
+    /// instead of sending `prompt`.
+    pub continuation: bool,
 }
 
 impl ExecutionRequest {
@@ -468,6 +471,8 @@ pub struct SendTurnInput {
     pub attachments: Vec<Attachment>,
     /// Reuse the already-persisted user message after a failed attempt.
     pub retry_of: Option<Uuid>,
+    /// The provider's own follow-up to background work: `prompt` only marks it in the chat.
+    pub follow_up: bool,
 }
 
 struct AbortExecution(tokio::task::AbortHandle);
@@ -690,6 +695,7 @@ impl ConversationService {
         let (_, responses) = mpsc::unbounded_channel();
         self.send_turn(
             SendTurnInput {
+                follow_up: false,
                 skills: Vec::new(),
                 chat_id: input.chat_id,
                 prompt: input.prompt,
@@ -1191,6 +1197,7 @@ impl ConversationService {
             settings: preferences.execution.clone(),
             attachments,
             prior_context,
+            continuation: input.follow_up,
         };
         let mut task = tokio::spawn(async move {
             executor
@@ -1438,7 +1445,8 @@ impl ConversationService {
             (None, Err(error)) => Err(SendMessageError::Task(error.to_string())),
             (None, Ok(result)) => result.map_err(SendMessageError::Execution),
         };
-        if result.is_ok() && response.is_empty() && !had_output {
+        // A follow-up whose process is gone has nothing to show, which is not a failure.
+        if result.is_ok() && response.is_empty() && !had_output && !input.follow_up {
             result = Err(SendMessageError::EmptyResponse);
         }
         if plan.has_pending() {
@@ -1815,5 +1823,7 @@ pub use compaction::*;
 
 mod links;
 pub use links::*;
+mod follow_ups;
+pub use follow_ups::*;
 mod schedules;
 pub use schedules::*;

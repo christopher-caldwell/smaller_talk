@@ -15,6 +15,7 @@ fn executable(root: &Path, body: &str) -> PathBuf {
 }
 fn request(root: &Path, provider: Provider, skills: Vec<SkillMention>) -> ExecutionRequest {
     ExecutionRequest {
+        continuation: false,
         skills,
         retry_inputs: vec![],
         instructions: Default::default(),

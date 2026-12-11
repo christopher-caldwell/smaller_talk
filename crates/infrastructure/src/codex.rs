@@ -152,6 +152,10 @@ impl CodexAdapter {
         mut responses: mpsc::UnboundedReceiver<InteractionResponse>,
         mut controls: mpsc::UnboundedReceiver<SteerCommand>,
     ) -> Result<(), ExecutionError> {
+        if request.continuation {
+            // Codex never starts a turn by itself, so there is nothing to show.
+            return Ok(());
+        }
         let mut command = Command::new(&self.executable);
         command
             .args(["app-server", "--stdio"])
@@ -1276,6 +1280,7 @@ mod tests {
 
     fn request(workspace: PathBuf) -> ExecutionRequest {
         ExecutionRequest {
+            continuation: false,
             skills: Vec::new(),
             retry_inputs: Vec::new(),
             instructions: Default::default(),
@@ -1361,6 +1366,7 @@ for line in sys.stdin:
         CodexAdapter::new(&script)
             .execute(
                 ExecutionRequest {
+                    continuation: false,
                     skills: Vec::new(),
                     retry_inputs: Vec::new(),
                     instructions: Default::default(),

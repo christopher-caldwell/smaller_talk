@@ -328,7 +328,10 @@ turn ends after the 5-second wait for one that never starts.
 (a late follow-up, for example). A turn on a reused process therefore reads nothing as its own
 until Claude acknowledges its message, by a `command_lifecycle` frame for its `uuid` or by
 replaying it; earlier frames are skipped (`earlier_frame_skipped` diagnostic), except
-permission and question requests, which still need an answer. With an older CLI that reports
+permission and question requests, which still need an answer. A turn Claude starts by itself
+while parked is shown before that can happen: the stdout reader sees its `system/init` and
+the chat queues a follow-up entry, whose turn writes nothing and reads that turn as its reply
+(`claude/session.rs`, `follow_ups.rs`). With an older CLI that reports
 no lifecycles, the turn's own `system/init` comes before the replay and is skipped too.
 
 ### Answers to the two open questions

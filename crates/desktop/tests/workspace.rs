@@ -267,6 +267,7 @@ async fn send(
     service
         .send_turn(
             SendTurnInput {
+                follow_up: false,
                 skills: Vec::new(),
                 chat_id: id,
                 prompt: text.into(),
@@ -623,6 +624,7 @@ async fn leaving_plan_mode_mid_turn_keeps_the_new_native_session() {
             service
                 .send_turn(
                     SendTurnInput {
+                        follow_up: false,
                         skills: Vec::new(),
                         chat_id: id,
                         prompt: "Plan it".into(),

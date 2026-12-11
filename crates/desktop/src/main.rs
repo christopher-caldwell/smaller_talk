@@ -296,6 +296,16 @@ fn main() -> anyhow::Result<()> {
         linked_output,
     ));
     linked_server.attach(linked.clone());
+    // A parked Claude process that starts a reply by itself, when background work it started
+    // ends, gets an entry in its chat's queue that shows that reply.
+    if let Some(mut follow_ups) = router.background_follow_ups() {
+        let follow_ups_service = BackgroundFollowUps::new(store.clone(), queue.clone());
+        runtime.spawn(async move {
+            while let Some(chat) = follow_ups.recv().await {
+                follow_ups_service.deliver(chat).await;
+            }
+        });
+    }
     // The watchers pass every queue event on to the window, after noting finished turns.
     let (linked_watched, scheduler_input) = tokio::sync::mpsc::unbounded_channel();
     runtime.block_on(async { linked.watch(coordinator_events, linked_watched) });

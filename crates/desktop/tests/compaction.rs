@@ -422,6 +422,7 @@ async fn native_compaction_preserves_context_and_local_history_for_both_provider
 }
 async fn live_turn(service: Arc<ConversationService>, chat_id: Uuid, prompt: &str) -> String {
     let input = SendTurnInput {
+        follow_up: false,
         chat_id,
         prompt: prompt.into(),
         skills: vec![],

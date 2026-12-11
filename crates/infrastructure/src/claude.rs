@@ -212,14 +212,14 @@ impl ClaudeAdapter {
             };
             if let Some(session) = session {
                 cmd.args(["--resume", session]);
-                // A resumed session's history already announced its MCP tools. By default
-                // Claude starts without waiting for MCP servers, and any server not yet
-                // connected at its first request is announced as gone, then announced again
-                // in full once it connects: about 11k tokens that stay in the conversation
-                // for every restart. Waiting, which Claude caps at a few seconds, keeps the
-                // servers listed as connecting, and nothing is announced (issue #51).
-                cmd.env(WAIT_FOR_MCP_VARIABLE, "0");
             }
+            // By default Claude takes the first message before its MCP servers connect. A
+            // new session's first message then sees no connector tools at all, so Claude
+            // cannot use them for it. A resumed session's history already announced them, so
+            // each one not yet connected is announced as gone, then again in full once it
+            // connects: thousands of tokens that stay in the conversation for every restart
+            // (issue #51). Waiting, which Claude caps, avoids both.
+            cmd.env(WAIT_FOR_MCP_VARIABLE, "0");
         }
         let mut child = cmd.spawn().map_err(|e| ExecutionError::with_source("Could not start Claude Code. Install/sign in to Claude or set SMALLER_TALK_CLAUDE_BIN.", e))?;
         let event = move |kind| {
@@ -237,9 +237,11 @@ impl ClaudeAdapter {
                 startup.is_some_and(|(_, session)| session.is_some()),
             )
             .record();
+        let tracking = child.id().map(|pid| self.sessions.track(pid));
         if let Some(stderr) = child.stderr.take() {
             let pid = child.id();
             tokio::spawn(async move {
+                let _tracking = tracking;
                 // Stderr closes when the process exits, which is the moment worth recording,
                 // so the event is made then and carries that time.
                 let text = crate::codex::read_stderr(stderr).await;
@@ -359,10 +361,8 @@ impl ClaudeAdapter {
             }
             None => {
                 let started_at = Instant::now();
-                if resume.is_some() {
-                    // A resumed process waits for its MCP servers; say so rather than look stuck.
-                    let _ = events.send(ExecutionEvent::Activity(Activity::Connecting));
-                }
+                // A new process waits for its MCP servers; say so rather than look stuck.
+                let _ = events.send(ExecutionEvent::Activity(Activity::Connecting));
                 let (child, mut stdin, mut stdout) = self
                     .start(Some((&startup, resume)), Some(request.chat_id))
                     .await?;
@@ -370,7 +370,7 @@ impl ClaudeAdapter {
                 DiagnosticEvent::new("claude", "process_initialized")
                     .chat(request.chat_id)
                     .fact("startup_ms", started_at.elapsed().as_millis() as u64)
-                    .fact("waits_for_mcp", resume.is_some())
+                    .fact("resumes_session", resume.is_some())
                     .record();
                 if let Ok(catalog) = model_catalog(&initialized) {
                     catalog_updated(catalog);
@@ -503,9 +503,7 @@ impl ClaudeAdapter {
                 }
             };
             last_progress = Instant::now();
-            if value["type"] == "result" {
-                watch.read_result();
-            }
+            let turn_frame = watch.read(&value);
             if !acknowledged {
                 acknowledged = (value["type"] == "command_lifecycle"
                     && value["command_uuid"].as_str() == Some(initial_id.as_str()))
@@ -689,6 +687,15 @@ impl ClaudeAdapter {
                             interactions.front().map(|(request, _)| request),
                         )?;
                     }
+                }
+                // Several background tasks ending together start one turn each, and all but one
+                // end at once with nothing to say. The follow-up shown is the one that acts.
+                Some("result")
+                    if request.continuation && turn_frame == session::TurnFrame::EndedEmpty =>
+                {
+                    DiagnosticEvent::new("claude", "empty_follow_up_skipped")
+                        .chat(request.chat_id)
+                        .record();
                 }
                 Some("result") => {
                     if value["is_error"].as_bool() == Some(true) {

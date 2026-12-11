@@ -38,6 +38,11 @@ impl AgentRouter {
         self.claude_sessions.follow_ups()
     }
 
+    /// Ask every Claude process to stop, with the background commands it started. For quitting.
+    pub fn stop_claude_processes(&self) {
+        self.claude_sessions.stop_all();
+    }
+
     pub fn new(codex: CodexAdapter, claude: ClaudeAdapter) -> Arc<Self> {
         Arc::new(Self {
             skill_locations: Mutex::new(crate::SkillLocations::default()),

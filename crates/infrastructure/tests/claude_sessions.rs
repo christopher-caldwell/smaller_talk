@@ -13,7 +13,7 @@ use tokio::{process::Command, sync::mpsc};
 use uuid::Uuid;
 
 const SCRIPT: &str = r#"#!/usr/bin/env python3
-import json, os, pathlib, sys, threading, time
+import json, os, pathlib, signal, sys, threading, time
 
 lock = threading.Lock()
 def send(value):
@@ -22,6 +22,12 @@ def send(value):
 
 root = pathlib.Path(__file__).parent
 pid = os.getpid()
+
+def stopped(*_):
+    # Claude stops the background commands it started, then exits.
+    (root / f"term-{pid}").write_text("")
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stopped)
 args = sys.argv[1:]
 is_probe = "--model" not in args
 with (root / "starts").open("a") as log:
@@ -64,16 +70,24 @@ for line in sys.stdin:
     if text == "crash":
         sys.exit(1)
     turns += 1
-    if text == "background":
+    if text in ("background", "background-twice"):
         # A background command outlives the turn; when it ends, Claude starts a turn itself.
-        send({"type":"system","subtype":"background_tasks_changed","session_id":session,"tasks":[{"task_id":"b1","task_type":"local_bash"}]})
+        tasks = [{"task_id":"b1","task_type":"local_bash"}]
+        if text == "background-twice":
+            tasks.append({"task_id":"b2","task_type":"local_bash"})
+        send({"type":"system","subtype":"background_tasks_changed","session_id":session,"tasks":tasks})
         send({"type":"assistant","session_id":session,"message":{"id":f"started-{turns}","content":[{"type":"text","text":"started"}]}})
         send({"type":"result","session_id":session,"result":"started","is_error":False})
         def finish(release=root / f"release-{pid}"):
             while not release.exists():
                 time.sleep(0.01)
-            send({"type":"system","subtype":"task_notification","session_id":session,"task_id":"b1","status":"completed"})
+            for task in tasks:
+                send({"type":"system","subtype":"task_notification","session_id":session,"task_id":task["task_id"],"status":"completed"})
             send({"type":"system","subtype":"background_tasks_changed","session_id":session,"tasks":[]})
+            for _ in tasks[1:]:
+                # As captured: ends queued together get a turn each, and one says nothing.
+                send({"type":"system","subtype":"init","session_id":session})
+                send({"type":"result","subtype":"success","session_id":session,"result":"","num_turns":0,"is_error":False,"origin":{"kind":"task-notification"}})
             send({"type":"system","subtype":"init","session_id":session})
             send({"type":"assistant","session_id":session,"message":{"id":"follow-up","content":[{"type":"text","text":"finished in background"}]}})
             send({"type":"result","session_id":session,"result":"finished in background","is_error":False,"origin":{"kind":"task-notification"}})
@@ -234,7 +248,7 @@ async fn reuses_connection_then_expires_and_starts_only_one_process_after_five_m
 }
 
 #[tokio::test]
-async fn only_a_new_process_for_a_resumed_session_waits_for_mcp_servers_and_says_so() {
+async fn every_new_turn_process_waits_for_mcp_servers_and_says_so() {
     let fixture = Fixture::new();
     let mut request = fixture.request();
     let (binding, _, first) = fixture.turn_with_activity(request.clone()).await;
@@ -248,13 +262,10 @@ async fn only_a_new_process_for_a_resumed_session_waits_for_mcp_servers_and_says
     assert_exited(parked).await;
     let (_, _, resumed) = fixture.turn_with_activity(request.clone()).await;
 
-    // A new session has announced no tools yet, so it keeps Claude's quicker default.
-    let inherited = std::env::var("MCP_CONNECTION_NONBLOCKING").unwrap_or_else(|_| "-".into());
-    assert_eq!(
-        fixture.waits(),
-        [format!("new {inherited}"), "resume 0".to_owned()]
-    );
-    assert!(!first.contains(&Activity::Connecting));
+    // A new session's first message needs its connectors too. A reused process waits for
+    // nothing, and model discovery needs no tools.
+    assert_eq!(fixture.waits(), ["new 0", "resume 0"]);
+    assert_eq!(first[..2], [Activity::Connecting, Activity::Working]);
     assert!(!reused.contains(&Activity::Connecting));
     assert_eq!(resumed[..2], [Activity::Connecting, Activity::Working]);
 
@@ -395,6 +406,30 @@ async fn background_work_keeps_its_process_and_its_follow_up_shows_as_its_own_tu
 }
 
 #[tokio::test]
+async fn background_tasks_ending_together_get_one_follow_up_with_the_reply() {
+    let fixture = Fixture::new();
+    let mut follow_ups = fixture.router.background_follow_ups().unwrap();
+    let mut request = fixture.request();
+    request.prompt = "background-twice".into();
+    let (binding, _) = fixture.turn(request.clone()).await;
+    request.binding = Some(binding);
+    let pid = fixture.processes()[0];
+    fs::write(fixture.root().join(format!("release-{pid}")), "").unwrap();
+    tokio::time::timeout(Duration::from_secs(5), follow_ups.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(follow_ups.try_recv().is_err(), "the empty turn is not one");
+
+    request.continuation = true;
+    let (_, shown) = fixture.turn(request).await;
+    assert_eq!(shown, "finished in background");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(follow_ups.try_recv().is_err(), "nothing is left to show");
+}
+
+#[tokio::test]
 async fn a_follow_up_a_later_turn_already_read_shows_nothing_and_keeps_the_process() {
     let fixture = Fixture::new();
     let mut follow_ups = fixture.router.background_follow_ups().unwrap();
@@ -431,6 +466,53 @@ async fn a_follow_up_a_later_turn_already_read_shows_nothing_and_keeps_the_proce
     let (_, again) = fixture.turn(request).await;
     assert_eq!(again, format!("pid={pid},connector=ready"));
     assert_eq!(fixture.processes(), [pid]);
+}
+
+#[tokio::test]
+async fn a_process_with_background_work_is_asked_to_stop_and_an_idle_one_is_killed() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request();
+    request.prompt = "background".into();
+    let (binding, _) = fixture.turn(request.clone()).await;
+    request.binding = Some(binding);
+    let busy = fixture.processes()[0];
+
+    // A new effort restarts the process; its background command must not outlive it.
+    request.settings.effort = Some("high".into());
+    request.prompt = "hello".into();
+    fixture.turn(request.clone()).await;
+    assert!(fixture.root().join(format!("term-{busy}")).exists());
+
+    // With nothing running in the background, it is killed at once, as before.
+    let idle = fixture.processes()[1];
+    request.settings.effort = Some("low".into());
+    fixture.turn(request).await;
+    assert_exited(idle).await;
+    assert!(!fixture.root().join(format!("term-{idle}")).exists());
+}
+
+#[tokio::test]
+async fn quitting_asks_every_claude_process_to_stop() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request();
+    request.prompt = "background".into();
+    fixture.turn(request).await;
+    fixture.turn(fixture.request()).await;
+    let [busy, parked] = fixture.processes()[..] else {
+        panic!("two processes");
+    };
+    fixture.router.stop_claude_processes();
+    // The app exits next and the system reaps them; here, each one's own record shows it.
+    for pid in [busy, parked] {
+        let stopped = fixture.root().join(format!("term-{pid}"));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !stopped.exists() {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("asked to stop");
+    }
 }
 
 #[tokio::test]

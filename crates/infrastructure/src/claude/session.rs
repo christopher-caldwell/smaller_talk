@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     path::PathBuf,
     sync::{Arc, Weak},
@@ -12,12 +12,14 @@ use tokio::{
     process::{Child, ChildStdin},
     sync::{Mutex, OwnedMutexGuard, mpsc},
     task::AbortHandle,
-    time::{Instant, sleep_until},
+    time::{Instant, sleep_until, timeout},
 };
 use uuid::Uuid;
 
 const IDLE_LIMIT: Duration = Duration::from_secs(120);
 const FRESHNESS_LIMIT: Duration = Duration::from_secs(15 * 60);
+/// How long Claude gets to stop the background commands it started before it is killed.
+const STOP_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Startup {
@@ -61,37 +63,78 @@ pub(super) struct ProcessWatch {
 struct WatchState {
     /// Background tasks Claude reports as running: shell commands, monitors and agents.
     tasks: usize,
-    /// Claude sent a turn's `init` and not yet its `result`.
-    in_turn: bool,
-    /// Turns that ended, as the reader saw them and as turns read them. A turn reading the
-    /// process skips what came before its own message, which counts as read.
-    results_seen: u64,
-    results_read: u64,
+    /// Turns as the stdout reader saw them, and as turns reading the process read them. A
+    /// turn skips what came before its own message; that counts as read too.
+    seen: TurnCount,
+    read: TurnCount,
     /// While parked: the chat, and where to say that Claude started a turn by itself.
     parked: Option<(Uuid, mpsc::UnboundedSender<Uuid>)>,
+}
+
+/// Counts the main agent's turns that did something. When several background tasks end
+/// together, Claude starts one turn for each, and all but one end at once with nothing to say.
+#[derive(Default)]
+struct TurnCount {
+    /// Claude sent a turn's `init` and not yet its `result`.
+    in_turn: bool,
+    /// The current turn has sent output or asked for something.
+    acted: bool,
+    turns_that_acted: u64,
+}
+
+/// What one frame meant for the turn it belongs to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum TurnFrame {
+    /// The turn's first output or request.
+    FirstAction,
+    /// A turn ended without output or requests.
+    EndedEmpty,
+    Other,
+}
+
+impl TurnCount {
+    fn observe(&mut self, frame: &Value) -> TurnFrame {
+        let main_agent = frame["parent_tool_use_id"].is_null();
+        match frame["type"].as_str() {
+            Some("system") if frame["subtype"] == "init" => {
+                self.in_turn = true;
+                self.acted = false;
+                TurnFrame::Other
+            }
+            Some("result") => {
+                let empty = self.in_turn && !self.acted;
+                self.in_turn = false;
+                if empty {
+                    TurnFrame::EndedEmpty
+                } else {
+                    TurnFrame::Other
+                }
+            }
+            Some("assistant" | "stream_event" | "control_request")
+                if main_agent && self.in_turn && !self.acted =>
+            {
+                self.acted = true;
+                self.turns_that_acted += 1;
+                TurnFrame::FirstAction
+            }
+            _ => TurnFrame::Other,
+        }
+    }
 }
 
 impl ProcessWatch {
     /// Takes in one frame, before the turn reading this process sees it.
     pub(super) fn observe(&self, frame: &Value) {
         let mut state = self.state.lock().expect("process watch");
-        match (frame["type"].as_str(), frame["subtype"].as_str()) {
-            (Some("system"), Some("background_tasks_changed")) => {
-                state.tasks = frame["tasks"].as_array().map_or(0, Vec::len);
-            }
-            (Some("system"), Some("init")) => {
-                state.in_turn = true;
-                // Nothing writes to a parked process, so a turn it starts is Claude's own:
-                // the follow-up to background work that ended.
-                if let Some((chat, follow_ups)) = &state.parked {
-                    let _ = follow_ups.send(*chat);
-                }
-            }
-            (Some("result"), _) => {
-                state.in_turn = false;
-                state.results_seen += 1;
-            }
-            _ => {}
+        if frame["type"] == "system" && frame["subtype"] == "background_tasks_changed" {
+            state.tasks = frame["tasks"].as_array().map_or(0, Vec::len);
+        }
+        // Nothing writes to a parked process, so a turn it starts is Claude's own: the
+        // follow-up to background work that ended. It is worth showing once it does something.
+        if state.seen.observe(frame) == TurnFrame::FirstAction
+            && let Some((chat, follow_ups)) = &state.parked
+        {
+            let _ = follow_ups.send(*chat);
         }
     }
 
@@ -99,17 +142,21 @@ impl ProcessWatch {
     /// started by itself that the chat has not shown yet.
     pub(super) fn busy(&self) -> bool {
         let state = self.state.lock().expect("process watch");
-        state.tasks > 0 || state.unread()
+        state.tasks > 0 || state.seen.in_turn || state.unread()
     }
 
-    /// Whether a turn Claude started by itself has frames no turn has read yet.
+    /// Whether a turn Claude started by itself did something no turn has read yet.
     pub(super) fn unread(&self) -> bool {
         self.state.lock().expect("process watch").unread()
     }
 
-    /// A turn reading the process took in a `result`.
-    pub(super) fn read_result(&self) {
-        self.state.lock().expect("process watch").results_read += 1;
+    /// A turn reading the process took in `frame`.
+    pub(super) fn read(&self, frame: &Value) -> TurnFrame {
+        self.state
+            .lock()
+            .expect("process watch")
+            .read
+            .observe(frame)
     }
 
     fn tasks(&self) -> usize {
@@ -133,16 +180,49 @@ impl ProcessWatch {
 
 impl WatchState {
     fn unread(&self) -> bool {
-        self.in_turn || self.results_seen > self.results_read
+        self.seen.turns_that_acted > self.read.turns_that_acted
     }
 }
 
 impl ClaudeProcess {
     async fn terminate(mut self) -> Result<(), ExecutionError> {
-        if self.child.try_wait().map_err(process_error)?.is_none() {
-            self.child.kill().await.map_err(process_error)?;
+        if self.child.try_wait().map_err(process_error)?.is_some() {
+            return Ok(());
         }
+        // Killed outright, Claude leaves its background commands running with nothing to
+        // stop them, such as a dev server holding its port. Asked to stop, it stops them.
+        if self.watch.tasks() > 0
+            && let Some(pid) = self.child.id()
+        {
+            ask_to_stop(pid);
+            if timeout(STOP_GRACE, self.child.wait()).await.is_ok() {
+                return Ok(());
+            }
+        }
+        self.child.kill().await.map_err(process_error)?;
         Ok(())
+    }
+}
+
+/// SIGTERM: Claude stops the background commands it started, then exits.
+fn ask_to_stop(pid: u32) {
+    if let Some(pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+    }
+}
+
+/// Forgets the process when dropped, once it has ended.
+pub(super) struct ProcessTracking {
+    live: Arc<std::sync::Mutex<HashSet<u32>>>,
+    pid: u32,
+}
+
+impl Drop for ProcessTracking {
+    fn drop(&mut self) {
+        self.live.lock().expect("live processes").remove(&self.pid);
     }
 }
 
@@ -152,6 +232,8 @@ fn process_error(error: std::io::Error) -> ExecutionError {
 
 pub(crate) struct ClaudeSessions {
     idle: Mutex<Vec<IdleSession>>,
+    /// Every Claude process still running, parked or in a turn.
+    live: Arc<std::sync::Mutex<HashSet<u32>>>,
     leases: Mutex<HashMap<String, Weak<Mutex<()>>>>,
     follow_ups: mpsc::UnboundedSender<Uuid>,
     follow_up_receiver: std::sync::Mutex<Option<mpsc::UnboundedReceiver<Uuid>>>,
@@ -162,6 +244,7 @@ impl Default for ClaudeSessions {
         let (follow_ups, receiver) = mpsc::unbounded_channel();
         Self {
             idle: Mutex::default(),
+            live: Arc::default(),
             leases: Mutex::default(),
             follow_ups,
             follow_up_receiver: std::sync::Mutex::new(Some(receiver)),
@@ -183,6 +266,23 @@ struct IdleSession {
 /// native session with different startup settings or for compaction. A child with background
 /// work still running stays too, since stopping it would stop that work.
 impl ClaudeSessions {
+    /// Note a started process until it ends, so it can be stopped with the app.
+    pub(super) fn track(&self, pid: u32) -> ProcessTracking {
+        self.live.lock().expect("live processes").insert(pid);
+        ProcessTracking {
+            live: self.live.clone(),
+            pid,
+        }
+    }
+
+    /// Ask every Claude process to stop, as the app quits. Nothing else ends them: a process
+    /// with background work does not end when its input closes, and neither does the work.
+    pub(crate) fn stop_all(&self) {
+        for pid in self.live.lock().expect("live processes").iter() {
+            ask_to_stop(*pid);
+        }
+    }
+
     /// Each chat whose parked process started a turn by itself, as it happens. The first call
     /// takes the stream; later calls get nothing.
     pub(crate) fn follow_ups(&self) -> Option<mpsc::UnboundedReceiver<Uuid>> {

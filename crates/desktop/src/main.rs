@@ -378,7 +378,7 @@ fn main() -> anyhow::Result<()> {
         rewriter,
         settings,
         instructions,
-        providers: router,
+        providers: router.clone(),
         repositories: Arc::new(smaller_talk_infrastructure::GitRepositoryReader::new(
             "git".into(),
             "gh".into(),
@@ -450,10 +450,12 @@ fn main() -> anyhow::Result<()> {
         }
         cx.set_global(Root(view));
         let root = cx.global::<Root>().0.clone();
+        let quitting_router = router.clone();
         cx.on_app_quit(move |cx| {
             let receiver = root.update(cx, |view, cx| {
                 // First, and at once: nothing else ends them with the app.
                 view.kill_commands();
+                quitting_router.stop_claude_processes();
                 view.persist_all(cx)
             });
             async move {

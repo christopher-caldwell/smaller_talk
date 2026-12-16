@@ -95,6 +95,8 @@ for line in sys.stdin:
               "params": {"threadId": thread, "turnId": turn, "delta": f"pid={pid}"}})
         send({"method": "turn/completed",
               "params": {"threadId": thread, "turn": {"id": turn, "status": "completed"}}})
+        if "exit now" in prompt:
+            break
         # Codex reports going idle after the turn ends, while the process is parked.
         send({"method": "thread/status/changed",
               "params": {"threadId": thread, "status": {"type": "idle"}}})
@@ -316,6 +318,24 @@ async fn compaction_closes_the_warm_process_before_opening_its_thread() {
     request.binding = Some(binding);
     fixture.turn(request).await;
     assert_eq!(fixture.starts().len(), 3);
+}
+
+#[tokio::test]
+async fn an_exited_server_is_reaped_without_another_turn() {
+    let fixture = Fixture::new();
+    let mut request = fixture.request();
+    request.prompt = "exit now".into();
+    fixture.turn(request).await;
+    let pid = &fixture.starts()[0];
+    logged(&fixture, &format!("{pid} exit")).await;
+    let pid = rustix::process::Pid::from_raw(pid.parse().unwrap()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while rustix::process::test_kill_process(pid).is_ok() {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("the parked child should be reaped");
 }
 
 #[tokio::test]

@@ -1,6 +1,8 @@
 //! The Scheduled Tasks settings tab, and the "Started by schedule" line in a run's chat.
 //! The form's text fields exist only while the form is open.
-use super::settings::{caption, control, separator, setting_row, surface, toggle};
+use super::settings::{
+    caption, control, feature_page, separator, setting_row, surface, toggle, toggle_row,
+};
 use super::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -219,8 +221,8 @@ pub(crate) struct ScheduleEditors {
 pub(crate) struct ScheduleForm {
     /// The schedule's id, chosen when the form opens so saving twice cannot make two.
     id: Uuid,
-    /// The schedule being edited, or `None` for a new one.
-    editing: Option<Schedule>,
+    enabled: bool,
+    created_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Why the fields cannot be saved, shown above the Save button.
     pub error: Option<String>,
     kind: CadenceKind,
@@ -283,12 +285,6 @@ impl ChatsView {
     }
 
     fn schedule_action(&mut self, action: ScheduleAction) {
-        if let ScheduleAction::Enable(id, _)
-        | ScheduleAction::Delete(id)
-        | ScheduleAction::RunNow(id) = &action
-        {
-            self.schedule_ui.notices.remove(id);
-        }
         let scheduler = self.services.scheduler.clone();
         let notices = self.sender.clone();
         let target = match &action {
@@ -297,6 +293,9 @@ impl ChatsView {
             | ScheduleAction::Delete(id)
             | ScheduleAction::RunNow(id) => Some(*id),
         };
+        if let Some(id) = target {
+            self.schedule_ui.notices.remove(&id);
+        }
         self.services.runtime.spawn(async move {
             let result = match action {
                 ScheduleAction::Save(schedule) => {
@@ -314,9 +313,10 @@ impl ChatsView {
             };
             if let (Err(error), Some(id)) = (result, target) {
                 let _ = notices.send(UiEvent::ScheduleFailed(id, error.to_string()));
+                // Successful actions already refresh through ScheduleEvent::Changed.
+                let result = scheduler.summaries().await.map_err(|e| e.to_string());
+                let _ = notices.send(UiEvent::Schedules(result));
             }
-            let result = scheduler.summaries().await.map_err(|e| e.to_string());
-            let _ = notices.send(UiEvent::Schedules(result));
         });
     }
 
@@ -326,15 +326,15 @@ impl ChatsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let defaults = self.new_chat_settings().unwrap_or_default();
-        let base = editing.clone().unwrap_or_else(|| Schedule {
+        let created_at = editing.as_ref().map(|s| s.created_at);
+        let base = editing.unwrap_or_else(|| Schedule {
             id: Uuid::new_v4(),
             title: String::new(),
             prompt: String::new(),
             project_id: None,
             execution: ExecutionSettings {
                 plan_mode: false,
-                ..defaults
+                ..self.new_chat_settings().unwrap_or_default()
             },
             cadence: Cadence::default(),
             enabled: true,
@@ -343,17 +343,18 @@ impl ChatsView {
             deadline_minutes: DEFAULT_DEADLINE_MINUTES,
             created_at: chrono::Utc::now(),
         });
-        let field = |cx: &mut Context<Self>, text: String, placeholder: &str, multi: bool| {
+        let mut field = |cx: &mut Context<Self>, text: String, placeholder: &str, multi: bool| {
             let editor = cx.new(if multi {
                 Composer::new_editor
             } else {
                 Composer::new_single_line
             });
-            editor.update(cx, |e, _| {
+            editor.update(cx, |e, cx| {
                 e.set_font_size(13.);
                 e.set_placeholder(placeholder);
+                e.set_content(text, window, cx);
             });
-            (editor, text)
+            editor
         };
         let (hour, minute) = base.cadence.time();
         let hour = if CadenceKind::of(&base.cadence) == CadenceKind::EveryHours {
@@ -367,25 +368,16 @@ impl ChatsView {
             Cadence::EveryHours { hours, .. } => hours.to_string(),
             _ => "4".into(),
         };
-        let fields = [
-            field(cx, base.title.clone(), "Morning summary", false),
-            field(
-                cx,
-                base.prompt.clone(),
-                "What the agent should do each run",
-                true,
-            ),
-            field(cx, time, "09:00", false),
-            field(cx, minute, "00", false),
-            field(cx, hours, "4", false),
-            field(cx, base.keep_runs.to_string(), "10", false),
-            field(cx, base.deadline_minutes.to_string(), "30", false),
-        ];
-        for (editor, text) in &fields {
-            editor.update(cx, |e, cx| e.set_content(text.clone(), window, cx));
-        }
-        let [title, prompt, time, minute, hours, keep, deadline] = fields.map(|(editor, _)| editor);
-        title.focus_handle(cx).focus(window, cx);
+        let editors = ScheduleEditors {
+            title: field(cx, base.title, "Morning summary", false),
+            prompt: field(cx, base.prompt, "What the agent should do each run", true),
+            time: field(cx, time, "09:00", false),
+            minute: field(cx, minute, "00", false),
+            hours: field(cx, hours, "4", false),
+            keep: field(cx, base.keep_runs.to_string(), "10", false),
+            deadline: field(cx, base.deadline_minutes.to_string(), "30", false),
+        };
+        editors.title.focus_handle(cx).focus(window, cx);
         self.schedule_ui.form = Some(ScheduleForm {
             id: base.id,
             error: None,
@@ -394,24 +386,17 @@ impl ChatsView {
                 Cadence::Weekly { weekday, .. } => weekday,
                 _ => 0,
             },
-            project: base.project_id.clone(),
-            execution: base.execution.clone(),
-            editing,
-            editors: ScheduleEditors {
-                title,
-                prompt,
-                time,
-                minute,
-                hours,
-                keep,
-                deadline,
-            },
+            project: base.project_id,
+            execution: base.execution,
+            enabled: base.enabled,
+            created_at,
+            editors,
         });
         cx.notify();
     }
 
     fn submit_schedule_form(&mut self, cx: &mut Context<Self>) {
-        let Some(form) = &self.schedule_ui.form else {
+        let Some(form) = &mut self.schedule_ui.form else {
             return;
         };
         let text = |editor: &Entity<Composer>| editor.read(cx).content();
@@ -425,18 +410,15 @@ impl ChatsView {
             keep: text(&e.keep),
             deadline: text(&e.deadline),
         };
-        let read = read_form(form.kind, form.weekday, &fields);
-        let values = match read {
+        let values = match read_form(form.kind, form.weekday, &fields) {
             Ok(values) => values,
             Err(error) => {
-                if let Some(form) = &mut self.schedule_ui.form {
-                    form.error = Some(error);
-                }
+                form.error = Some(error);
                 cx.notify();
                 return;
             }
         };
-        let base = form.editing.clone();
+        form.error = None;
         let schedule = Schedule {
             id: form.id,
             title: fields.title,
@@ -444,15 +426,12 @@ impl ChatsView {
             project_id: form.project.clone(),
             execution: form.execution.clone(),
             cadence: values.cadence,
-            enabled: base.as_ref().is_none_or(|s| s.enabled),
+            enabled: form.enabled,
             next_due_at: None,
             keep_runs: values.keep_runs,
             deadline_minutes: values.deadline_minutes,
-            created_at: base.map_or_else(chrono::Utc::now, |s| s.created_at),
+            created_at: form.created_at.unwrap_or_else(chrono::Utc::now),
         };
-        if let Some(form) = &mut self.schedule_ui.form {
-            form.error = None;
-        }
         // The form stays open until the save is done, so a refusal is shown in it.
         self.schedule_action(ScheduleAction::Save(schedule));
         cx.notify();
@@ -470,19 +449,18 @@ impl ChatsView {
     }
 
     /// The models a schedule can use: every visible model of an enabled provider.
-    fn schedule_models(&self) -> Vec<(Provider, String)> {
+    fn schedule_models(&self) -> impl Iterator<Item = (Provider, &ModelCapability)> {
         PROVIDERS
             .into_iter()
             .filter(|p| self.app_settings.provider(*p).enabled)
-            .flat_map(|provider| {
+            .flat_map(move |provider| {
                 self.catalogs
                     .get(&provider)
                     .and_then(|r| r.as_ref().ok())
                     .into_iter()
-                    .flat_map(move |c| c.models.iter().map(move |m| (provider, m.id.clone())))
+                    .flat_map(move |c| c.models.iter().map(move |m| (provider, m)))
             })
-            .filter(|(p, m)| self.app_settings.visible(*p, m))
-            .collect()
+            .filter(move |(p, m)| self.app_settings.visible(*p, &m.id))
     }
 
     fn schedule_model(&self, provider: Provider, model: Option<&str>) -> Option<&ModelCapability> {
@@ -549,16 +527,12 @@ impl ChatsView {
                 .collect(),
             ScheduleField::Model => self
                 .schedule_models()
-                .into_iter()
                 .map(|(provider, model)| {
-                    let label = self
-                        .schedule_model(provider, Some(&model))
-                        .map_or_else(|| model.clone(), |m| m.label.clone());
                     choice(
-                        format!("{} · {label}", provider.label()),
+                        format!("{} · {}", provider.label(), model.label),
                         execution.provider == provider
-                            && execution.model.as_deref() == Some(model.as_str()),
-                        ScheduleChoice::Model(provider, model),
+                            && execution.model.as_deref() == Some(model.id.as_str()),
+                        ScheduleChoice::Model(provider, model.id.clone()),
                     )
                 })
                 .collect(),
@@ -1009,44 +983,28 @@ impl ChatsView {
         window: &Window,
         cx: &Context<Self>,
     ) -> gpui::Div {
-        let setting = setting_row()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_size(px(13.)).child("Run scheduled tasks"))
-                    .child(caption(
-                        "Run a saved prompt as a new chat at set times, while Smaller Talk \
-                         is open. Agents in your chats can also list and manage schedules; \
-                         every change they make asks you first.",
-                    )),
-            )
-            .child(toggle(
-                "scheduled-tasks-enabled",
-                settings.scheduled_tasks_enabled,
-                "Run scheduled tasks".into(),
-                cx,
-                |this, _, cx| {
-                    let mut next = this.settings_for_edit();
-                    next.scheduled_tasks_enabled = !next.scheduled_tasks_enabled;
-                    this.save_global(next, cx);
-                },
-            ));
-        let mut page = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(surface().child(setting))
-            .child(caption(
-                "Off by default. Each run is a model turn nobody watches, with the \
-                 permissions you choose for it. A prompt that reads web pages or mail can be \
-                 steered by what it reads. Runs due while the app is closed or the Mac is \
-                 asleep are recorded as missed, not caught up. A run's chat cannot start \
-                 linked chats or change schedules.",
-            ));
+        let setting = toggle_row(
+            "scheduled-tasks-enabled",
+            "Run scheduled tasks",
+            "Run a saved prompt as a new chat at set times, while Smaller Talk \
+             is open. Agents in your chats can also list and manage schedules; \
+             every change they make asks you first.",
+            Some(settings.scheduled_tasks_enabled),
+            cx,
+            |this, _, cx| {
+                let mut next = this.settings_for_edit();
+                next.scheduled_tasks_enabled = !next.scheduled_tasks_enabled;
+                this.save_global(next, cx);
+            },
+        );
+        let mut page = feature_page(
+            setting,
+            "Off by default. Each run is a model turn nobody watches, with the \
+             permissions you choose for it. A prompt that reads web pages or mail can be \
+             steered by what it reads. Runs due while the app is closed or the Mac is \
+             asleep are recorded as missed, not caught up. A run's chat cannot start \
+             linked chats or change schedules.",
+        );
         if !settings.scheduled_tasks_enabled {
             return page;
         }

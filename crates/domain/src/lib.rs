@@ -29,6 +29,23 @@ pub struct ExecutionBinding {
     pub instructions_fingerprint: Option<String>,
 }
 
+impl ExecutionBinding {
+    pub fn matches_session(
+        &self,
+        preferences: &ChatPreferences,
+        workspace: &std::path::Path,
+        instructions: &InstructionSnapshot,
+    ) -> bool {
+        !preferences.new_session
+            && self.adapter_key == preferences.execution.provider.key()
+            && self.instructions_fingerprint == instructions.fingerprint
+            && preferences
+                .binding_workspace
+                .as_deref()
+                .is_none_or(|old| old == workspace)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Message {
     pub id: Uuid,

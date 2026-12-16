@@ -1,3 +1,4 @@
+mod sqlite;
 use smaller_talk_application::*;
 use smaller_talk_database::*;
 use smaller_talk_domain::*;
@@ -22,9 +23,7 @@ fn draft(workspace: &std::path::Path, source: &str) -> Draft {
 async fn database() -> (tempfile::TempDir, Arc<SqliteChatStore>, Uuid) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("skills.sqlite3");
-    create_empty_database(&path).await.unwrap();
-    migrate_existing(&path).await.unwrap();
-    let db = Arc::new(SqliteChatStore::new(open_existing(&path).await.unwrap()));
+    let db = sqlite::store(&path).await;
     let chat = ChatService::new(db.clone(), db.clone())
         .create_empty_chat()
         .await

@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeSet,
     ops::Range,
     path::{Path, PathBuf},
 };
@@ -247,31 +246,29 @@ impl Focusable for RichText {
 impl Render for RichText {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.selected_range();
-        let mut boundaries = BTreeSet::from([0, self.text.len(), selected.start, selected.end]);
-        for (range, _) in &self.highlights {
-            boundaries.insert(range.start);
-            boundaries.insert(range.end);
-        }
-        let points: Vec<_> = boundaries.into_iter().collect();
         let default = window.text_style();
-        let runs = points
-            .windows(2)
-            .filter(|p| p[0] < p[1])
-            .map(|p| {
-                let mut style = default.clone();
-                if let Some((_, mark)) = self.highlights.iter().find(|(r, _)| r.contains(&p[0])) {
-                    style = style.highlight(*mark);
+        let mut runs = Vec::with_capacity(self.highlights.len() + 1);
+        let mut start = 0;
+        // Markdown, syntax and diff spans arrive in order without overlap. Only the
+        // selection can split a span or the plain text between spans.
+        let mut append = |end: usize, style: &gpui::TextStyle| {
+            for stop in [selected.start.min(end), selected.end.min(end), end] {
+                if stop > start {
+                    let mut run = style.to_run(stop - start);
+                    if selected.contains(&start) {
+                        run.background_color = Some(rgba(0x8198b866).into());
+                    }
+                    runs.push(run);
+                    start = stop;
                 }
-                if selected.contains(&p[0]) {
-                    style = style.highlight(HighlightStyle {
-                        background_color: Some(rgba(0x8198b866).into()),
-                        ..Default::default()
-                    });
-                }
-                style.to_run(p[1] - p[0])
-            })
-            .collect();
-        let styled = StyledText::new(self.text.clone()).with_runs(runs);
+            }
+        };
+        for (range, mark) in &self.highlights {
+            append(range.start, &default);
+            append(range.end, &default.clone().highlight(*mark));
+        }
+        append(self.text.len(), &default);
+        let styled = StyledText::new(&self.text).with_runs(runs);
         let down_layout = styled.layout().clone();
         let move_layout = down_layout.clone();
         let up_layout = down_layout.clone();

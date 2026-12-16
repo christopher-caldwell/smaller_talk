@@ -81,6 +81,13 @@ fn heading(text: impl Into<String>) -> gpui::Div {
 }
 
 impl ChatsView {
+    fn show_saved_instructions(&mut self, saved: CustomInstructions, cx: &mut Context<Self>) {
+        let ui = &mut self.instructions;
+        ui.draft = ui.drafts.get(&ui.scope).unwrap_or(&saved).clone();
+        ui.saved.insert(ui.scope, saved);
+        self.load_instruction_editor(cx);
+    }
+
     fn load_instruction_editor(&mut self, cx: &mut Context<Self>) {
         let text = self.instructions.draft.text.clone();
         self.instructions.editor.update(cx, |e, cx| {
@@ -116,15 +123,7 @@ impl ChatsView {
         match scope {
             InstructionScope::Global => {
                 self.instructions.loading = false;
-                let saved = self.app_settings.instructions.clone();
-                self.instructions.saved.insert(scope, saved.clone());
-                self.instructions.draft = self
-                    .instructions
-                    .drafts
-                    .get(&scope)
-                    .cloned()
-                    .unwrap_or(saved);
-                self.load_instruction_editor(cx);
+                self.show_saved_instructions(self.app_settings.instructions.clone(), cx);
             }
             InstructionScope::Project(id) => {
                 self.instructions.loading = true;
@@ -179,18 +178,7 @@ impl ChatsView {
         }
         self.instructions.loading = false;
         match result {
-            Ok(LoadedInstructions::Project(saved)) => {
-                self.instructions
-                    .saved
-                    .insert(self.instructions.scope, saved.clone());
-                self.instructions.draft = self
-                    .instructions
-                    .drafts
-                    .get(&self.instructions.scope)
-                    .cloned()
-                    .unwrap_or(saved);
-                self.load_instruction_editor(cx);
-            }
+            Ok(LoadedInstructions::Project(saved)) => self.show_saved_instructions(saved, cx),
             Ok(LoadedInstructions::Applied(snapshot)) => self.instructions.applied = snapshot,
             Err(error) => {
                 self.instructions.load_failed = true;
@@ -220,34 +208,25 @@ impl ChatsView {
         self.instructions.pending = Some((scope, value.clone()));
         self.instructions.error = None;
         self.instructions.notice = None;
-        match scope {
+        let submitted = match scope {
             InstructionScope::Global => {
                 let mut next = self.settings_for_edit();
                 next.instructions = value.clone();
                 self.save_global(next, cx);
-                if !self.global_settings_save.is_saving() {
-                    self.instruction_save_result(
-                        scope,
-                        value,
-                        Err("Instructions could not be saved. Your draft is retained.".into()),
-                        cx,
-                    );
-                }
+                self.global_settings_save.is_saving()
             }
-            InstructionScope::Project(id) => {
-                if self
-                    .persist
-                    .send(Persist::ProjectInstructions(id, value.clone()))
-                    .is_err()
-                {
-                    self.instruction_save_result(
-                        scope,
-                        value,
-                        Err("Instructions could not be saved. Your draft is retained.".into()),
-                        cx,
-                    );
-                }
-            }
+            InstructionScope::Project(id) => self
+                .persist
+                .send(Persist::ProjectInstructions(id, value.clone()))
+                .is_ok(),
+        };
+        if !submitted {
+            self.instruction_save_result(
+                scope,
+                value,
+                Err("Instructions could not be saved. Your draft is retained.".into()),
+                cx,
+            );
         }
         cx.notify();
     }
@@ -328,12 +307,12 @@ impl ChatsView {
                 .child(description(error.clone()).text_color(rgb(DANGER)));
         }
         if self.instructions.read_only {
-            let snapshot = self.instructions.applied.clone();
+            let snapshot = &self.instructions.applied;
             let text = snapshot
                 .as_ref()
                 .map(|s| s.text.clone())
                 .unwrap_or_default();
-            let summary = match &snapshot {
+            let summary = match snapshot {
                 None => {
                     "This message has no recorded execution snapshot. It may have been sent before custom instructions were available."
                 }
@@ -500,19 +479,15 @@ impl ChatsView {
             })),
         );
         if self.instructions.preview {
-            let (global, local, project_id) = match self.instructions.scope {
-                InstructionScope::Global => (
-                    self.instructions.draft.clone(),
-                    CustomInstructions::default(),
-                    None,
-                ),
-                InstructionScope::Project(id) => (
-                    self.app_settings.instructions.clone(),
-                    self.instructions.draft.clone(),
-                    Some(id),
-                ),
+            let draft = &self.instructions.draft;
+            let snapshot = match self.instructions.scope {
+                InstructionScope::Global => {
+                    compose_instructions(draft, &CustomInstructions::default(), None)
+                }
+                InstructionScope::Project(id) => {
+                    compose_instructions(&self.app_settings.instructions, draft, Some(id))
+                }
             };
-            let snapshot = compose_instructions(&global, &local, project_id);
             page = page.child(description(
                 "Preview includes your unsaved changes. Only saved instructions are sent.",
             ));
@@ -531,7 +506,7 @@ impl ChatsView {
     fn instruction_preview(&mut self, text: String, cx: &mut Context<Self>) -> gpui::Div {
         self.instructions.preview_view.update(cx, |view, cx| {
             if view.text != text {
-                view.text = text.clone();
+                view.text = text;
                 view.clear_selection();
                 cx.notify();
             }
@@ -550,8 +525,9 @@ impl ChatsView {
                 row()
                     .justify_end()
                     .child(button("copy-instructions", "Copy").on_click(cx.listener(
-                        move |_, _, _, cx| {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()))
+                        |this, _, _, cx| {
+                            let text = this.instructions.preview_view.read(cx).text.clone();
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text))
                         },
                     ))),
             )

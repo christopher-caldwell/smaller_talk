@@ -55,7 +55,7 @@ pub(crate) fn present(tool: &str, input: &Value, turn_scope: bool) -> ApprovalPr
             ("grantRoot", "Requested folder", true),
             ("networkApprovalContext", "Network access", false),
         ],
-        ApprovalAction::Tool => &[],
+        ApprovalAction::Tool | ApprovalAction::AskChat => &[],
     };
     let value_text = |v: &Value| {
         v.as_str()

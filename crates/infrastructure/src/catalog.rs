@@ -46,33 +46,33 @@ impl AgentRouter {
     }
 
     pub fn new(codex: CodexAdapter, claude: ClaudeAdapter) -> Arc<Self> {
+        Self::configured(|provider| {
+            let path = match provider {
+                Provider::Codex => codex.executable(),
+                Provider::Claude => claude.executable(),
+            };
+            (path.into(), true)
+        })
+    }
+
+    pub fn configured(config: impl Fn(Provider) -> (PathBuf, bool)) -> Arc<Self> {
+        let connections = PROVIDERS.map(|provider| {
+            let (executable, enabled) = config(provider);
+            (
+                provider,
+                Connection {
+                    executable,
+                    enabled,
+                    revision: 0,
+                    catalog: None,
+                },
+            )
+        });
         Arc::new(Self {
             skill_locations: Mutex::new(crate::SkillLocations::default()),
             claude_sessions: Arc::new(ClaudeSessions::default()),
             codex_sessions: Default::default(),
-            connections: Mutex::new(
-                [
-                    (
-                        Provider::Codex,
-                        Connection {
-                            executable: codex.executable().into(),
-                            enabled: true,
-                            revision: 0,
-                            catalog: None,
-                        },
-                    ),
-                    (
-                        Provider::Claude,
-                        Connection {
-                            executable: claude.executable().into(),
-                            enabled: true,
-                            revision: 0,
-                            catalog: None,
-                        },
-                    ),
-                ]
-                .into(),
-            ),
+            connections: Mutex::new(connections.into()),
         })
     }
     pub fn configure_skill_locations(&self, locations: crate::SkillLocations) {

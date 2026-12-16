@@ -65,7 +65,7 @@ macro_rules! update_editor {
 }
 
 enum Edit {
-    Load(Draft),
+    Load(InputContent, Range<usize>),
     Token(Range<usize>, SkillReference),
     Skill {
         range: Range<usize>,
@@ -126,23 +126,6 @@ fn render_skill_token(
             0x6798cf15
         }))
         .child(token.token().label().clone())
-}
-
-fn draft_content(draft: &Draft) -> InputContent {
-    let mut content = InputContent::new(draft.text.clone());
-    for mention in draft
-        .skills
-        .iter()
-        .filter(|mention| mention.matches(&draft.text))
-    {
-        if let Ok(next) = content
-            .clone()
-            .with_token(mention.range.clone(), token(&mention.reference))
-        {
-            content = next;
-        }
-    }
-    content
 }
 
 pub struct Composer {
@@ -242,7 +225,7 @@ impl Composer {
             Editor::Textarea(input)
         };
         if self.pending.is_empty() {
-            self.pending.push(Edit::Load(self.draft(Vec::new())));
+            self.queue_load();
         }
         self.editor = Some(editor);
         if had_focus {
@@ -293,10 +276,21 @@ impl Composer {
         self.selected_range = boundary(draft.selection_start)
             ..boundary(draft.selection_end).max(boundary(draft.selection_start));
         self.pending.clear();
-        self.pending
-            .push(Edit::Load(self.draft(draft.attachments.clone())));
+        self.queue_load();
         self.composing = false;
         cx.notify();
+    }
+    fn queue_load(&mut self) {
+        let mut content = InputContent::new(self.content.clone());
+        for mention in &self.skills {
+            if let Ok(next) = content
+                .clone()
+                .with_token(mention.range.clone(), token(&mention.reference))
+            {
+                content = next;
+            }
+        }
+        self.pending.push(Edit::Load(content, self.selection()));
     }
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.load_draft(&Draft::default(), cx);
@@ -323,6 +317,9 @@ impl Composer {
     }
     pub fn set_picker_navigation(&mut self, enabled: bool) {
         self.picker_navigation = enabled;
+    }
+    pub fn text(&self) -> &str {
+        &self.content
     }
     pub fn content(&self) -> String {
         self.content.clone()
@@ -388,7 +385,7 @@ impl Composer {
         entries: &[SkillDescriptor],
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.editable || self.composing() {
+        if !self.editable || self.composing() || entries.is_empty() || !self.content.contains('$') {
             return false;
         }
         let mut changed = false;
@@ -398,8 +395,7 @@ impl Composer {
             self.pending
                 .push(Edit::Token(range.clone(), reference.clone()));
             edit_skill_mentions(&mut self.skills, range.clone(), &token);
-            self.content =
-                self.content[..range.start].to_owned() + &token + &self.content[range.end..];
+            self.content.replace_range(range.clone(), &token);
             self.skills.push(SkillMention {
                 range: range.start..range.start + token.len(),
                 reference,
@@ -471,9 +467,9 @@ impl Render for Composer {
             let edited = !pending.is_empty();
             for edit in pending {
                 match edit {
-                    Edit::Load(draft) => {
-                        state.set_value(draft_content(&draft), window, cx);
-                        state.set_selected_range(draft.selection_start..draft.selection_end, cx);
+                    Edit::Load(content, selection) => {
+                        state.set_value(content, window, cx);
+                        state.set_selected_range(selection, cx);
                     }
                     Edit::Token(range, reference) => {
                         let _ =

@@ -164,12 +164,6 @@ pub(crate) struct RunBlock {
 }
 
 impl ChatsView {
-    fn chat_archived(&self, chat: Uuid) -> bool {
-        self.chats
-            .iter()
-            .any(|c| c.id == chat && c.archived_at.is_some())
-    }
-
     /// The command blocks among `blocks`, the displayed parse of message `message`, each
     /// with its block position.
     pub(crate) fn run_blocks(
@@ -177,7 +171,7 @@ impl ChatsView {
         chat: Uuid,
         message: Uuid,
         blocks: &[MarkdownBlock],
-    ) -> Vec<(usize, RunBlock)> {
+    ) -> Vec<RunBlock> {
         let enabled = self.app_settings.run_commands_enabled;
         let shortened = self.showing_shortened(message);
         let archived = self.chat_archived(chat);
@@ -195,31 +189,21 @@ impl ChatsView {
         else {
             return Vec::new();
         };
-        let displayed = candidates(message, blocks);
-        if displayed.is_empty() {
-            return Vec::new();
-        }
-        // The command always comes from the original text.
-        let original = if shortened {
-            match state.run_sources.get(&message) {
-                Some((body, found)) if *body == source.body => found.clone(),
-                _ => {
-                    let found: Arc<[Candidate]> =
-                        candidates(message, &parse_markdown(&source.body)).into();
-                    state
-                        .run_sources
-                        .insert(message, (source.body.clone(), found.clone()));
-                    found
-                }
+        let mut displayed = candidates(message, blocks);
+        if shortened && !displayed.is_empty() {
+            // Only a rewrite needs matching back to the original command blocks.
+            let (body, original) = state.run_sources.entry(message).or_default();
+            if *body != source.body {
+                body.clone_from(&source.body);
+                *original = candidates(message, &parse_markdown(body));
             }
-        } else {
-            displayed.as_slice().into()
-        };
+            displayed = displayed_candidates(original, &displayed);
+        }
         let busy = state.command_running();
         let idle = state.activity.is_none();
-        displayed_candidates(&original, &displayed)
+        displayed
             .into_iter()
-            .map(|(block, candidate)| {
+            .map(|candidate| {
                 let running = state
                     .runs
                     .get(&candidate.key)
@@ -233,7 +217,7 @@ impl ChatsView {
                         busy,
                     },
                 );
-                (block, RunBlock { candidate, button })
+                RunBlock { candidate, button }
             })
             .collect()
     }
@@ -325,25 +309,9 @@ impl ChatsView {
         if let Some(state) = self.states.get_mut(&chat) {
             state.runs.insert(key, run);
         }
-        self.remeasure_run(chat, key.message);
+        self.remeasure_message(chat, key.message);
         self.benchmark_command_event(chat, "started", serde_json::Value::Null);
         cx.notify();
-    }
-
-    /// A row outside the viewport keeps its old height until told otherwise.
-    fn remeasure_run(&mut self, chat: Uuid, message: Uuid) {
-        let Some(state) = self.states.get_mut(&chat) else {
-            return;
-        };
-        if let Some(index) = state.messages.iter().position(|m| m.id == message) {
-            state.list.remeasure_items(index..index + 1);
-            if state.follow {
-                state.list.scroll_to(ListOffset {
-                    item_ix: state.messages.len(),
-                    offset_in_item: px(0.),
-                });
-            }
-        }
     }
 
     /// Change a run, and remeasure its row if the panel's height changed.
@@ -357,7 +325,7 @@ impl ChatsView {
         let before = run.shape();
         let result = change(run);
         if run.shape() != before {
-            self.remeasure_run(chat, key.message);
+            self.remeasure_message(chat, key.message);
         }
         Some(result)
     }
@@ -414,12 +382,7 @@ impl ChatsView {
                 if send {
                     self.send_result(chat, key, cx);
                 }
-                // The transcript of a closed chat was kept only for the running command.
-                if !self.session.open_tabs.contains(&chat.to_string())
-                    && self.management != Some(ManagementView::Archive(Some(chat)))
-                {
-                    self.release_transcript(chat, cx);
-                }
+                self.release_transcript(chat, cx);
             }
         }
     }
@@ -624,7 +587,7 @@ impl ChatsView {
         &mut self,
         chat: Uuid,
         message: Uuid,
-        shown: &[(usize, RunBlock)],
+        shown: &[RunBlock],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -637,7 +600,7 @@ impl ChatsView {
             .filter(|(key, run)| {
                 key.message == message
                     && (run.running() || run.sendable())
-                    && !shown.iter().any(|(_, block)| block.candidate.key == **key)
+                    && !shown.iter().any(|block| block.candidate.key == **key)
             })
             .map(|(key, run)| {
                 let block = RunBlock {

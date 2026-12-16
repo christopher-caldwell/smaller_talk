@@ -48,6 +48,40 @@ impl SettingsWrites for SqliteChatStore {
 }
 #[async_trait]
 impl DisplayQueries for SqliteChatStore {
+    async fn final_answer(
+        &self,
+        chat: Uuid,
+        message: Uuid,
+    ) -> Result<Option<String>, PersistenceError> {
+        let chat = chat.to_string();
+        let message = message.to_string();
+        sqlx::query_file_scalar!("src/settings/sql/final_answer.sql", chat, message)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(PersistenceError::new)
+    }
+    async fn variant_text(
+        &self,
+        message: Uuid,
+        hash: &str,
+        provider: Provider,
+        model: &str,
+        version: i64,
+    ) -> Result<Option<String>, PersistenceError> {
+        let message = message.to_string();
+        let provider = provider.key();
+        sqlx::query_file_scalar!(
+            "src/settings/sql/variant_text.sql",
+            message,
+            hash,
+            provider,
+            model,
+            version
+        )
+        .fetch_optional(self.pool())
+        .await
+        .map_err(PersistenceError::new)
+    }
     async fn final_answers(&self, chat: Uuid) -> Result<Vec<FinalAnswer>, PersistenceError> {
         let chat = chat.to_string();
         sqlx::query_file_as!(FinalAnswerRow, "src/settings/sql/final_answers.sql", chat)

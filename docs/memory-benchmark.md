@@ -37,6 +37,14 @@ No typing or clicking is required. The command:
    completed view frame, execution process cleanup, and clean app shutdown.
    Only windows/processes created by this runner are closed.
 
+Stay on a desktop space while the benchmark runs. macOS can stop drawing a
+covered window, so the runner keeps the benchmark above other windows. It
+cannot reach another app’s full-screen space.
+
+The playback server exits after one turn. Live Codex normally stays warm for
+two minutes. The runner waits up to `--timeout` (180 seconds by default) for
+the server to exit before sampling memory after the turn.
+
 Results are written under `.dev/memory-bench/<timestamp>-suite/`. Open `report.md`
 for the suite summary or `suite.json` for individual attempts and metrics. Every
 trial retains its database, binary hash, `app-events.jsonl`, `completion.json`,
@@ -102,6 +110,10 @@ initialization, UI ready, submission, execution start, first content, execution
 finish, and a GPUI post-frame callback. That callback proves the view frame ran;
 it is not an assertion about every displayed pixel or UI accessibility.
 
+Each benchmark close logs `tab_closed` in `app-events.jsonl`. Its `transcript_bytes`
+and `answer_cache_bytes` count message bodies and cached original answers across
+the window. Investigate steady growth with the same tabs open and all work idle.
+
 Automated runs read `ri_phys_footprint` with `libproc` without suspending the app.
 Reports keep per-process footprint and RSS separate. Footprint totals sum process
 accounting; they are **not deduplicated physical memory for the group**. Failed
@@ -165,10 +177,6 @@ runs add at most 8 MiB, and closing the reply's tab after the runs returns to wi
 The app's idle footprint is bimodal, about 55 MiB apart, so either check can be moved
 by that alone. `footprint` and `vmmap` list the Rust allocator's pages as
 `IOAccelerator`, whose memory tag mimalloc uses by default.
-
-macOS draws no frames for a covered window and the scenario waits for them, so it
-keeps the benchmark window above other apps' windows. This cannot reach another
-app's full-screen space: stay on a desktop space while it runs.
 
 ## Original interactive workflow
 

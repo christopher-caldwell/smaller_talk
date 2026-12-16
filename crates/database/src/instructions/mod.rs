@@ -1,6 +1,7 @@
 use crate::{
     SqliteChatStore,
-    workspace::{insert_transactional_message, save_turn_record},
+    chats::insert_message,
+    workspace::{save_attachments, save_turn_record},
 };
 use async_trait::async_trait;
 use smaller_talk_application::*;
@@ -75,8 +76,8 @@ impl TurnStartWrites for SqliteChatStore {
     async fn record_turn_start(&self, input: RecordTurnStart) -> Result<Message, PersistenceError> {
         let mut tx = self.pool().begin().await.map_err(PersistenceError::new)?;
         let user = if input.insert_user {
-            insert_transactional_message(
-                &mut tx,
+            insert_message(
+                &mut *tx,
                 NewMessage {
                     id: input.user.id,
                     chat_id: input.user.chat_id,
@@ -89,21 +90,7 @@ impl TurnStartWrites for SqliteChatStore {
         } else {
             input.user
         };
-        let message = user.id.to_string();
-        for attachment in input.attachments {
-            let payload = serde_json::to_string(&attachment).map_err(PersistenceError::new)?;
-            let path = attachment.path.to_string_lossy().into_owned();
-            sqlx::query_file!(
-                "src/workspace/sql/save_attachment.sql",
-                attachment.id,
-                message,
-                path,
-                payload
-            )
-            .execute(&mut *tx)
-            .await
-            .map_err(PersistenceError::new)?;
-        }
+        save_attachments(&mut tx, user.id, &input.attachments).await?;
         if input.insert_user {
             crate::skills::save(&mut tx, user.id, &input.skills).await?;
         }

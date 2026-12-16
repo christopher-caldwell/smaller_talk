@@ -407,7 +407,7 @@ impl WebHost {
     }
 
     /// Keep only the listed page marks, with their fixed numbers: `(mark id, number)`.
-    pub fn sync_marks(&self, keep: &[(String, usize)], next: usize) {
+    pub fn sync_marks(&self, keep: &[(&str, usize)], next: usize) {
         let keep = serde_json::to_string(keep).unwrap_or_else(|_| "[]".into());
         self.evaluate(format!(
             "window.__smallerTalkAnnotate && window.__smallerTalkAnnotate.sync({keep}, {next})"

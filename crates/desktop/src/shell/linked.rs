@@ -2,39 +2,37 @@
 //! summary of what its children are doing, and the "Started by" line in a child.
 use super::*;
 
-/// A sidebar entry: the chat, and whether it is listed under its parent.
-pub(crate) struct ListedChat {
-    pub chat: Chat,
-    pub nested: bool,
-}
-
-/// `chats` in their sidebar order, with each linked chat moved directly under its parent.
-/// A chat is nested only when its parent is in the same list (the same group, not archived);
-/// otherwise it keeps its own place, un-nested.
-pub(crate) fn nest(chats: Vec<Chat>, parents: &HashMap<Uuid, Uuid>) -> Vec<ListedChat> {
-    let present: HashSet<Uuid> = chats.iter().map(|c| c.id).collect();
-    let nested = |chat: &Chat| {
-        parents
-            .get(&chat.id)
-            .is_some_and(|parent| *parent != chat.id && present.contains(parent))
-    };
-    let (children, top): (Vec<_>, Vec<_>) = chats.into_iter().partition(nested);
-    let mut listed = Vec::with_capacity(top.len() + children.len());
-    for chat in top {
-        let id = chat.id;
-        listed.push(ListedChat {
-            chat,
-            nested: false,
-        });
-        listed.extend(
-            children
-                .iter()
-                .filter(|child| parents.get(&child.id) == Some(&id))
-                .map(|child| ListedChat {
-                    chat: child.clone(),
-                    nested: true,
-                }),
-        );
+/// Keep sidebar order, moving children below parents in the same visible group.
+/// Indices refer to the shell's chat list for this render only.
+pub(super) fn nest(
+    group: Vec<usize>,
+    chats: &[Chat],
+    parents: &HashMap<Uuid, Uuid>,
+) -> Vec<(usize, bool)> {
+    if parents.is_empty() {
+        return group.into_iter().map(|i| (i, false)).collect();
+    }
+    let present: HashSet<_> = group.iter().map(|&i| chats[i].id).collect();
+    let mut children = HashMap::<Uuid, Vec<usize>>::new();
+    let mut listed = Vec::with_capacity(group.len());
+    let mut top = Vec::new();
+    for i in group {
+        let id = chats[i].id;
+        if let Some(&parent) = parents.get(&id)
+            && parent != id
+            && present.contains(&parent)
+        {
+            children.entry(parent).or_default().push(i);
+        } else {
+            top.push(i);
+        }
+    }
+    for i in top {
+        let id = chats[i].id;
+        listed.push((i, false));
+        if let Some(group) = children.remove(&id) {
+            listed.extend(group.into_iter().map(|child| (child, true)));
+        }
     }
     listed
 }
@@ -60,6 +58,9 @@ pub(crate) fn children_caption(activities: &[Activity]) -> Option<(String, bool)
 impl ChatsView {
     /// What a chat's turn is doing now, whether or not the chat has a view.
     pub(crate) fn chat_activity(&self, id: Uuid) -> Option<Activity> {
+        if self.offers.contains_key(&id) {
+            return Some(Activity::Waiting);
+        }
         match self.states.get(&id) {
             Some(s) => match s.activity {
                 Some(a) if s.pending.is_none() || a == Activity::Waiting => Some(a),
@@ -155,17 +156,10 @@ mod tests {
         }
     }
 
-    fn order(listed: &[ListedChat]) -> Vec<(u128, bool)> {
-        listed
-            .iter()
-            .map(|l| (l.chat.id.as_u128(), l.nested))
-            .collect()
-    }
-
     #[test]
     fn children_follow_their_parent_and_orphans_keep_their_place() {
         // Newest first: the children were started after their parent.
-        let chats = vec![chat(5), chat(4), chat(3), chat(2), chat(1)];
+        let chats = [5, 9, 4, 3, 2, 1].map(chat);
         let parents = HashMap::from([
             (Uuid::from_u128(5), Uuid::from_u128(2)),
             (Uuid::from_u128(4), Uuid::from_u128(2)),
@@ -173,8 +167,8 @@ mod tests {
             (Uuid::from_u128(3), Uuid::from_u128(9)),
         ]);
         assert_eq!(
-            order(&nest(chats, &parents)),
-            [(3, false), (2, false), (5, true), (4, true), (1, false)]
+            nest(vec![0, 2, 3, 4, 5], &chats, &parents),
+            [(3, false), (4, false), (0, true), (2, true), (5, false)]
         );
     }
 
@@ -182,8 +176,8 @@ mod tests {
     fn without_links_the_order_is_unchanged() {
         let chats = vec![chat(2), chat(1)];
         assert_eq!(
-            order(&nest(chats, &HashMap::new())),
-            [(2, false), (1, false)]
+            nest(vec![0, 1], &chats, &HashMap::new()),
+            [(0, false), (1, false)]
         );
     }
 

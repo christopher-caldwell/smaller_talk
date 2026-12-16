@@ -49,7 +49,8 @@ async fn instructions_for(services: &Services, caller: Uuid) -> Option<&'static 
 }
 
 /// The names of the tools this server offers, for diagnostics: only these are ever recorded.
-const LINK_TOOLS: [&str; 4] = [
+const LINK_TOOLS: [&str; 5] = [
+    "ask_chat",
     "start_chat",
     "send_message",
     "list_linked_chats",
@@ -67,24 +68,25 @@ const SCHEDULE_TOOLS: [&str; 6] = [
 
 /// The reply to one JSON-RPC message, or `None` for a notification or a response.
 pub(super) async fn answer(services: &Services, caller: Uuid, message: &Value) -> Option<Value> {
-    let id = message.get("id")?.clone();
+    let id = message.get("id")?;
     let method = message.get("method")?.as_str().unwrap_or_default();
-    let params = message.get("params").cloned().unwrap_or(Value::Null);
-    let result = match method {
+    let params = &message["params"];
+    let mut reply = json!({ "jsonrpc": "2.0", "id": id });
+    match method {
         "initialize" => {
-            let mut reply = initialize(&params);
+            let mut init = initialize(params);
             let instructions = instructions_for(services, caller).await;
             if let Some(text) = instructions {
-                reply["instructions"] = json!(text);
+                init["instructions"] = json!(text);
             }
             DiagnosticEvent::new("app_mcp", "initialize")
                 .chat(caller)
-                .fact("protocol", reply["protocolVersion"].clone())
+                .fact("protocol", init["protocolVersion"].clone())
                 .fact("instructions", instructions.is_some())
                 .record();
-            Ok(reply)
+            reply["result"] = init;
         }
-        "ping" => Ok(json!({})),
+        "ping" => reply["result"] = json!({}),
         "tools/list" => {
             let listed = list(services, caller).await;
             let event = DiagnosticEvent::new("app_mcp", "tools_list").chat(caller);
@@ -102,16 +104,17 @@ pub(super) async fn answer(services: &Services, caller: Uuid, message: &Value) -
                 Err(_) => event.fact("failed", true),
             }
             .record();
-            listed
-                .map(|tools| json!({ "tools": tools }))
-                .map_err(|error| (-32603, error))
+            match listed {
+                Ok(tools) => reply["result"]["tools"] = Value::Array(tools),
+                Err(error) => reply["error"] = json!({ "code": -32603, "message": error }),
+            }
         }
         "tools/call" => {
-            let reply = call(services, caller, &params).await;
+            let result = call(services, caller, params).await;
             // Only a name this server offers is recorded: never the arguments or the reply.
             let name = params["name"].as_str().unwrap_or_default();
             let known = LINK_TOOLS.contains(&name) || SCHEDULE_TOOLS.contains(&name);
-            let failed = reply["isError"] == true;
+            let failed = result["isError"] == true;
             let mut event = DiagnosticEvent::new("app_mcp", "tool_call")
                 .chat(caller)
                 .fact("tool", if known { name } else { "unknown" })
@@ -119,20 +122,18 @@ pub(super) async fn answer(services: &Services, caller: Uuid, message: &Value) -
             if failed {
                 event = event.fact(
                     "reason",
-                    refusal_reason(reply["content"][0]["text"].as_str().unwrap_or_default()),
+                    refusal_reason(result["content"][0]["text"].as_str().unwrap_or_default()),
                 );
             }
             event.record();
-            Ok(reply)
+            reply["result"] = result;
         }
-        _ => Err((-32601, format!("Method not found: {method}"))),
-    };
-    Some(match result {
-        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-        Err((code, message)) => {
-            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+        _ => {
+            reply["error"] =
+                json!({ "code": -32601, "message": format!("Method not found: {method}") })
         }
-    })
+    }
+    Some(reply)
 }
 
 /// A fixed label for why a call failed. The refusal text can quote ids and titles, so only the
@@ -174,7 +175,7 @@ fn initialize(params: &Value) -> Value {
     })
 }
 
-pub(super) fn definitions(child: bool) -> Vec<Value> {
+fn definitions(child: bool) -> Vec<Value> {
     let chat_id = json!({
         "type": "string",
         "description": "The id of a linked chat, from start_chat, list_linked_chats or a note."
@@ -236,6 +237,22 @@ pub(super) fn definitions(child: bool) -> Vec<Value> {
     tools
 }
 
+fn ask_definition() -> Value {
+    json!({
+        "name": "ask_chat",
+        "description": "Ask one of the user's existing chats a question, when the user names that chat. Write the question so it stands on its own: that chat cannot see this conversation. The user checks the destination and wording first, so the call can take minutes. Then end your turn: the chat's answer arrives here as a new message, for you to explain to the user.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": { "type": "string", "description": "The chat's exact title, as the user gave it." },
+                "question": { "type": "string", "description": "The question, complete on its own." }
+            },
+            "required": ["title", "question"],
+            "additionalProperties": false
+        }
+    })
+}
+
 /// The tools the caller is offered now, by setting and by what kind of chat it is.
 async fn list(services: &Services, caller: Uuid) -> Result<Vec<Value>, String> {
     let mut tools = Vec::new();
@@ -247,6 +264,13 @@ async fn list(services: &Services, caller: Uuid) -> Result<Vec<Value>, String> {
             .await
             .map_err(|e| e.to_string())?;
         tools.extend(definitions(child));
+        if !links
+            .is_scheduled_run(caller)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            tools.push(ask_definition());
+        }
     }
     if let Some(schedules) = &services.schedules {
         match schedules.access(caller).await.map_err(|e| e.to_string())? {
@@ -258,7 +282,16 @@ async fn list(services: &Services, caller: Uuid) -> Result<Vec<Value>, String> {
     Ok(tools)
 }
 
-pub(super) fn schedule_definitions(changes: bool) -> Vec<Value> {
+fn schedule_definitions(changes: bool) -> Vec<Value> {
+    let mut tools = vec![json!({
+        "name": "list_schedules",
+        "description": "List the user's scheduled tasks: saved prompts Smaller Talk runs as new chats on a cadence while the app is open. Each has its id, title, prompt, repeat, whether it is on, its next run, folder, model, permissions and its last run's outcome.",
+        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+        "annotations": { "readOnlyHint": true }
+    })];
+    if !changes {
+        return tools;
+    }
     let schedule_id = json!({
         "type": "string",
         "description": "The id of a schedule, from list_schedules or create_schedule."
@@ -314,51 +347,43 @@ pub(super) fn schedule_definitions(changes: bool) -> Vec<Value> {
         "additionalProperties": false
     });
     let asks = "The user is asked to approve it in this chat first, so the call can take minutes; it says whether they approved.";
-    let mut tools = vec![json!({
-        "name": "list_schedules",
-        "description": "List the user's scheduled tasks: saved prompts Smaller Talk runs as new chats on a cadence while the app is open. Each has its id, title, prompt, repeat, whether it is on, its next run, folder, model, permissions and its last run's outcome.",
-        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
-        "annotations": { "readOnlyHint": true }
-    })];
-    if changes {
-        tools.extend([
-            json!({
-                "_meta": always_load(),
-                "name": "create_schedule",
-                "description": format!("Save a prompt that Smaller Talk runs as a new chat on a cadence, in local time, while the app is open. Missed runs are not caught up. Runs work in this chat's folder with this chat's permission mode; provider, model and effort default to this chat's. The schedule starts on. {asks}"),
-                "inputSchema": create
-            }),
-            json!({
-                "name": "update_schedule",
-                "description": format!("Change a schedule. Give only what changes; the rest is kept. {asks}"),
-                "inputSchema": fields(&["schedule_id"])
-            }),
-            json!({
-                "name": "set_schedule_enabled",
-                "description": format!("Turn a schedule on or off. An off schedule keeps its settings and does not run. {asks}"),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "schedule_id": schedule_id,
-                        "enabled": { "type": "boolean" }
-                    },
-                    "required": ["schedule_id", "enabled"],
-                    "additionalProperties": false
-                }
-            }),
-            json!({
-                "name": "delete_schedule",
-                "description": format!("Delete a schedule and its run history. The chats its runs made are kept. {asks}"),
-                "inputSchema": id_only.clone(),
-                "annotations": { "destructiveHint": true }
-            }),
-            json!({
-                "name": "run_schedule_now",
-                "description": format!("Start a run of a schedule now, as a new chat, outside its cadence. Its next timed run is unchanged. {asks}"),
-                "inputSchema": id_only
-            }),
-        ]);
-    }
+    tools.extend([
+        json!({
+            "_meta": always_load(),
+            "name": "create_schedule",
+            "description": format!("Save a prompt that Smaller Talk runs as a new chat on a cadence, in local time, while the app is open. Missed runs are not caught up. Runs work in this chat's folder with this chat's permission mode; provider, model and effort default to this chat's. The schedule starts on. {asks}"),
+            "inputSchema": create
+        }),
+        json!({
+            "name": "update_schedule",
+            "description": format!("Change a schedule. Give only what changes; the rest is kept. {asks}"),
+            "inputSchema": fields(&["schedule_id"])
+        }),
+        json!({
+            "name": "set_schedule_enabled",
+            "description": format!("Turn a schedule on or off. An off schedule keeps its settings and does not run. {asks}"),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "schedule_id": schedule_id,
+                    "enabled": { "type": "boolean" }
+                },
+                "required": ["schedule_id", "enabled"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "delete_schedule",
+            "description": format!("Delete a schedule and its run history. The chats its runs made are kept. {asks}"),
+            "inputSchema": id_only,
+            "annotations": { "destructiveHint": true }
+        }),
+        json!({
+            "name": "run_schedule_now",
+            "description": format!("Start a run of a schedule now, as a new chat, outside its cadence. Its next timed run is unchanged. {asks}"),
+            "inputSchema": id_only
+        }),
+    ]);
     tools
 }
 
@@ -409,7 +434,7 @@ fn schedule_id(arguments: &Value) -> Result<Uuid, String> {
 }
 
 /// A `repeat` object as a cadence. Values out of range are left for the cadence's own check.
-pub(super) fn cadence(repeat: &Value) -> Result<Cadence, String> {
+fn cadence(repeat: &Value) -> Result<Cadence, String> {
     if !repeat.is_object() {
         return Err("repeat must be an object with a kind.".into());
     }
@@ -631,7 +656,7 @@ async fn call(services: &Services, caller: Uuid, params: &Value) -> Value {
 }
 
 async fn run(
-    service: &LinkedChatService,
+    service: &Arc<LinkedChatService>,
     caller: Uuid,
     name: &str,
     arguments: &Value,
@@ -639,14 +664,7 @@ async fn run(
     let failed = |error: LinkedChatError| error.to_string();
     match name {
         "start_chat" => {
-            let provider = match string(arguments, "provider")?.as_deref() {
-                None => None,
-                Some("claude") => Some(Provider::Claude),
-                Some("codex") => Some(Provider::Codex),
-                Some(other) => {
-                    return Err(format!("Unknown provider {other:?}: use claude or codex."));
-                }
-            };
+            let provider = provider(arguments)?;
             let started = service
                 .start_chat(
                     caller,
@@ -665,6 +683,19 @@ async fn run(
                 started.chat.title,
                 started.chat.id,
                 started.preferences.execution.provider.label()
+            ))
+        }
+        "ask_chat" => {
+            let title = service
+                .ask_chat(
+                    caller,
+                    &required(arguments, "title")?,
+                    &required(arguments, "question")?,
+                )
+                .await
+                .map_err(failed)?;
+            Ok(format!(
+                "A card asking the user to send your question to chat \"{title}\" is now shown. It stays until they answer, which may be much later. Do not say the question was sent: it is sent only if they approve, and then the answer arrives here as a new message. Tell the user it is waiting for their approval, end your turn, and do not wait or poll."
             ))
         }
         "send_message" => {

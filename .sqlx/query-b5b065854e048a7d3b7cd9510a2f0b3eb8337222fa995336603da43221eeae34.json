@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "-- Steering inputs belong to this turn. The first unrelated user message starts the next.\nWITH inputs AS (SELECT value FROM json_each(?1)),\nfirst_input AS (\n    SELECT created_at, id FROM messages WHERE chat_id = ?2 AND id IN inputs\n    ORDER BY created_at, id LIMIT 1\n),\nnext_turn AS (\n    SELECT created_at, id FROM messages\n    WHERE chat_id = ?2 AND role = 'user' AND id NOT IN inputs\n      AND (created_at, id) > (SELECT * FROM first_input)\n    ORDER BY created_at, id LIMIT 1\n)\nSELECT COALESCE(f.text, m.body) AS \"answer!: String\"\nFROM messages m LEFT JOIN final_answers f ON f.message_id = m.id\nWHERE m.chat_id = ?2 AND m.role = 'assistant'\n  AND (m.created_at, m.id) > (SELECT * FROM first_input)\n  AND (NOT EXISTS (SELECT 1 FROM next_turn) OR (m.created_at, m.id) < (SELECT * FROM next_turn))\nORDER BY m.created_at DESC, m.id DESC LIMIT 1\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "answer!: String",
+        "ordinal": 0,
+        "type_info": "Null"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "b5b065854e048a7d3b7cd9510a2f0b3eb8337222fa995336603da43221eeae34"
+}

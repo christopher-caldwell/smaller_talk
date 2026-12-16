@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT chat_id AS \"chat_id!\" FROM schedule_runs\nWHERE schedule_id = ? AND chat_id IS NOT NULL\nORDER BY COALESCE(started_at, due_at) DESC, rowid DESC\nLIMIT -1 OFFSET ?\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id!",
+        "ordinal": 0,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "072043bcdfd2dc71dce5b485e3574b41b4f95a64ba8cd409d1e65284a8b985e2"
+}

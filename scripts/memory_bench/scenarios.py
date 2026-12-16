@@ -285,7 +285,7 @@ def trial(base: Path, binary: Path, kind: str, args, prompt: str, response: str,
                 "viewport": "1120x780 logical window content; display scale inherited",
                 "launch_definition": "fresh process and database; OS caches not flushed"}
     write_json(base / "workload.json", workload)
-    write_json(base / "benchmark.json", {"protocol": PROTOCOL})
+    write_json(base / "benchmark.json", {"protocol": PROTOCOL, "keep_window_visible": True})
     result = {"kind": kind, "build": build, "pair": pair, "directory": str(base),
               "outcome": "incomplete", "binary_sha256": file_sha256(binary)}
     capture = None
@@ -318,7 +318,8 @@ def trial(base: Path, binary: Path, kind: str, args, prompt: str, response: str,
         capture.mark("work", "Automated submission through the normal UI send handler")
         events.send("send")
         completion = events.wait("rendered_complete", args.timeout)
-        await_backend_exit(capture, events)
+        # Live Codex and older builds can keep the process for two minutes.
+        await_backend_exit(capture, events, args.timeout)
         submitted = next(e for e in events.events if e["event"] == "submitted")
         result["submit_to_frame_complete_s"] = completion["elapsed_s"] - submitted["elapsed_s"]
         capture.mark("post", "Completed frame and owned execution process cleanup verified")
@@ -430,6 +431,11 @@ def trial_metrics(report: dict) -> dict:
                 if values:
                     metrics[f"{phase['name']}.{role}_{prefix}_median_mib"] = values["median"] / 1024
                     metrics[f"{phase['name']}.{role}_{prefix}_sampled_max_mib"] = values["sampled_max"] / 1024
+    # Different launches can peak on different cycles.
+    peaks = [value for key, value in metrics.items()
+             if key.startswith("history-") and key.endswith(".app_footprint_sampled_max_mib")]
+    if peaks:
+        metrics["history.app_footprint_sampled_max_mib"] = max(peaks)
     return metrics
 
 
@@ -503,9 +509,7 @@ def suite_report(base: Path, trials: list[dict], args, metadata: dict):
             metrics = group["metrics"]
             def value(key):
                 return f"{metrics[key]['median_across_runs']:.2f}" if key in metrics else "unavailable"
-            peaks = [data["median_across_runs"] for key, data in metrics.items()
-                     if key.startswith("history-") and key.endswith("app_footprint_sampled_max_mib")]
-            peak = f"{max(peaks):.2f}" if peaks else "unavailable"
+            peak = value("history.app_footprint_sampled_max_mib")
             lines.append(f"| {name.split('/')[1]} | {value('closed-baseline.app_footprint_median_mib')} | {peak} | "
                          f"{value('retained-1.app_footprint_median_mib')} | {value(f'retained-{args.cycles}.app_footprint_median_mib')} |")
     lines.extend(["", "The group table is the median of independent run summaries. Each run's app/helper breakdown, raw samples, semantic events, verified output, and cleanup evidence are retained.", "",

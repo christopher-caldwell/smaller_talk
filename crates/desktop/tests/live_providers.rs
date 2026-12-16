@@ -481,6 +481,7 @@ async fn linked_world(provider: Provider, model_variable: &str) -> LinkedWorld {
         ),
     );
     let server = LinkedChatServer::new();
+    let approvals = Arc::new(AppApprovals::default());
     let conversation = Arc::new(
         ConversationService::new(
             db.clone(),
@@ -492,6 +493,7 @@ async fn linked_world(provider: Provider, model_variable: &str) -> LinkedWorld {
         )
         .with_workspace(db.clone(), db.clone())
         .with_settings(db.clone())
+        .with_app_approvals(approvals.clone())
         .with_linked_chats(Arc::new(server.clone())),
     );
     let (output, _queue_events) = mpsc::unbounded_channel();
@@ -509,10 +511,9 @@ async fn linked_world(provider: Provider, model_variable: &str) -> LinkedWorld {
     server.attach(Arc::new(LinkedChatService::new(
         LinkedChatPorts {
             chats: db.clone(),
-            messages: db.clone(),
+            approvals,
             workspace: db.clone(),
             settings: db.clone(),
-            display: db.clone(),
             queue_queries: db.clone(),
             store: db.clone(),
             conversation: conversation.clone(),

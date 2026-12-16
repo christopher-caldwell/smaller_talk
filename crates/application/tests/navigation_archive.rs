@@ -1,14 +1,10 @@
+mod sqlite;
 use smaller_talk_application::*;
 use smaller_talk_database::*;
 use smaller_talk_domain::*;
 use std::sync::Arc;
 use uuid::Uuid;
 
-async fn database(path: &std::path::Path) -> Arc<SqliteChatStore> {
-    create_empty_database(path).await.unwrap();
-    migrate_existing(path).await.unwrap();
-    Arc::new(SqliteChatStore::new(open_existing(path).await.unwrap()))
-}
 async fn message(db: &SqliteChatStore, id: Uuid, body: &str, time: i64) -> Message {
     db.append_message(NewMessage {
         id: Uuid::new_v4(),
@@ -25,7 +21,7 @@ async fn message(db: &SqliteChatStore, id: Uuid, body: &str, time: i64) -> Messa
 async fn archive_preserves_history_binding_draft_attachments_and_reopens() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("chats.sqlite3");
-    let db = database(&path).await;
+    let db = sqlite::store(&path).await;
     let chats = ChatService::new(db.clone(), db.clone());
     let chat = chats.create_empty_chat().await.unwrap();
     let binding = ExecutionBinding {
@@ -105,7 +101,7 @@ async fn archive_preserves_history_binding_draft_attachments_and_reopens() {
 #[tokio::test]
 async fn archive_rechecks_queue_and_running_turn_and_failed_write_does_not_archive() {
     let temp = tempfile::tempdir().unwrap();
-    let db = database(&temp.path().join("chats.sqlite3")).await;
+    let db = sqlite::store(&temp.path().join("chats.sqlite3")).await;
     let chats = ChatService::new(db.clone(), db.clone());
     let chat = chats.create_empty_chat().await.unwrap();
     let entry = QueuedMessage {
@@ -165,7 +161,7 @@ async fn archive_rechecks_queue_and_running_turn_and_failed_write_does_not_archi
 #[tokio::test]
 async fn project_filters_apply_before_limit_and_activity_excludes_archive() {
     let temp = tempfile::tempdir().unwrap();
-    let db = database(&temp.path().join("chats.sqlite3")).await;
+    let db = sqlite::store(&temp.path().join("chats.sqlite3")).await;
     let chats = ChatService::new(db.clone(), db.clone());
     let hidden = Project {
         id: Uuid::new_v4(),
@@ -248,7 +244,7 @@ async fn project_filters_apply_before_limit_and_activity_excludes_archive() {
 async fn navigation_preferences_round_trip_and_legacy_json_defaults() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("chats.sqlite3");
-    let db = database(&path).await;
+    let db = sqlite::store(&path).await;
     let project = Uuid::new_v4();
     let session = SessionState {
         navigation: NavigationPreferences {

@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT f.text FROM final_answers f JOIN messages m ON m.id = f.message_id\nWHERE m.chat_id = ? AND f.message_id = ?\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "text",
+        "ordinal": 0,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "59dfb4813734f03a53eb4e89bfc2f8cd099c88274f84802e87a649a48f17a900"
+}

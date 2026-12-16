@@ -187,7 +187,7 @@ def trial(base: Path, binary: Path, args, prompt: str, response: str, build: str
                 "viewport": "1120x780 logical window content; display scale inherited",
                 "launch_definition": "fresh process and database; browser setting on; OS caches not flushed"}
     write_json(base / "workload.json", workload)
-    write_json(base / "benchmark.json", {"protocol": 1})
+    write_json(base / "benchmark.json", {"protocol": 1, "keep_window_visible": True})
     result = {"kind": "browser", "build": build, "pair": 0, "directory": str(base),
               "outcome": "incomplete", "binary_sha256": file_sha256(binary)}
     capture = events = app = None

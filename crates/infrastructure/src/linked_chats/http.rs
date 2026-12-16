@@ -250,29 +250,24 @@ async fn handle(request: Request, caller: Uuid, inner: &Inner) -> Response {
             }));
         }
     };
+    drop(request); // An approval may take minutes. Release the raw body before waiting.
     let services = tools::Services {
         links: inner.service.get().cloned(),
         schedules: inner.schedules.get().cloned(),
     };
-    let replies: Vec<Value> = match &message {
+    let reply = match message {
         Value::Array(batch) => {
             let mut replies = Vec::new();
             for message in batch {
-                if let Some(reply) = tools::answer(&services, caller, message).await {
+                if let Some(reply) = tools::answer(&services, caller, &message).await {
                     replies.push(reply);
                 }
             }
-            if replies.is_empty() {
-                return Response::status(202, "Accepted");
-            }
-            return Response::json(&Value::Array(replies));
+            (!replies.is_empty()).then_some(Value::Array(replies))
         }
-        message => tools::answer(&services, caller, message)
-            .await
-            .into_iter()
-            .collect(),
+        message => tools::answer(&services, caller, &message).await,
     };
-    match replies.into_iter().next() {
+    match reply {
         Some(reply) => Response::json(&reply),
         // Notifications and responses get no body.
         None => Response::status(202, "Accepted"),

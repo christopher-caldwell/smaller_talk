@@ -67,9 +67,11 @@ impl MessageSelection {
 
 /// The nearest grapheme boundary at or before `byte`.
 pub fn boundary(text: &str, byte: usize) -> usize {
+    if byte == 0 || byte >= text.len() {
+        return byte.min(text.len());
+    }
     text.grapheme_indices(true)
         .map(|(i, _)| i)
-        .chain(std::iter::once(text.len()))
         .take_while(|i| *i <= byte)
         .last()
         .unwrap_or(0)

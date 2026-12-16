@@ -8,7 +8,7 @@ use smaller_talk_application::{
 };
 use smaller_talk_domain::*;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{ChildStdin, ChildStdout, Command},
     sync::mpsc,
     time::{Instant, sleep_until, timeout, timeout_at},
@@ -23,7 +23,7 @@ mod delegation;
 mod session;
 
 pub(crate) use session::CodexSessions;
-use session::{CodexProcess, CommandWatch, ConnectorStartup};
+use session::{CodexProcess, ConnectorStartup, ProcessWatch};
 
 const TURN_INACTIVITY_LIMIT: Duration = Duration::from_secs(10 * 60);
 const TERMINAL_NOTIFICATION_GRACE: Duration = Duration::from_secs(2);
@@ -122,31 +122,14 @@ impl CodexAdapter {
             .stdout
             .take()
             .ok_or_else(|| ExecutionError::new("Codex app-server did not open stdout"))?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| ExecutionError::new("Codex app-server did not open stderr"))?;
         let chat = request.chat_id;
         let spawned_at = Instant::now();
-        DiagnosticEvent::new("codex", "process_spawned")
-            .chat(chat)
-            .fact("pid", child.id())
-            .fact("resumes_session", request.binding.is_some())
-            .record();
-        let tracking = child.id().map(|pid| self.sessions.track(pid));
-        // Drains stderr for the process's life; what it said is in the diagnostics. Its end
-        // is the process's, so it holds the tracking until then.
-        tokio::spawn(async move {
-            let _tracking = tracking;
-            let text = read_stderr(stderr).await;
-            let ended = DiagnosticEvent::new("codex", "process_ended")
+        self.sessions.live.watch(
+            &mut child,
+            DiagnosticEvent::new("codex", "process_spawned")
                 .chat(chat)
-                .fact("stderr_bytes", text.len());
-            match text.trim().is_empty() {
-                true => ended.record(),
-                false => ended.detail(text).record(),
-            }
-        });
+                .fact("resumes_session", request.binding.is_some()),
+        )?;
         let mut stdout = BufReader::new(stdout);
 
         send_request(
@@ -169,29 +152,33 @@ impl CodexAdapter {
         let _ = read_response(&mut stdout, &mut stdin, 1).await?;
         send_notification(&mut stdin, "initialized", json!({})).await?;
 
-        // A dedicated reader avoids cancelling read_line midway through a JSON frame. It is
-        // unbounded so a parked process never stalls on output nobody reads yet.
+        // A dedicated reader avoids cancelling read_line midway through a JSON frame.
+        // Track commands while parked, but discard frames that no turn will consume.
         let (frames, mut incoming) = mpsc::unbounded_channel();
-        let commands = std::sync::Arc::new(CommandWatch::default());
-        let watch = commands.clone();
+        let output = std::sync::Arc::new(ProcessWatch::default());
+        let watch = output.clone();
         tokio::spawn(async move {
             loop {
                 let frame = read_message(&mut stdout).await;
                 if let Ok(value) = &frame {
                     watch.observe(value);
+                    if watch.parked.load(std::sync::atomic::Ordering::Acquire) {
+                        continue;
+                    }
                 }
                 let failed = frame.is_err();
                 if frames.send(frame).is_err() || failed {
                     break;
                 }
             }
+            watch.closed.notify_one();
         });
 
         // A resumed thread reports its MCP servers before it answers, a new one just after.
         let mut connectors = ConnectorStartup::default();
         send_request(&mut stdin, 2, thread_method, thread_params).await?;
-        let thread_response = read_reply(&mut stdin, &mut incoming, 2, &mut connectors).await?;
-        let thread_id = thread_response
+        let thread_id = read_reply(&mut stdin, &mut incoming, 2, &mut connectors)
+            .await?
             .pointer("/thread/id")
             .and_then(Value::as_str)
             .ok_or_else(|| {
@@ -206,7 +193,7 @@ impl CodexAdapter {
             .fact("connectors_still_starting", connectors.starting())
             .record();
         Ok(CodexProcess::new(
-            child, stdin, incoming, thread_id, startup, commands, 3,
+            child, stdin, incoming, thread_id, startup, output, 3,
         ))
     }
 
@@ -216,11 +203,10 @@ impl CodexAdapter {
     ) -> Result<Vec<SkillDescriptor>, ExecutionError> {
         timeout(Duration::from_secs(25), async {
             let mut child = Command::new(&self.executable).args(["app-server", "--stdio"]).current_dir(workspace)
-                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).spawn()
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn()
                 .map_err(|e| ExecutionError::with_source("Could not start Codex skill discovery", e))?;
             let mut stdin = child.stdin.take().ok_or_else(|| ExecutionError::new("Codex stdin is unavailable"))?;
             let mut stdout = BufReader::new(child.stdout.take().ok_or_else(|| ExecutionError::new("Codex stdout is unavailable"))?);
-            if let Some(stderr) = child.stderr.take() { tokio::spawn(read_stderr(stderr)); }
             send_request(&mut stdin, 10, "initialize", json!({"clientInfo":{"name":CLIENT_NAME,"version":CLIENT_VERSION},"capabilities":{"experimentalApi":true}})).await?;
             read_response(&mut stdout, &mut stdin, 10).await?;
             send_notification(&mut stdin, "initialized", json!({})).await?;
@@ -249,12 +235,10 @@ impl CodexAdapter {
     async fn discover_models(&self) -> Result<ProviderCapabilities, ExecutionError> {
         timeout(Duration::from_secs(25), async {
             let mut child = Command::new(&self.executable).args(["app-server", "--stdio"])
-                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true)
                 .spawn().map_err(|e| ExecutionError::with_source("Could not start Codex. Install/sign in to Codex or set SMALLER_TALK_CODEX_BIN.", e))?;
             let mut stdin = child.stdin.take().ok_or_else(|| ExecutionError::new("Codex stdin is unavailable"))?;
             let mut stdout = BufReader::new(child.stdout.take().ok_or_else(|| ExecutionError::new("Codex stdout is unavailable"))?);
-            let stderr = child.stderr.take().ok_or_else(|| ExecutionError::new("Codex stderr is unavailable"))?;
-            let diagnostic = tokio::spawn(read_stderr(stderr));
             send_request(&mut stdin, 10, "initialize", json!({ "clientInfo": { "name": CLIENT_NAME, "title": CLIENT_TITLE, "version": CLIENT_VERSION }, "capabilities": { "experimentalApi": true } })).await?;
             read_response(&mut stdout, &mut stdin, 10).await?;
             send_notification(&mut stdin, "initialized", json!({})).await?;
@@ -280,7 +264,6 @@ impl CodexAdapter {
             }
             drop(stdin);
             if timeout(Duration::from_secs(2), child.wait()).await.is_err() { let _ = child.kill().await; let _ = child.wait().await; }
-            let _ = diagnostic.await;
             if models.is_empty() { return Err(ExecutionError::new("Codex returned no models. Check `codex login status` and your account access.")); }
             Ok(ProviderCapabilities { provider: Provider::Codex, models })
         }).await.map_err(|_| ExecutionError::new("Codex model discovery timed out. Check your CLI installation and sign-in."))?
@@ -412,11 +395,12 @@ impl CodexAdapter {
             mention.range.start += prefix;
             mention.range.end += prefix;
         }
-        let input = native_input(&text, &request.attachments, &skills)?;
+        let input = native_input(text, &request.attachments, &skills)?;
         let mut params = json!({
             "threadId": thread_id, "cwd": request.workspace,
-            "input": input, "model": request.settings.model, "effort": request.settings.effort,
+            "model": request.settings.model, "effort": request.settings.effort,
         });
+        params["input"] = Value::Array(input);
         if let Some(permissions) = &permissions {
             params["approvalPolicy"] = json!(permissions.approval);
             params["approvalsReviewer"] = json!(permissions.reviewer);
@@ -501,8 +485,10 @@ impl CodexAdapter {
                             let _ = command.result.send(SteerOutcome::Rejected(error.to_string())); continue;
                         }
                     }
-                    let input = native_input(&command.input.text_with_files(), &command.input.attachments, &command.input.skills)?;
-                    send_request(stdin, requests.steer, "turn/steer", json!({"threadId": thread_id, "expectedTurnId": turn_id, "input":input})).await?;
+                    let input = native_input(command.input.text_with_files(), &command.input.attachments, &command.input.skills)?;
+                    let mut params = json!({"threadId": thread_id, "expectedTurnId": turn_id});
+                    params["input"] = Value::Array(input);
+                    send_request(stdin, requests.steer, "turn/steer", params).await?;
                     pending_steer = Some(command);
                     continue;
                 }
@@ -726,20 +712,20 @@ impl CodexAdapter {
                     if params["threadId"].as_str() == Some(thread_id.as_str())
                         && let Some(delta) = params["delta"].as_str()
                     {
-                        let item_id = params["itemId"].as_str().unwrap_or("answer").to_owned();
-                        let is_new_item = !text_items.iter().any(|(key, _)| *key == item_id);
-                        let has_prior_text = text_items
-                            .iter()
-                            .any(|(key, text)| key != &item_id && !text.is_empty());
-                        if let Some((_, text)) =
-                            text_items.iter_mut().find(|(key, _)| *key == item_id)
+                        let item_id = params["itemId"].as_str().unwrap_or("answer");
+                        let snapshot = if let Some((_, text)) =
+                            text_items.iter_mut().find(|(key, _)| key == item_id)
                         {
                             text.push_str(delta);
+                            false
                         } else {
-                            text_items.push((item_id, delta.to_owned()));
-                        }
+                            let has_prior_text =
+                                text_items.iter().any(|(_, text)| !text.is_empty());
+                            text_items.push((item_id.to_owned(), delta.to_owned()));
+                            has_prior_text
+                        };
                         let _ = events.send(ExecutionEvent::Activity(Activity::Responding));
-                        let event = if is_new_item && has_prior_text {
+                        let event = if snapshot {
                             ExecutionEvent::TextSnapshot(
                                 text_items
                                     .iter()
@@ -960,11 +946,9 @@ async fn send_request(
     method: &str,
     params: Value,
 ) -> Result<(), ExecutionError> {
-    write_message(
-        stdin,
-        &json!({ "id": id, "method": method, "params": params }),
-    )
-    .await
+    let mut request = json!({ "id": id, "method": method });
+    request["params"] = params;
+    write_message(stdin, &request).await
 }
 
 async fn send_notification(
@@ -988,6 +972,24 @@ async fn write_message(stdin: &mut ChildStdin, message: &Value) -> Result<(), Ex
     })
 }
 
+async fn response_result(
+    stdin: &mut ChildStdin,
+    mut frame: Value,
+    id: u64,
+) -> Result<Option<Value>, ExecutionError> {
+    if frame.get("method").is_some() && frame.get("id").is_some() {
+        handle_server_request(stdin, &frame).await?;
+        return Ok(None);
+    }
+    if frame["id"] != id {
+        return Ok(None);
+    }
+    if frame.get("error").is_some() {
+        return Err(rpc_error(&frame));
+    }
+    Ok(Some(frame["result"].take()))
+}
+
 async fn read_response(
     stdout: &mut BufReader<ChildStdout>,
     stdin: &mut ChildStdin,
@@ -995,17 +997,9 @@ async fn read_response(
 ) -> Result<Value, ExecutionError> {
     loop {
         let value = read_message(stdout).await?;
-        if value.get("method").is_some() && value.get("id").is_some() {
-            handle_server_request(stdin, &value).await?;
-            continue;
+        if let Some(result) = response_result(stdin, value, id).await? {
+            return Ok(result);
         }
-        if value.get("id") != Some(&json!(id)) {
-            continue;
-        }
-        if value.get("error").is_some() {
-            return Err(rpc_error(&value));
-        }
-        return Ok(value.get("result").cloned().unwrap_or(Value::Null));
     }
 }
 
@@ -1022,17 +1016,9 @@ async fn read_reply(
             .await
             .ok_or_else(|| ExecutionError::new("Codex disconnected"))??;
         connectors.observe(&value);
-        if value.get("method").is_some() && value.get("id").is_some() {
-            handle_server_request(stdin, &value).await?;
-            continue;
+        if let Some(result) = response_result(stdin, value, id).await? {
+            return Ok(result);
         }
-        if value.get("id") != Some(&json!(id)) {
-            continue;
-        }
-        if value.get("error").is_some() {
-            return Err(rpc_error(&value));
-        }
-        return Ok(value.get("result").cloned().unwrap_or(Value::Null));
     }
 }
 
@@ -1312,38 +1298,15 @@ fn rpc_error(value: &Value) -> ExecutionError {
     ExecutionError::new(message.to_owned())
 }
 
-const STDERR_LIMIT: usize = 16 * 1024;
-
-pub(crate) async fn read_stderr(mut stderr: impl tokio::io::AsyncRead + Unpin) -> String {
-    let mut retained = Vec::with_capacity(STDERR_LIMIT);
-    let mut buffer = [0; 4096];
-    // Keep the pipe open and drain to EOF even after the diagnostic prefix is full.
-    while let Ok(count) = stderr.read(&mut buffer).await {
-        if count == 0 {
-            break;
-        }
-        let keep = count.min(STDERR_LIMIT - retained.len());
-        retained.extend_from_slice(&buffer[..keep]);
-    }
-    // Diagnostics can contain invalid UTF-8, or the limit can split a character.
-    let mut output = String::from_utf8_lossy(&retained).into_owned();
-    let mut end = output.len().min(STDERR_LIMIT);
-    while !output.is_char_boundary(end) {
-        end -= 1;
-    }
-    output.truncate(end);
-    output
-}
-
 fn native_input(
-    text: &str,
+    text: String,
     attachments: &[Attachment],
     skills: &[SkillMention],
 ) -> Result<Vec<Value>, ExecutionError> {
-    let mut input = vec![json!({"type":"text","text":text,"text_elements":[]})];
+    let mut input = vec![json!({"type":"text","text_elements":[]})];
     let mut seen = std::collections::HashSet::new();
     for mention in skills {
-        if !mention.matches(text) || mention.reference.provider != Provider::Codex {
+        if !mention.matches(&text) || mention.reference.provider != Provider::Codex {
             return Err(ExecutionError::new(
                 "The selected skill no longer matches the message",
             ));
@@ -1357,6 +1320,7 @@ fn native_input(
     for file in attachments.iter().filter(|a| a.is_image()) {
         input.push(json!({"type":"localImage","path":file.path}));
     }
+    input[0]["text"] = Value::String(text);
     Ok(input)
 }
 
@@ -1379,11 +1343,11 @@ mod tests {
             mention(8..15, "/two/SKILL.md"),
             mention(16..23, "/one/SKILL.md"),
         ];
-        let input = super::native_input("$review $review $review", &[], &skills).unwrap();
+        let input = super::native_input("$review $review $review".into(), &[], &skills).unwrap();
         assert_eq!(input.len(), 3);
         assert_eq!(input[1]["path"], "/one/SKILL.md");
         assert_eq!(input[2]["path"], "/two/SKILL.md");
-        assert!(super::native_input("changed", &[], &skills).is_err());
+        assert!(super::native_input("changed".into(), &[], &skills).is_err());
     }
 
     use std::{error::Error, path::PathBuf};
@@ -1410,44 +1374,6 @@ mod tests {
             prior_context: None,
             linked_chats: None,
         }
-    }
-
-    #[tokio::test]
-    async fn stderr_is_drained_past_the_retention_limit_without_breaking_the_child() {
-        let mut child = tokio::process::Command::new("python3")
-            .args([
-                "-c",
-                "import os; os.write(2, b'x' * (1024 * 1024)); print('finished')",
-            ])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("start noisy subprocess");
-        let stderr = child.stderr.take().expect("stderr pipe");
-        let reader = tokio::spawn(super::read_stderr(stderr));
-        let output =
-            tokio::time::timeout(std::time::Duration::from_secs(5), child.wait_with_output())
-                .await
-                .expect("child must not block on stderr")
-                .expect("child output");
-        assert!(output.status.success());
-        assert_eq!(output.stdout, b"finished\n");
-        let diagnostics = reader.await.expect("stderr reader");
-        assert_eq!(diagnostics.len(), super::STDERR_LIMIT);
-        assert!(diagnostics.bytes().all(|byte| byte == b'x'));
-    }
-
-    #[tokio::test]
-    async fn stderr_retention_tolerates_invalid_and_split_utf8() {
-        let bytes = vec![0xff; super::STDERR_LIMIT + 10];
-        let diagnostics = super::read_stderr(&bytes[..]).await;
-        assert!(!diagnostics.is_empty());
-        assert!(diagnostics.len() <= super::STDERR_LIMIT);
-        let mut bytes = vec![b'x'; super::STDERR_LIMIT - 1];
-        bytes.extend_from_slice("é".as_bytes());
-        let diagnostics = super::read_stderr(&bytes[..]).await;
-        assert!(diagnostics.len() <= super::STDERR_LIMIT);
     }
 
     #[tokio::test]

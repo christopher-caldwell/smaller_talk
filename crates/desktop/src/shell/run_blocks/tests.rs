@@ -198,6 +198,7 @@ impl Harness {
                 },
                 mpsc::unbounded_channel().0,
             )),
+            app_approvals: None,
         };
         Self {
             runtime,
@@ -280,9 +281,6 @@ impl Harness {
                 .map(|m| m.body.clone())
                 .unwrap();
             v.run_blocks(chat, message, &parse_markdown(&body))
-                .into_iter()
-                .map(|(_, block)| block)
-                .collect()
         })
     }
 
@@ -434,7 +432,7 @@ fn a_finished_command_is_queued_as_the_users_message(cx: &mut TestAppContext) {
     );
     // The transcript shows a chip, never the message text.
     let shown = view.update(cx, |v, _| {
-        v.displayed_response_body(&Message {
+        v.displayed_response(&Message {
             id: Uuid::new_v4(),
             chat_id: chat,
             role: MessageRole::User,
@@ -442,7 +440,8 @@ fn a_finished_command_is_queued_as_the_users_message(cx: &mut TestAppContext) {
             created_at: chrono::Utc::now(),
         })
     });
-    assert_eq!(shown, "");
+    assert!(shown.0.is_empty());
+    assert!(shown.1.is_some());
 }
 
 #[gpui::test]
@@ -518,6 +517,7 @@ fn a_running_command_keeps_its_chat_until_it_ends(cx: &mut TestAppContext) {
     wait(&view, cx, |v| !v.states[&chat].loaded);
     view.read_with(cx, |v, _| {
         assert!(v.states[&chat].messages.is_empty());
+        assert_eq!(v.states[&chat].rich.capacity(), 0);
         // The run is kept for when the chat is opened again.
         assert_eq!(v.states[&chat].runs.len(), 1);
     });
@@ -696,23 +696,22 @@ fn a_command_whose_block_is_not_shown_keeps_its_stop_button(cx: &mut TestAppCont
             model: Some("short".into()),
             ..Default::default()
         };
-        v.rewriting.sources.insert(message, REPLY.into());
-        v.rewriting.variants.insert(
-            message,
-            ResponseVariant {
-                message_id: message,
-                source_hash: source_hash(REPLY),
-                provider: model.provider,
-                model: "short".into(),
-                prompt_version: REWRITE_PROMPT_VERSION,
-                text: "Run the two commands.".into(),
-            },
-        );
+        let provider = model.provider;
         v.app_settings.rewrite_model = Some(model);
-        v.rewriting.displayed.insert(message);
+        v.rewriting.sources.insert(message, REPLY.into());
+        let mut variant = ResponseVariant {
+            message_id: message,
+            source_hash: source_hash("earlier reply"),
+            provider,
+            model: "short".into(),
+            prompt_version: REWRITE_PROMPT_VERSION,
+            text: "Run the two commands.".into(),
+        };
+        v.rewrite_result(chat, message, Ok(variant.clone()), cx);
+        assert!(!v.showing_shortened(message));
+        variant.source_hash = source_hash(REPLY);
+        v.rewrite_result(chat, message, Ok(variant), cx);
         assert!(v.showing_shortened(message));
-        v.remeasure_run(chat, message);
-        cx.notify();
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("run-panel").is_some());

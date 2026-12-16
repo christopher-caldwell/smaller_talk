@@ -201,8 +201,13 @@ impl ChatsView {
                 if let Some(id) = self.panes.active() {
                     self.close_tab(id, cx);
                 }
-                self.benchmark.as_mut().unwrap().frame_pending =
-                    Some(json!({"request":request,"action":"close"}));
+                let benchmark = self.benchmark.as_mut().unwrap();
+                benchmark.log.emit("tab_closed", json!({
+                    "request": request,
+                    "transcript_bytes": self.states.values().flat_map(|s| &s.messages).map(|m| m.body.len()).sum::<usize>(),
+                    "answer_cache_bytes": self.rewriting.sources.values().map(String::len).sum::<usize>(),
+                }));
+                benchmark.frame_pending = Some(json!({"request":request,"action":"close"}));
             }
             Some("run_command" | "stop_command" | "send_result") => {
                 self.benchmark_run_command(&command, cx);
@@ -264,21 +269,14 @@ impl ChatsView {
             UiEvent::Queue(QueueEvent::Started(id)) => benchmark
                 .log
                 .emit("execution_started", json!({"chat_id":id.to_string()})),
-            UiEvent::Queue(QueueEvent::Conversation(ConversationEvent::AssistantDelta {
-                delta,
-                ..
-            })) if !delta.is_empty() && !benchmark.first_content => {
+            UiEvent::Queue(QueueEvent::Conversation(
+                ConversationEvent::AssistantDelta { delta: text, .. }
+                | ConversationEvent::AssistantSnapshot { text, .. },
+            )) if !text.is_empty() && !benchmark.first_content => {
                 benchmark.first_content = true;
                 benchmark.log.emit("first_content", json!({}));
             }
-            UiEvent::Queue(QueueEvent::Conversation(ConversationEvent::AssistantSnapshot {
-                text,
-                ..
-            })) if !text.is_empty() && !benchmark.first_content => {
-                benchmark.first_content = true;
-                benchmark.log.emit("first_content", json!({}));
-            }
-            UiEvent::Finished(id, result) => {
+            UiEvent::Queue(QueueEvent::Finished(id, result)) => {
                 let error = result.as_ref().err().map(ToString::to_string);
                 benchmark.log.emit(
                     "execution_finished",

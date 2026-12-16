@@ -2,7 +2,7 @@
 //! Whether a message is one comes from its stored origin, never from its text; the text is
 //! only parsed to take out the lines written for the agent, so the transcript can show the
 //! header as a card instead.
-use smaller_talk_domain::{MESSAGE_AUTHOR, NOTE_AUTHOR, OriginKind};
+use smaller_talk_domain::{MESSAGE_AUTHOR, NOTE_AUTHOR, OriginKind, QUESTION_AUTHOR};
 use uuid::Uuid;
 
 /// One part of a note: several children's notes can wait together in one message.
@@ -34,7 +34,7 @@ pub(crate) fn sections(kind: OriginKind, text: &str) -> Vec<NoteSection> {
             fresh = true;
             continue;
         }
-        if fresh && (line == NOTE_AUTHOR || line == MESSAGE_AUTHOR) {
+        if fresh && [NOTE_AUTHOR, MESSAGE_AUTHOR, QUESTION_AUTHOR].contains(&line) {
             fresh = false;
             continue;
         }
@@ -74,24 +74,27 @@ pub(crate) fn section_id(message: Uuid, index: usize) -> Uuid {
     }
 }
 
-/// `[Linked chat "<title>" (<id>) finished a turn: <outcome>]` or
-/// `[Message from linked chat "<title>" (<id>)]`.
+/// `[Linked chat "<title>" (<id>) finished a turn: <outcome>]`,
+/// `[Answer from chat "<title>" (<id>): <outcome>]`,
+/// `[Message from linked chat "<title>" (<id>)]` or `[Question from chat "<title>" (<id>)]`.
 fn header(line: &str) -> Option<NoteSection> {
     let inner = line.strip_prefix('[')?.strip_suffix(']')?;
-    let (rest, note) = if let Some(rest) = inner.strip_prefix("Linked chat \"") {
-        (rest, true)
-    } else {
-        (inner.strip_prefix("Message from linked chat \"")?, false)
-    };
+    // Each header's start, and what comes between its chat id and its outcome.
+    let (rest, before_outcome) = [
+        ("Linked chat \"", Some(" finished a turn: ")),
+        ("Answer from chat \"", Some(": ")),
+        ("Message from linked chat \"", None),
+        ("Question from chat \"", None),
+    ]
+    .into_iter()
+    .find_map(|(start, before)| Some((inner.strip_prefix(start)?, before)))?;
     let (title, rest) = rest.split_once("\" (")?;
     let (id, rest) = rest.split_once(')')?;
     let chat = Uuid::parse_str(id).ok()?;
-    let outcome = if note {
-        Some(rest.strip_prefix(" finished a turn: ")?.to_owned())
-    } else if rest.is_empty() {
-        None
-    } else {
-        return None;
+    let outcome = match before_outcome {
+        Some(before) => Some(rest.strip_prefix(before)?.to_owned()),
+        None if rest.is_empty() => None,
+        None => return None,
     };
     Some(NoteSection {
         chat: Some(chat),
@@ -105,8 +108,25 @@ fn header(line: &str) -> Option<NoteSection> {
 mod tests {
     use super::*;
     use smaller_talk_domain::{
-        TurnOutcome, WAKEUPS_PAUSED_NOTE, linked_chat_message, linked_chat_note,
+        QuestionReply, TurnOutcome, WAKEUPS_PAUSED_NOTE, chat_answer, chat_question,
+        linked_chat_message, linked_chat_note,
     };
+
+    #[test]
+    fn a_question_and_its_answer_show_only_what_the_agents_wrote() {
+        let id = Uuid::from_u128(5);
+        let question = sections(OriginKind::Question, &chat_question("B", id, "Why?"));
+        assert_eq!(question[0].title.as_deref(), Some("B"));
+        assert_eq!(question[0].body, "Why?");
+        let long = "x".repeat(smaller_talk_domain::READ_ANSWER_BYTES + 1);
+        let answer = sections(
+            OriginKind::Note,
+            &chat_answer("A", id, QuestionReply::Answer(&long)),
+        );
+        assert_eq!(answer[0].title.as_deref(), Some("A"));
+        assert_eq!(answer[0].outcome.as_deref(), Some("answered"));
+        assert!(answer[0].body.ends_with("open chat \"A\" for the rest.]"));
+    }
 
     #[test]
     fn a_note_shows_its_excerpt_without_the_lines_for_the_agent() {

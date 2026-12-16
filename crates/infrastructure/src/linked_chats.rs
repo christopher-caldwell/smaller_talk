@@ -273,7 +273,12 @@ mod tests {
             provider: Provider::Codex,
             ..Default::default()
         };
-        for tool in ["send_message", "list_linked_chats", "read_linked_chat"] {
+        for tool in [
+            "send_message",
+            "list_linked_chats",
+            "read_linked_chat",
+            "ask_chat",
+        ] {
             assert!(auto_approves(tool, &settings));
         }
         for (mode, auto) in [

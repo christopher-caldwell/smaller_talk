@@ -262,11 +262,7 @@ impl ChatsView {
         let working = chat
             .and_then(|id| self.states.get(&id))
             .is_some_and(|s| s.activity.is_some());
-        let waiting = chat
-            .and_then(|id| self.states.get(&id))
-            .is_some_and(|state| {
-                state.pending.is_some() || state.activity == Some(Activity::Waiting)
-            });
+        let waiting = chat.and_then(|id| self.chat_activity(id)) == Some(Activity::Waiting);
         row()
             .h(px(28.))
             .flex_shrink_0()
@@ -323,15 +319,9 @@ impl ChatsView {
             && state.width != width
         {
             state.width = width;
-            let offset = state.list.logical_scroll_top();
-            state.list.reset(state.messages.len());
+            state.list.remeasure_items(0..state.messages.len());
             if state.follow {
-                state.list.scroll_to(ListOffset {
-                    item_ix: state.messages.len(),
-                    offset_in_item: px(0.),
-                });
-            } else {
-                state.list.scroll_to(offset);
+                state.list.scroll_to_end();
             }
         }
         // Size to the window less whatever this pane gives up to its neighbours,
@@ -339,7 +329,7 @@ impl ChatsView {
         let height =
             window.viewport_size().height - (self.panes_area.height - size.height).max(px(0.));
         let mut detail = div().flex_1().min_w(px(0.)).min_h(px(0.)).flex().flex_col();
-        let pending = self.states[&id].pending.is_some();
+        let pending = self.states[&id].pending.is_some() || self.offers.contains_key(&id);
         if focused && self.focus_composer && self.states[&id].loaded && !self.settings_open {
             if pending && height < px(600.) {
                 self.focus.focus(window, cx);
@@ -592,7 +582,6 @@ impl ChatsView {
         if !self.panes.focus(pane) {
             return;
         }
-        self.session.active_tab = self.active().map(|id| id.to_string());
         self.save_session();
         // A click on plain pane space focuses the pane itself; pass that to its composer.
         cx.defer_in(window, move |this, window, cx| {
@@ -632,7 +621,6 @@ impl ChatsView {
         self.popup = None;
         self.pane_resize = None;
         self.panes.split(axis);
-        self.session.active_tab = None;
         self.focus_composer = true;
         self.save_session();
         cx.notify();
@@ -643,7 +631,6 @@ impl ChatsView {
         if self.panes.close(pane) {
             self.pane_resize = None;
             self.split_bounds.clear();
-            self.session.active_tab = self.active().map(|id| id.to_string());
             self.focus_composer = true;
             self.save_session();
         }

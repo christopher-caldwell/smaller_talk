@@ -17,6 +17,13 @@ const MIN_WIDTH: f32 = 320.;
 const MIN_CHAT_WIDTH: f32 = 360.;
 const THUMBNAIL: (usize, usize) = (160, 120);
 
+fn discard_screenshot(path: PathBuf, preview: Option<PathBuf>) {
+    let _ = std::fs::remove_file(path);
+    if let Some(preview) = preview {
+        let _ = std::fs::remove_file(preview);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct BrowserUi {
     host: Option<Rc<WebHost>>,
@@ -296,8 +303,7 @@ impl ChatsView {
                                 .map_err(|e| e.to_string())
                         });
                     if written.is_err() {
-                        let _ = std::fs::remove_file(path);
-                        let _ = std::fs::remove_file(preview);
+                        discard_screenshot(path, Some(preview));
                     }
                     written
                 })
@@ -315,10 +321,7 @@ impl ChatsView {
                             a.image = Some(image);
                         } else {
                             // Deleted while saving.
-                            let _ = std::fs::remove_file(&image.path);
-                            if let Some(preview) = image.preview_path {
-                                let _ = std::fs::remove_file(preview);
-                            }
+                            discard_screenshot(image.path, image.preview_path);
                         }
                     }
                     Err(error) => {
@@ -348,10 +351,9 @@ impl ChatsView {
             .unwrap_or_default();
         let keep: Vec<_> = annotations
             .iter()
-            .map(|a| (a.mark.clone(), a.number))
+            .map(|a| (a.mark.as_str(), a.number))
             .collect();
-        let next = annotations.iter().map(|a| a.number).max().unwrap_or(0) + 1;
-        host.sync_marks(&keep, next);
+        host.sync_marks(&keep, self.next_annotation_number());
     }
 
     pub(super) fn delete_annotation(&mut self, id: Uuid, mark: &str, cx: &mut Context<Self>) {
@@ -375,10 +377,7 @@ impl ChatsView {
         }
         // Unsent screenshots are ours; sent ones are referenced by messages.
         if let Some(image) = removed.image {
-            let _ = std::fs::remove_file(&image.path);
-            if let Some(preview) = image.preview_path {
-                let _ = std::fs::remove_file(preview);
-            }
+            discard_screenshot(image.path, image.preview_path);
         }
         if self.browser.pins_for == Some(id) {
             self.browser.pins_for = None;
@@ -443,10 +442,9 @@ impl ChatsView {
         }
         let (text, images) = browser::outgoing(&draft.text, &state.annotations);
         state.annotations_sent = Some((
-            draft.text.clone(),
+            std::mem::replace(&mut draft.text, text),
             state.annotations.iter().map(|a| a.mark.clone()).collect(),
         ));
-        draft.text = text;
         draft.attachments.extend(images);
     }
 
@@ -903,8 +901,8 @@ pub(super) fn restore_sent_draft(state: &mut ChatViewState, mut draft: Draft, cx
     });
     draft.selection_start = draft.selection_start.min(typed);
     draft.selection_end = draft.selection_end.min(typed);
-    state.attachments = draft.attachments.clone();
     state.composer.update(cx, |s, cx| s.load_draft(&draft, cx));
+    state.attachments = draft.attachments;
 }
 
 /// The text to send for `draft`: with a restored message's comments block put back while

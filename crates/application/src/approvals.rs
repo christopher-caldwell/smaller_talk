@@ -5,7 +5,7 @@
 //! the calling chat's running turn like any provider approval, and the user's answer is taken
 //! out of that turn's responses before they reach the provider.
 use crate::*;
-use std::{collections::HashMap, sync::Mutex, time::Duration};
+use std::{collections::HashMap, future::Future, pin::Pin, sync::Mutex, time::Duration};
 
 /// The prefix of every interaction id the app owns, so its answers are never sent on.
 const ID_PREFIX: &str = "smaller-talk-approval-";
@@ -23,6 +23,9 @@ pub enum AppApprovalError {
     TimedOut,
 }
 
+/// What to do once the user approves a card.
+type Approved = Pin<Box<dyn Future<Output = ()> + Send>>;
+
 struct Slot {
     turn: Uuid,
     events: mpsc::WeakUnboundedSender<ExecutionEvent>,
@@ -33,6 +36,8 @@ struct Slot {
 #[derive(Default)]
 pub struct AppApprovals {
     turns: Mutex<HashMap<Uuid, Slot>>,
+    /// Cards that outlive their turn, each with what to do if the user approves.
+    offers: Mutex<HashMap<String, Approved>>,
 }
 
 /// Detaches the turn when dropped; any question still open is then declined.
@@ -61,6 +66,39 @@ impl AppApprovals {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Whether `id` is one of the app's own cards.
+    pub fn owns(id: &str) -> bool {
+        id.starts_with(ID_PREFIX)
+    }
+
+    /// Show a card in `chat`'s running turn that stays until the user answers it, even after
+    /// that turn has ended, and run `approved` only if they approve. Returns at once.
+    pub fn offer(
+        &self,
+        chat: Uuid,
+        title: impl Into<String>,
+        presentation: ApprovalPresentation,
+        approved: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<(), AppApprovalError> {
+        let events = self
+            .lock()
+            .get(&chat)
+            .and_then(|slot| slot.events.upgrade())
+            .ok_or(AppApprovalError::NoTurn)?;
+        let id = format!("{ID_PREFIX}{}", Uuid::new_v4());
+        self.offers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id.clone(), Box::pin(approved));
+        let _ = events.send(ExecutionEvent::Interaction(Interaction {
+            id,
+            title: title.into(),
+            kind: InteractionKind::Approval(presentation),
+            deferred: true,
+        }));
+        Ok(())
+    }
+
     /// Route questions for `chat` into this turn's events. The sender is held weakly, so the
     /// turn still ends when the provider stops sending.
     pub(crate) fn attach(
@@ -85,9 +123,19 @@ impl AppApprovals {
     }
 
     /// Take the user's answer if it is to one of the app's own questions.
-    pub(crate) fn answer(&self, chat: Uuid, response: &InteractionResponse) -> bool {
+    pub fn answer(&self, chat: Uuid, response: &InteractionResponse) -> bool {
         if !response.id.starts_with(ID_PREFIX) {
             return false;
+        }
+        let offer = self
+            .offers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&response.id);
+        if let Some(approved) = offer
+            && response.approved
+        {
+            tokio::spawn(approved);
         }
         let mut turns = self.lock();
         if let Some(slot) = turns.get_mut(&chat) {
@@ -194,6 +242,36 @@ mod tests {
             stream.recv().await,
             Some(ExecutionEvent::InteractionResolved(interaction.id))
         );
+    }
+
+    #[tokio::test]
+    async fn an_offer_outlives_its_turn_and_runs_only_when_approved() {
+        let approvals = Arc::new(AppApprovals::default());
+        let chat = Uuid::new_v4();
+        let (events, mut stream) = mpsc::unbounded_channel();
+        let attached = approvals.attach(chat, &events);
+        let (ran, mut done) = mpsc::unbounded_channel::<&str>();
+        let mut cards = Vec::new();
+        for name in ["declined", "approved"] {
+            let ran = ran.clone();
+            approvals
+                .offer(chat, "Ask?", presentation(), async move {
+                    let _ = ran.send(name);
+                })
+                .unwrap();
+            let Some(ExecutionEvent::Interaction(card)) = stream.recv().await else {
+                panic!("no card");
+            };
+            assert!(card.deferred && AppApprovals::owns(&card.id));
+            cards.push(card.id);
+        }
+        // The turn is over; the cards are still there to answer.
+        drop(attached);
+        drop(events);
+        assert!(approvals.answer(chat, &response(&cards[0], false)));
+        assert!(approvals.answer(chat, &response(&cards[1], true)));
+        assert_eq!(done.recv().await, Some("approved"));
+        assert!(done.try_recv().is_err());
     }
 
     #[tokio::test]

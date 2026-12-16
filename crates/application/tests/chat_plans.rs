@@ -1,23 +1,12 @@
-use std::{path::PathBuf, sync::Arc};
-
-use async_trait::async_trait;
-use smaller_talk_application::{
-    ChatService, ConversationEvent, ConversationService, ExecutionAdapter, ExecutionError,
-    ExecutionEvent, ExecutionRequest, PlanStore, SendMessageInput, SteerInput,
-};
-use smaller_talk_database::{
-    SqliteChatStore, create_empty_database, migrate_existing, open_existing,
-};
+mod sqlite;
+mod turns;
+use smaller_talk_application::*;
 use smaller_talk_domain::{ChatPlan, ExecutionBinding, PlanChange, PlanStep, StepStatus};
-use tokio::sync::mpsc;
+use turns::{Turn, send, setup};
 use uuid::Uuid;
 
 /// The steered message in the "steer" script, so the test can find it again.
 const STEER_ID: Uuid = Uuid::from_u128(77);
-
-/// Plays the events a provider sends for each prompt. Prompts starting with "fail" end in
-/// an error; "start over" opens a new provider session.
-struct Scripted;
 
 fn step(text: &str, status: StepStatus) -> PlanStep {
     PlanStep {
@@ -54,7 +43,27 @@ fn update(id: &str, status: StepStatus) -> PlanChange {
     }
 }
 
-fn script(prompt: &str) -> Vec<ExecutionEvent> {
+fn script(request: &ExecutionRequest) -> Vec<ExecutionEvent> {
+    let mut events = changes(&request.prompt);
+    let session = if request.prompt == "start over" {
+        Some("session-2")
+    } else {
+        request.binding.is_none().then_some("session-1")
+    };
+    if let Some(session) = session {
+        events.insert(
+            0,
+            ExecutionEvent::BindingEstablished(ExecutionBinding {
+                instructions_fingerprint: None,
+                adapter_key: "claude".into(),
+                native_session_id: session.into(),
+            }),
+        );
+    }
+    events
+}
+
+fn changes(prompt: &str) -> Vec<ExecutionEvent> {
     let plan = |changes: Vec<PlanChange>| changes.into_iter().map(ExecutionEvent::PlanChanged);
     let text = |t: &str| ExecutionEvent::TextDelta(t.into());
     match prompt {
@@ -113,74 +122,15 @@ fn script(prompt: &str) -> Vec<ExecutionEvent> {
     }
 }
 
-#[async_trait]
-impl ExecutionAdapter for Scripted {
-    async fn execute(
-        &self,
-        request: ExecutionRequest,
-        events: mpsc::UnboundedSender<ExecutionEvent>,
-    ) -> Result<(), ExecutionError> {
-        let session = if request.prompt == "start over" {
-            Some("session-2")
-        } else {
-            request.binding.is_none().then_some("session-1")
-        };
-        if let Some(session) = session {
-            let _ = events.send(ExecutionEvent::BindingEstablished(ExecutionBinding {
-                instructions_fingerprint: None,
-                adapter_key: "claude".into(),
-                native_session_id: session.into(),
-            }));
-        }
-        for event in script(&request.prompt) {
-            let _ = events.send(event);
-        }
-        if request.prompt.starts_with("fail") {
-            return Err(ExecutionError::new("Claude disconnected"));
-        }
-        Ok(())
-    }
-}
-
-struct Turn {
-    user: Uuid,
-    /// Each shown list, in order.
-    plans: Vec<ChatPlan>,
-    events: Vec<ConversationEvent>,
-}
-
 impl Turn {
-    fn last_plan(&self) -> ChatPlan {
-        self.plans.last().cloned().unwrap_or_default()
-    }
-}
-
-async fn send(service: &Arc<ConversationService>, chat_id: Uuid, prompt: &str) -> Turn {
-    let (sender, mut receiver) = mpsc::unbounded_channel();
-    let task = {
-        let service = service.clone();
-        let prompt = prompt.to_owned();
-        tokio::spawn(async move {
-            service
-                .send_message(SendMessageInput { chat_id, prompt }, sender)
-                .await
+    fn plans(&self) -> impl DoubleEndedIterator<Item = &ChatPlan> {
+        self.events.iter().filter_map(|event| match event {
+            ConversationEvent::Plan { plan, .. } => Some(plan),
+            _ => None,
         })
-    };
-    let (mut user, mut plans, mut events) = (None, Vec::new(), Vec::new());
-    while let Some(event) = receiver.recv().await {
-        match &event {
-            ConversationEvent::UserMessage(message) if user.is_none() => user = Some(message.id),
-            ConversationEvent::Plan { plan, .. } => plans.push(plan.clone()),
-            _ => {}
-        }
-        events.push(event);
     }
-    let result = task.await.expect("turn joins");
-    assert_eq!(result.is_err(), prompt.starts_with("fail"), "{prompt}");
-    Turn {
-        user: user.expect("user message"),
-        plans,
-        events,
+    fn last_plan(&self) -> ChatPlan {
+        self.plans().next_back().unwrap().clone()
     }
 }
 
@@ -191,38 +141,9 @@ fn shown(plan: &ChatPlan) -> Vec<(String, StepStatus)> {
         .collect()
 }
 
-async fn setup() -> (
-    tempfile::TempDir,
-    Arc<SqliteChatStore>,
-    Arc<ConversationService>,
-    Uuid,
-) {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("chats.sqlite3");
-    create_empty_database(&path).await.unwrap();
-    migrate_existing(&path).await.unwrap();
-    let store = Arc::new(SqliteChatStore::new(open_existing(&path).await.unwrap()));
-    let chat = ChatService::new(store.clone(), store.clone())
-        .create_empty_chat()
-        .await
-        .unwrap();
-    let service = Arc::new(
-        ConversationService::new(
-            store.clone(),
-            store.clone(),
-            store.clone(),
-            store.clone(),
-            Arc::new(Scripted),
-            PathBuf::from("/tmp/smaller-talk-test-workspace"),
-        )
-        .with_plans(store.clone()),
-    );
-    (directory, store, service, chat.id)
-}
-
 #[tokio::test]
 async fn task_changes_show_live_persist_and_follow_the_provider_session() {
-    let (_dir, store, service, chat) = setup().await;
+    let (_dir, store, service, chat) = setup(script).await;
 
     let first = send(&service, chat, "plan it").await;
     let live = first.last_plan();
@@ -243,7 +164,7 @@ async fn task_changes_show_live_persist_and_follow_the_provider_session() {
 
     // A turn that leaves the list alone neither shows nor saves a change.
     let untouched = send(&service, chat, "just chat").await;
-    assert!(untouched.plans.is_empty());
+    assert!(untouched.plans().next().is_none());
     assert_eq!(store.plan(chat).await.unwrap(), live);
 
     // Task 1 of a new provider session is a different task.
@@ -257,7 +178,7 @@ async fn task_changes_show_live_persist_and_follow_the_provider_session() {
 
 #[tokio::test]
 async fn answers_and_steering_keep_the_list_at_the_end_of_its_turn() {
-    let (_dir, store, service, chat) = setup().await;
+    let (_dir, store, service, chat) = setup(script).await;
     let turn = send(&service, chat, "steer").await;
 
     let answer = turn
@@ -268,7 +189,7 @@ async fn answers_and_steering_keep_the_list_at_the_end_of_its_turn() {
             _ => None,
         })
         .expect("the answer is a message");
-    let anchors: Vec<_> = turn.plans.iter().map(|p| p.anchor).collect();
+    let anchors: Vec<_> = turn.plans().map(|p| p.anchor).collect();
     assert_eq!(
         anchors,
         [
@@ -296,17 +217,17 @@ async fn answers_and_steering_keep_the_list_at_the_end_of_its_turn() {
 
 #[tokio::test]
 async fn stray_updates_failed_turns_and_whole_lists() {
-    let (_dir, store, service, chat) = setup().await;
+    let (_dir, store, service, chat) = setup(script).await;
 
     // An unknown bare ID is not a step: nothing shows and nothing is saved.
     let stray = send(&service, chat, "stray update").await;
-    assert!(stray.plans.is_empty());
+    assert!(stray.plans().next().is_none());
     assert!(store.plan(chat).await.unwrap().is_empty());
 
     // A failed turn still drops the step that never got its ID, and saves that.
     let failed = send(&service, chat, "fail midway").await;
     assert_eq!(
-        failed.plans.iter().map(shown).collect::<Vec<_>>(),
+        failed.plans().map(shown).collect::<Vec<_>>(),
         [vec![("Half done".into(), StepStatus::Pending)], vec![]]
     );
     assert!(store.plan(chat).await.unwrap().is_empty());

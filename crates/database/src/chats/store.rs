@@ -1,8 +1,11 @@
 use smaller_talk_application::{
     ArchiveChatOutcome, ChatQueries, ChatSetupWrites, ChatWrites, DeleteChatOutcome,
     MessageQueries, MessageWrites, NewChat, NewMessage, PersistenceError, RenameChatOutcome,
+    TurnStart,
 };
-use smaller_talk_domain::{Chat, ExecutionBinding, Message, MessageRole};
+use smaller_talk_domain::{
+    Chat, ChatPreferences, ExecutionBinding, Message, MessageRole, QueuedMessage,
+};
 use sqlx::SqlitePool;
 use thiserror::Error;
 use uuid::Uuid;
@@ -19,6 +22,58 @@ impl SqliteChatStore {
 
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+}
+
+async fn insert_chat<'a>(
+    db: impl sqlx::SqliteExecutor<'a>,
+    chat: NewChat,
+) -> Result<Chat, PersistenceError> {
+    let id = chat.id.to_string();
+    let title = chat.title;
+    let created_at = chat.created_at.timestamp_millis();
+    let binding = chat.binding.as_ref();
+    let adapter_key = binding.map(|b| b.adapter_key.as_str());
+    let native_session_id = binding.map(|b| b.native_session_id.as_str());
+    let instructions_fingerprint = binding.and_then(|b| b.instructions_fingerprint.as_deref());
+    let row = sqlx::query_file_as!(
+        ChatRow,
+        "src/chats/sql/insert_chat.sql",
+        id,
+        title,
+        created_at,
+        adapter_key,
+        native_session_id,
+        instructions_fingerprint,
+    )
+    .fetch_one(db)
+    .await
+    .map_err(PersistenceError::new)?;
+
+    Chat::try_from(row)
+}
+
+impl SqliteChatStore {
+    pub(crate) async fn insert_queued_chat(
+        db: &mut sqlx::SqliteConnection,
+        chat: &NewChat,
+        preferences: &ChatPreferences,
+        first_message: &QueuedMessage,
+    ) -> Result<(), PersistenceError> {
+        let id = chat.id.to_string();
+        let created_at = chat.created_at.timestamp_millis();
+        sqlx::query_file!("src/chats/sql/start_chat.sql", id, chat.title, created_at)
+            .execute(&mut *db)
+            .await
+            .map_err(PersistenceError::new)?;
+        crate::workspace::save_preferences(&mut *db, chat.id, preferences).await?;
+        let entry_id = first_message.id.to_string();
+        let payload = serde_json::to_string(&first_message.draft).map_err(PersistenceError::new)?;
+        sqlx::query_file!("src/queue/sql/enqueue.sql", entry_id, id, payload)
+            .execute(&mut *db)
+            .await
+            .map_err(PersistenceError::new)?;
+        Ok(())
     }
 }
 
@@ -183,36 +238,7 @@ impl ChatWrites for SqliteChatStore {
     }
 
     async fn create_chat(&self, chat: NewChat) -> Result<Chat, PersistenceError> {
-        let id = chat.id.to_string();
-        let title = chat.title;
-        let created_at = chat.created_at.timestamp_millis();
-        let adapter_key = chat
-            .binding
-            .as_ref()
-            .map(|binding| binding.adapter_key.clone());
-        let native_session_id = chat
-            .binding
-            .as_ref()
-            .map(|binding| binding.native_session_id.clone());
-        let instructions_fingerprint = chat
-            .binding
-            .as_ref()
-            .and_then(|b| b.instructions_fingerprint.clone());
-        let row = sqlx::query_file_as!(
-            ChatRow,
-            "src/chats/sql/insert_chat.sql",
-            id,
-            title,
-            created_at,
-            adapter_key,
-            native_session_id,
-            instructions_fingerprint,
-        )
-        .fetch_one(&self.pool)
-        .await
-        .map_err(PersistenceError::new)?;
-
-        Chat::try_from(row)
+        insert_chat(&self.pool, chat).await
     }
 
     async fn delete_chat(&self, id: Uuid) -> Result<DeleteChatOutcome, PersistenceError> {
@@ -273,83 +299,23 @@ impl ChatSetupWrites for SqliteChatStore {
     async fn start_chat(
         &self,
         chat: NewChat,
-        preferences: smaller_talk_domain::ChatPreferences,
-        first_message: smaller_talk_domain::QueuedMessage,
+        preferences: ChatPreferences,
+        first_message: QueuedMessage,
     ) -> Result<(), PersistenceError> {
         let mut tx = self.pool.begin().await.map_err(PersistenceError::new)?;
-        let id = chat.id.to_string();
-        let created_at = chat.created_at.timestamp_millis();
-        sqlx::query_file!("src/chats/sql/start_chat.sql", id, chat.title, created_at)
-            .execute(&mut *tx)
-            .await
-            .map_err(PersistenceError::new)?;
-        let preferences_payload =
-            serde_json::to_string(&preferences).map_err(PersistenceError::new)?;
-        sqlx::query_file!(
-            "src/workspace/sql/save_preferences.sql",
-            preferences.project_id,
-            preferences_payload,
-            id
-        )
-        .execute(&mut *tx)
-        .await
-        .map_err(PersistenceError::new)?;
-        let entry_id = first_message.id.to_string();
-        let payload = serde_json::to_string(&first_message.draft).map_err(PersistenceError::new)?;
-        sqlx::query_file!("src/queue/sql/enqueue.sql", entry_id, id, payload)
-            .execute(&mut *tx)
-            .await
-            .map_err(PersistenceError::new)?;
+        Self::insert_queued_chat(&mut tx, &chat, &preferences, &first_message).await?;
         tx.commit().await.map_err(PersistenceError::new)
     }
 
     async fn create_chat_with_preferences(
         &self,
         chat: NewChat,
-        preferences: Option<smaller_talk_domain::ChatPreferences>,
+        preferences: Option<ChatPreferences>,
     ) -> Result<Chat, PersistenceError> {
         let mut tx = self.pool.begin().await.map_err(PersistenceError::new)?;
-        let id = chat.id.to_string();
-        let title = chat.title;
-        let created_at = chat.created_at.timestamp_millis();
-        let adapter_key = chat
-            .binding
-            .as_ref()
-            .map(|binding| binding.adapter_key.clone());
-        let native_session_id = chat
-            .binding
-            .as_ref()
-            .map(|binding| binding.native_session_id.clone());
-        let instructions_fingerprint = chat
-            .binding
-            .as_ref()
-            .and_then(|b| b.instructions_fingerprint.clone());
-        let row = sqlx::query_file_as!(
-            ChatRow,
-            "src/chats/sql/insert_chat.sql",
-            id,
-            title,
-            created_at,
-            adapter_key,
-            native_session_id,
-            instructions_fingerprint,
-        )
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(PersistenceError::new)?;
-        let created = Chat::try_from(row)?;
+        let created = insert_chat(&mut *tx, chat).await?;
         if let Some(preferences) = preferences {
-            let payload = serde_json::to_string(&preferences).map_err(PersistenceError::new)?;
-            let id = created.id.to_string();
-            sqlx::query_file!(
-                "src/workspace/sql/save_preferences.sql",
-                preferences.project_id,
-                payload,
-                id
-            )
-            .execute(&mut *tx)
-            .await
-            .map_err(PersistenceError::new)?;
+            crate::workspace::save_preferences(&mut *tx, created.id, &preferences).await?;
         }
         tx.commit().await.map_err(PersistenceError::new)?;
         Ok(created)
@@ -358,6 +324,31 @@ impl ChatSetupWrites for SqliteChatStore {
 
 #[async_trait::async_trait]
 impl MessageQueries for SqliteChatStore {
+    async fn turn_start(
+        &self,
+        chat: Uuid,
+        queued: Option<Uuid>,
+    ) -> Result<TurnStart, PersistenceError> {
+        let chat = chat.to_string();
+        let queued = queued.map(|id| id.to_string());
+        let row = sqlx::query_file!("src/chats/sql/turn_start.sql", chat, queued)
+            .fetch_one(self.pool())
+            .await
+            .map_err(PersistenceError::new)?;
+        let latest = row
+            .latest
+            .map(|ms| {
+                chrono::DateTime::from_timestamp_millis(ms)
+                    .ok_or(MessageRowMappingError::InvalidCreationTimestamp(ms))
+            })
+            .transpose()
+            .map_err(PersistenceError::new)?;
+        Ok(TurnStart {
+            latest,
+            retry: row.retry,
+        })
+    }
+
     async fn list_messages(&self, chat_id: Uuid) -> Result<Vec<Message>, PersistenceError> {
         let chat_id = chat_id.to_string();
         let rows = sqlx::query_file_as!(MessageRow, "src/chats/sql/list_messages.sql", chat_id)
@@ -368,29 +359,36 @@ impl MessageQueries for SqliteChatStore {
     }
 }
 
+pub(crate) async fn insert_message<'a>(
+    db: impl sqlx::SqliteExecutor<'a>,
+    message: NewMessage,
+) -> Result<Message, PersistenceError> {
+    let id = message.id.to_string();
+    let chat_id = message.chat_id.to_string();
+    let role = match message.role {
+        MessageRole::User => "user",
+        MessageRole::Assistant => "assistant",
+    };
+    let body = message.body;
+    let created_at = message.created_at.timestamp_millis();
+    let row = sqlx::query_file_as!(
+        MessageRow,
+        "src/chats/sql/insert_message.sql",
+        id,
+        chat_id,
+        role,
+        body,
+        created_at,
+    )
+    .fetch_one(db)
+    .await
+    .map_err(PersistenceError::new)?;
+    Message::try_from(row)
+}
+
 #[async_trait::async_trait]
 impl MessageWrites for SqliteChatStore {
     async fn append_message(&self, message: NewMessage) -> Result<Message, PersistenceError> {
-        let id = message.id.to_string();
-        let chat_id = message.chat_id.to_string();
-        let role = match message.role {
-            MessageRole::User => "user",
-            MessageRole::Assistant => "assistant",
-        };
-        let body = message.body;
-        let created_at = message.created_at.timestamp_millis();
-        let row = sqlx::query_file_as!(
-            MessageRow,
-            "src/chats/sql/insert_message.sql",
-            id,
-            chat_id,
-            role,
-            body,
-            created_at,
-        )
-        .fetch_one(&self.pool)
-        .await
-        .map_err(PersistenceError::new)?;
-        Message::try_from(row)
+        insert_message(&self.pool, message).await
     }
 }

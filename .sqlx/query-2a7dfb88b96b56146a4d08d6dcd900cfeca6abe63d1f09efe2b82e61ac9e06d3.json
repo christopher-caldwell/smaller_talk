@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MAX(created_at) AS \"latest?: i64\",\n       EXISTS(SELECT 1 FROM messages WHERE chat_id = ?1 AND id = ?2) AS \"retry!: bool\"\nFROM messages WHERE chat_id = ?1\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "latest?: i64",
+        "ordinal": 0,
+        "type_info": "Null"
+      },
+      {
+        "name": "retry!: bool",
+        "ordinal": 1,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "2a7dfb88b96b56146a4d08d6dcd900cfeca6abe63d1f09efe2b82e61ac9e06d3"
+}

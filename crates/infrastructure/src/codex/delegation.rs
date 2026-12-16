@@ -37,7 +37,7 @@ impl Delegates {
         if thread.is_some_and(|id| id == main) || delegate.is_some() {
             changes.extend(self.activity(frame));
         }
-        let Some(delegate) = delegate.map(str::to_owned) else {
+        let Some(delegate) = delegate else {
             return Routed {
                 changes,
                 delegate_frame: false,
@@ -47,7 +47,7 @@ impl Delegates {
             Some("thread/tokenUsage/updated") => {
                 if let Some(tokens) = params["tokenUsage"]["total"]["totalTokens"].as_u64() {
                     changes.push(DelegationChange::Progress {
-                        id: delegate,
+                        id: delegate.to_owned(),
                         usage: DelegationUsage {
                             tokens: Some(tokens),
                             ..Default::default()
@@ -57,7 +57,8 @@ impl Delegates {
             }
             Some("item/completed") => {
                 if let Some(text) = final_message(&params["item"]) {
-                    self.reports.insert(delegate, Some(text.to_owned()));
+                    self.reports
+                        .insert(delegate.to_owned(), Some(text.to_owned()));
                 }
             }
             Some("turn/completed") => {
@@ -71,7 +72,7 @@ impl Delegates {
                 if let Some(outcome) = outcome {
                     let report = self
                         .reports
-                        .get(&delegate)
+                        .get(delegate)
                         .cloned()
                         .flatten()
                         .or_else(|| {
@@ -89,7 +90,7 @@ impl Delegates {
                                 .map(str::to_owned)
                         });
                     changes.push(DelegationChange::Finished {
-                        id: delegate,
+                        id: delegate.to_owned(),
                         outcome,
                         report,
                         usage: DelegationUsage {

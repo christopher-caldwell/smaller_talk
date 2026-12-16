@@ -120,14 +120,17 @@ pub(crate) fn candidates(message: Uuid, blocks: &[MarkdownBlock]) -> Vec<Candida
 pub(crate) fn displayed_candidates(
     original: &[Candidate],
     displayed: &[Candidate],
-) -> Vec<(usize, Candidate)> {
+) -> Vec<Candidate> {
     displayed
         .iter()
         .filter_map(|shown| {
             original
                 .iter()
                 .find(|c| c.key == shown.key && c.command == shown.command)
-                .map(|c| (shown.block, c.clone()))
+                .map(|c| Candidate {
+                    block: shown.block,
+                    ..c.clone()
+                })
         })
         .collect()
 }
@@ -289,10 +292,7 @@ mod tests {
         let shown = displayed_candidates(&original, &shortened);
         // The command the original lacks gets nothing; the rest keep their keys.
         assert_eq!(
-            shown
-                .iter()
-                .map(|(block, c)| (*block, c.key))
-                .collect::<Vec<_>>(),
+            shown.iter().map(|c| (c.block, c.key)).collect::<Vec<_>>(),
             [
                 (0, original[0].key),
                 (2, original[1].key),

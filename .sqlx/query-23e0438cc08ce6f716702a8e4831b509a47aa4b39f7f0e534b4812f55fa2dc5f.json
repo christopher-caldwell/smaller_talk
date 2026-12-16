@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, schedule_id, chat_id, due_at, started_at, finished_at, outcome, detail\nFROM schedule_runs WHERE schedule_id = ?\nORDER BY COALESCE(started_at, due_at) DESC, rowid DESC;\n",
+  "query": "SELECT id, schedule_id, chat_id, due_at, started_at, finished_at, outcome, detail\nFROM schedule_runs WHERE schedule_id = ?\nORDER BY COALESCE(started_at, due_at) DESC, rowid DESC LIMIT ?;\n",
   "describe": {
     "columns": [
       {
@@ -45,7 +45,7 @@
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 2
     },
     "nullable": [
       false,
@@ -58,5 +58,5 @@
       true
     ]
   },
-  "hash": "f75e13cd65bde659a98555638fb8aa2f06ea26ca7f652c3f331a8afae41bd070"
+  "hash": "23e0438cc08ce6f716702a8e4831b509a47aa4b39f7f0e534b4812f55fa2dc5f"
 }

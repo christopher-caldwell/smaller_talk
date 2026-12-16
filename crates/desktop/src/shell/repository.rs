@@ -1,5 +1,6 @@
 use super::*;
 
+#[derive(Default)]
 pub(super) struct RepositoryUi {
     pub open: bool,
     pub focused: bool,
@@ -14,32 +15,44 @@ pub(super) struct RepositoryUi {
     status: Option<RepositoryStatus>,
     error: Option<String>,
     selected: Option<PathBuf>,
-    diff: Option<FileDiff>,
-    diff_view: Entity<RichText>,
+    diff: Option<DiffPreview>,
     pub pull_request: Option<String>,
 }
-impl RepositoryUi {
-    pub fn new(cx: &mut Context<ChatsView>) -> Self {
-        Self {
-            open: false,
-            focused: false,
-            observing: false,
-            folder: None,
-            context_chat: None,
-            context_generation: 0,
-            generation: 0,
-            diff_generation: 0,
-            loading: false,
-            scope: DiffScope::Unstaged,
-            status: None,
-            error: None,
-            selected: None,
-            diff: None,
-            diff_view: cx.new(RichText::new),
-            pull_request: None,
+struct DiffPreview {
+    view: Entity<RichText>,
+    truncated: bool,
+}
+
+fn diff_highlights(text: &str) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> {
+    let mut highlights: Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> = Vec::new();
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let range = start..start + line.len();
+        start = range.end;
+        let color = match line.as_bytes()[0] {
+            b'+' => ACCENT,
+            b'-' => DANGER,
+            _ => continue,
+        };
+        let color = Some(rgb(color).into());
+        if let Some((previous, style)) = highlights.last_mut()
+            && previous.end == range.start
+            && style.color == color
+        {
+            previous.end = range.end;
+        } else {
+            highlights.push((
+                range,
+                gpui::HighlightStyle {
+                    color,
+                    ..Default::default()
+                },
+            ));
         }
     }
+    highlights
 }
+
 impl ChatsView {
     fn effective_folder(&self) -> PathBuf {
         self.active()
@@ -89,7 +102,6 @@ impl ChatsView {
         self.repository.loading = true;
         self.repository.generation += 1;
         let generation = self.repository.generation;
-        let context_generation = self.repository.context_generation;
         let scope = self.repository.scope;
         let reader = self.services.repositories.clone();
         let sender = self.sender.clone();
@@ -98,21 +110,13 @@ impl ChatsView {
                 .status(&folder, scope)
                 .await
                 .map_err(|e| e.to_string());
-            let root = result
-                .as_ref()
-                .ok()
-                .and_then(|s| s.as_ref())
-                .map(|s| s.root.clone());
-            let _ = sender.send(UiEvent::Repository(generation, result));
-            if include_pr && let Some(root) = root {
-                let url = reader.pull_request(root).await;
-                let _ = sender.send(UiEvent::PullRequest(context_generation, url));
-            }
+            let _ = sender.send(UiEvent::Repository(generation, include_pr, result));
         });
     }
     pub(super) fn repository_result(
         &mut self,
         generation: u64,
+        include_pr: bool,
         result: Result<Option<RepositoryStatus>, String>,
         cx: &mut Context<Self>,
     ) {
@@ -123,47 +127,43 @@ impl ChatsView {
         match result {
             Ok(status) => {
                 self.repository.error = None;
-                let old_identity = self
-                    .repository
-                    .status
-                    .as_ref()
-                    .map(|status| (status.root.clone(), status.branch.clone()));
-                let new_identity = status
-                    .as_ref()
-                    .map(|status| (status.root.clone(), status.branch.clone()));
-                let identity_changed = old_identity != new_identity;
+                let identity_changed = match (&self.repository.status, &status) {
+                    (Some(old), Some(new)) => old.root != new.root || old.branch != new.branch,
+                    (None, None) => false,
+                    _ => true,
+                };
                 if identity_changed {
                     self.repository.context_generation += 1;
                     self.repository.pull_request = None;
                 }
+                if let Some(status) = &status
+                    && (include_pr || identity_changed)
+                {
+                    let generation = self.repository.context_generation;
+                    let root = status.root.clone();
+                    let reader = self.services.repositories.clone();
+                    let sender = self.sender.clone();
+                    self.services.runtime.spawn(async move {
+                        let url = reader.pull_request(root).await;
+                        let _ = sender.send(UiEvent::PullRequest(generation, url));
+                    });
+                }
                 self.repository.status = status;
                 if self.repository.open {
-                    let selected = self
-                        .repository
-                        .selected
-                        .as_ref()
-                        .and_then(|path| {
-                            self.repository
-                                .status
-                                .as_ref()
-                                .and_then(|s| s.files.iter().find(|f| &f.path == path))
-                        })
-                        .cloned()
-                        .or_else(|| {
-                            self.repository
-                                .status
-                                .as_ref()
-                                .and_then(|s| s.files.first().cloned())
-                        });
+                    let selected = self.repository.status.as_ref().and_then(|status| {
+                        status
+                            .files
+                            .iter()
+                            .find(|file| Some(&file.path) == self.repository.selected.as_ref())
+                            .or_else(|| status.files.first())
+                            .cloned()
+                    });
                     if let Some(file) = selected {
                         self.select_repository_file(file, cx);
                     } else {
                         self.repository.selected = None;
                         self.repository.diff = None;
                     }
-                }
-                if identity_changed {
-                    self.refresh_repository(true);
                 }
             }
             Err(error) => {
@@ -212,31 +212,15 @@ impl ChatsView {
         }
         match result {
             Ok(diff) => {
-                let mut start = 0;
-                let mut highlights = Vec::new();
-                for line in diff.text.split_inclusive('\n') {
-                    let color = if line.starts_with('+') {
-                        Some(ACCENT)
-                    } else if line.starts_with('-') {
-                        Some(DANGER)
-                    } else {
-                        None
-                    };
-                    if let Some(color) = color {
-                        highlights.push((
-                            start..start + line.len(),
-                            gpui::HighlightStyle {
-                                color: Some(rgb(color).into()),
-                                ..Default::default()
-                            },
-                        ));
-                    }
-                    start += line.len();
-                }
-                self.repository
-                    .diff_view
-                    .update(cx, |v, _| v.set(diff.text.clone(), highlights, vec![]));
-                self.repository.diff = Some(diff);
+                let preview = self.repository.diff.get_or_insert_with(|| DiffPreview {
+                    view: cx.new(RichText::new),
+                    truncated: diff.truncated,
+                });
+                preview.truncated = diff.truncated;
+                preview.view.update(cx, |v, _| {
+                    let highlights = diff_highlights(&diff.text);
+                    v.set(diff.text, highlights, vec![]);
+                });
             }
             Err(error) => {
                 self.repository.error = Some(error);
@@ -468,7 +452,7 @@ impl ChatsView {
                     .font_family("Menlo")
                     .text_size(px(12.))
                     .line_height(px(19.))
-                    .child(self.repository.diff_view.clone()),
+                    .child(diff.view.clone()),
             );
         } else {
             panel = panel.child(
@@ -491,5 +475,19 @@ impl ChatsView {
                 .shadow_lg();
         }
         panel.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_highlights_merge_only_adjacent_lines_of_the_same_color() {
+        let spans = diff_highlights("+é\n+b\n-c\n d\n-e");
+        assert_eq!(spans.len(), 3);
+        assert_eq!(spans[0].0, 0..7);
+        assert_eq!(spans[1].0, 7..10);
+        assert_eq!(spans[2].0, 13..15);
     }
 }

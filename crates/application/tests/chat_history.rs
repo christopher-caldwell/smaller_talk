@@ -1,28 +1,19 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+mod sqlite;
 use std::{error::Error, sync::Arc};
 
 use chrono::Utc;
 use smaller_talk_application::{
     ChatQueries, ChatService, ChatWrites, DeleteChatError, NewChat, PersistenceError,
 };
-use smaller_talk_database::{
-    SqliteChatStore, create_empty_database, migrate_existing, open_existing,
-};
+use smaller_talk_database::{SqliteChatStore, open_existing};
 use smaller_talk_domain::ExecutionBinding;
 
 #[tokio::test]
 async fn sqlite_chat_history_survives_reopen_and_delete_cascades() {
     let directory = tempfile::tempdir().expect("temporary database directory");
     let path = directory.path().join("chats.sqlite3");
-    create_empty_database(&path).await.expect("create database");
-    migrate_existing(&path)
-        .await
-        .expect("apply schema migrations");
-    let pool = open_existing(&path).await.expect("open migrated database");
-    let store = Arc::new(SqliteChatStore::new(pool));
-    let queries: Arc<dyn ChatQueries> = store.clone();
-    let writes: Arc<dyn ChatWrites> = store.clone();
-    let service = ChatService::new(queries, writes);
+    let store = sqlite::store(&path).await;
+    let service = ChatService::new(store.clone(), store.clone());
 
     let first = service
         .create_empty_chat()
@@ -59,12 +50,7 @@ async fn sqlite_chat_history_survives_reopen_and_delete_cascades() {
     sqlx::query("INSERT INTO messages (id, chat_id, role, body, created_at) VALUES (?, ?, 'user', 'stored text', ?)")
         .bind(&message_id)
         .bind(first.id.to_string())
-        .bind(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock is after Unix epoch")
-                .as_millis() as i64,
-        )
+        .bind(Utc::now().timestamp_millis())
         .execute(store.pool())
         .await
         .expect("insert a stored message fixture");
@@ -75,9 +61,7 @@ async fn sqlite_chat_history_survives_reopen_and_delete_cascades() {
 
     let reopened_pool = open_existing(&path).await.expect("reopen database");
     let reopened_store = Arc::new(SqliteChatStore::new(reopened_pool));
-    let queries: Arc<dyn ChatQueries> = reopened_store.clone();
-    let writes: Arc<dyn ChatWrites> = reopened_store.clone();
-    let reopened_service = ChatService::new(queries, writes);
+    let reopened_service = ChatService::new(reopened_store.clone(), reopened_store.clone());
     let reopened_chats = reopened_service
         .list_chats()
         .await
@@ -120,9 +104,7 @@ async fn sqlite_chat_history_survives_reopen_and_delete_cascades() {
 
     let final_pool = open_existing(&path).await.expect("reopen after delete");
     let final_store = Arc::new(SqliteChatStore::new(final_pool));
-    let queries: Arc<dyn ChatQueries> = final_store.clone();
-    let writes: Arc<dyn ChatWrites> = final_store.clone();
-    let final_service = ChatService::new(queries, writes);
+    let final_service = ChatService::new(final_store.clone(), final_store.clone());
     let remaining = final_service.list_chats().await.expect("list after delete");
     assert_eq!(remaining.len(), 2);
     assert!(remaining.iter().any(|chat| chat.id == second.id));
@@ -154,14 +136,8 @@ async fn renaming_preserves_chat_identity_binding_messages_and_survives_reopen()
 
     let directory = tempfile::tempdir().expect("temporary database directory");
     let path = directory.path().join("chats.sqlite3");
-    create_empty_database(&path).await.expect("create database");
-    migrate_existing(&path).await.expect("migrate database");
-    let store = Arc::new(SqliteChatStore::new(
-        open_existing(&path).await.expect("open database"),
-    ));
-    let queries: Arc<dyn ChatQueries> = store.clone();
-    let writes: Arc<dyn ChatWrites> = store.clone();
-    let service = ChatService::new(queries, writes.clone());
+    let store = sqlite::store(&path).await;
+    let service = ChatService::new(store.clone(), store.clone());
     let first = service.create_empty_chat().await.expect("create chat");
     let second = service
         .create_empty_chat()
@@ -175,7 +151,7 @@ async fn renaming_preserves_chat_identity_binding_messages_and_survives_reopen()
         adapter_key: "codex".into(),
         native_session_id: "thread-rename-fixture".into(),
     };
-    writes
+    store
         .save_execution_binding(first.id, binding.clone())
         .await
         .expect("save provider binding");

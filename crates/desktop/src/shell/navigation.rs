@@ -245,6 +245,17 @@ impl ChatsView {
                 );
             }
         } else {
+            let mut groups = HashMap::<Option<String>, Vec<usize>>::new();
+            for (index, chat) in self.chats.iter().enumerate() {
+                if chat.archived_at.is_none() {
+                    let project = self
+                        .metadata
+                        .get(&chat.id)
+                        .and_then(|p| p.project_id.clone());
+                    groups.entry(project).or_default().push(index);
+                }
+            }
+            let empty = groups.is_empty();
             for project in self
                 .session
                 .navigation
@@ -259,24 +270,19 @@ impl ChatsView {
                     continue;
                 }
                 let id = project.id;
-                // A collapsed group still says when a chat in it waits for the user.
-                let collapsed_waiting = self
-                    .session
-                    .navigation
-                    .collapsed_projects
-                    .contains(&id)
+                let key = Some(id.to_string());
+                let chats = groups.remove(&key).unwrap_or_default();
+                let collapsed = self.session.navigation.collapsed_projects.contains(&id);
+                let collapsed_waiting = collapsed
                     .then(|| {
-                        self.chats
+                        chats
                             .iter()
-                            .filter(|c| {
-                                c.archived_at.is_none()
-                                    && self.metadata.get(&c.id).and_then(|p| p.project_id.as_ref())
-                                        == Some(&id.to_string())
-                                    && self.chat_activity(c.id) == Some(Activity::Waiting)
+                            .filter(|&&i| {
+                                self.chat_activity(self.chats[i].id) == Some(Activity::Waiting)
                             })
                             .count()
                     })
-                    .filter(|waiting| *waiting > 0);
+                    .filter(|count| *count > 0);
                 list = list.child(
                     row()
                         .mt_2()
@@ -298,14 +304,8 @@ impl ChatsView {
                             .text_size(px(11.))
                             .text_color(rgb(MUTED))
                             .child(
-                                icon(
-                                    if self.session.navigation.collapsed_projects.contains(&id) {
-                                        "chevron"
-                                    } else {
-                                        "chevron-down"
-                                    },
-                                )
-                                .size(px(12.)),
+                                icon(if collapsed { "chevron" } else { "chevron-down" })
+                                    .size(px(12.)),
                             )
                             .child(div().truncate().child(project.name))
                             .when_some(collapsed_waiting, |header, waiting| {
@@ -353,26 +353,14 @@ impl ChatsView {
                                 )),
                         ),
                 );
-                if self.session.navigation.collapsed_projects.contains(&id) {
+                if collapsed {
                     continue;
                 }
-                let chats: Vec<_> = self
-                    .chats
-                    .iter()
-                    .filter(|c| {
-                        c.archived_at.is_none()
-                            && self.metadata.get(&c.id).and_then(|p| p.project_id.as_ref())
-                                == Some(&id.to_string())
-                    })
-                    .cloned()
-                    .collect();
                 let draft_id = self
                     .session
                     .new_chat
                     .as_ref()
-                    .filter(|draft| {
-                        draft.preferences.project_id.as_deref() == Some(&id.to_string())
-                    })
+                    .filter(|draft| draft.preferences.project_id == key)
                     .and_then(|draft| Uuid::parse_str(&draft.id).ok());
                 if let Some(draft_id) = draft_id {
                     let selected = self.active() == Some(draft_id);
@@ -412,8 +400,8 @@ impl ChatsView {
                         ),
                     );
                 }
-                for listed in super::linked::nest(chats, &self.parents) {
-                    list = list.child(self.render_chat_row(listed.chat, listed.nested, cx));
+                for (index, nested) in super::linked::nest(chats, &self.chats, &self.parents) {
+                    list = list.child(self.render_chat_row(index, nested, cx));
                 }
             }
             if !self.projects.is_empty() {
@@ -427,23 +415,11 @@ impl ChatsView {
                         .child("Chats"),
                 );
             }
-            let unassigned: Vec<_> = self
-                .chats
-                .iter()
-                .filter(|c| {
-                    c.archived_at.is_none()
-                        && self
-                            .metadata
-                            .get(&c.id)
-                            .and_then(|p| p.project_id.as_ref())
-                            .is_none()
-                })
-                .cloned()
-                .collect();
-            for listed in super::linked::nest(unassigned, &self.parents) {
-                list = list.child(self.render_chat_row(listed.chat, listed.nested, cx));
+            let unassigned = groups.remove(&None).unwrap_or_default();
+            for (index, nested) in super::linked::nest(unassigned, &self.chats, &self.parents) {
+                list = list.child(self.render_chat_row(index, nested, cx));
             }
-            if self.chats.iter().all(|c| c.archived_at.is_some()) {
+            if empty {
                 list = list.child(div().p_3().child(muted("Your chats will appear here.")));
             }
         }
@@ -492,12 +468,13 @@ impl ChatsView {
 
     fn render_chat_row(
         &mut self,
-        chat: Chat,
+        index: usize,
         nested: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let chat = &self.chats[index];
         let id = chat.id;
-        let title = self.display_title(&chat);
+        let title = self.display_title(chat);
         let selected = self.active() == Some(id);
         let shown = self.chat_activity(id);
         let state = self.states.get(&id);
@@ -677,8 +654,7 @@ impl ChatsView {
             };
             let active = self.active() == Some(id);
             let state = self.states.get(&id);
-            let waiting =
-                state.is_some_and(|s| s.pending.is_some() || s.activity == Some(Activity::Waiting));
+            let waiting = self.chat_activity(id) == Some(Activity::Waiting);
             let working = waiting || state.is_some_and(|s| s.activity.is_some());
             if waiting {
                 tooltip.push_str("\nWaiting for your input");

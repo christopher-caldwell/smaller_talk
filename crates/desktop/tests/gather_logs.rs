@@ -126,7 +126,8 @@ async fn gathered_logs_export_only_facts_and_a_redacted_model_report() {
         db.clone(),
         sources.clone(),
         model.clone(),
-    );
+    )
+    .with_app_context(db.clone(), db.clone());
 
     let error = service
         .gather(GatherLogsInput {
@@ -206,4 +207,10 @@ async fn gathered_logs_export_only_facts_and_a_redacted_model_report() {
     let settings: Value = serde_json::from_str(&file("settings.json")).unwrap();
     assert_eq!(settings["model"], "claude-test");
     assert_eq!(settings["queue"]["paused"], true);
+    // The app toggles and the chat's link relation, so a bundle shows whether the tools were on.
+    assert_eq!(settings["linked_chats_enabled"], false);
+    assert_eq!(settings["scheduled_tasks_enabled"], false);
+    assert_eq!(settings["link_relation"], "none");
+    let environment: Value = serde_json::from_str(&file("environment.json")).unwrap();
+    assert_eq!(environment["app_version"], "test");
 }

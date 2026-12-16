@@ -169,6 +169,18 @@ pub async fn call_at(
     )
 }
 
+pub async fn instructions(run: &Run) -> Option<String> {
+    let endpoint = run.request.linked_chats.as_ref().unwrap();
+    let (_, reply) = post(
+        endpoint,
+        Some(&endpoint.token),
+        &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}),
+        &[],
+    )
+    .await;
+    reply["result"]["instructions"].as_str().map(str::to_owned)
+}
+
 pub async fn tool_names(run: &Run) -> Vec<String> {
     let endpoint = run.request.linked_chats.as_ref().unwrap();
     let (_, reply) = post(

@@ -199,6 +199,7 @@ impl DiagnosticSources for LocalDiagnostics {
         }
         json!({
             "app_version": self.config.app_version,
+            "build_commit": env!("SMALLER_TALK_BUILD_COMMIT"),
             "macos": os,
             "arch": std::env::consts::ARCH,
             "cli_versions": cli,
@@ -423,7 +424,10 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["facts"]["n"], 1);
         assert!(events[0]["detail"].as_str().unwrap().len() < 10_000);
-        assert_eq!(diagnostics.environment().await["app_version"], "1.0.0");
+        let environment = diagnostics.environment().await;
+        assert_eq!(environment["app_version"], "1.0.0");
+        let commit = environment["build_commit"].as_str().unwrap();
+        assert!(!commit.is_empty() && commit.chars().all(|c| c.is_ascii_alphanumeric()));
 
         let zip = diagnostics
             .save_bundle(

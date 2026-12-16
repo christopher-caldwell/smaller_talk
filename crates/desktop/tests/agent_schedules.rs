@@ -173,6 +173,7 @@ async fn setup(scheduled: bool, linked: bool) -> Setup {
             store: db.clone(),
             conversation: conversation.clone(),
             queue: queue.clone(),
+            approvals: approvals.clone(),
         },
         mpsc::unbounded_channel().0,
     ));

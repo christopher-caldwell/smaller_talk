@@ -3,6 +3,7 @@
 //!
 //! Every rule is enforced here, in the tool handlers. A provider may skip its approval prompt
 //! (Auto and Full access), so the approval card is presentation only.
+mod ask;
 mod watch;
 
 use crate::*;
@@ -156,6 +157,7 @@ pub struct LinkedChatPorts {
     pub store: Arc<dyn LinkStore>,
     pub conversation: Arc<ConversationService>,
     pub queue: QueueCoordinator,
+    pub approvals: Arc<AppApprovals>,
 }
 
 pub struct LinkedChatService {
@@ -165,6 +167,8 @@ pub struct LinkedChatService {
     /// Starts are checked against the child limits one at a time.
     starting: tokio::sync::Mutex<()>,
     observations: std::sync::OnceLock<mpsc::UnboundedSender<watch::Observation>>,
+    /// Where an answer that could not be delivered is reported.
+    queue_events: std::sync::OnceLock<mpsc::WeakUnboundedSender<QueueEvent>>,
 }
 
 impl LinkedChatService {
@@ -175,6 +179,7 @@ impl LinkedChatService {
             live: Default::default(),
             starting: Default::default(),
             observations: Default::default(),
+            queue_events: Default::default(),
         }
     }
 
@@ -200,6 +205,11 @@ impl LinkedChatService {
             .app_settings()
             .await?
             .linked_chats_enabled)
+    }
+
+    /// Whether a schedule started the chat, which therefore cannot ask other chats.
+    pub async fn is_scheduled_run(&self, chat: Uuid) -> Result<bool, LinkedChatError> {
+        Ok(self.ports.store.is_scheduled_run(chat).await?)
     }
 
     /// Whether the caller was started by another chat, and so may not start chats itself.

@@ -292,6 +292,7 @@ fn main() -> anyhow::Result<()> {
             store: store.clone(),
             conversation: conversation.clone(),
             queue: queue.clone(),
+            approvals: app_approvals.clone(),
         },
         linked_output,
     ));
@@ -328,7 +329,7 @@ fn main() -> anyhow::Result<()> {
         workspace: store.clone(),
         chats: store.clone(),
         conversation: conversation.clone(),
-        approvals: app_approvals,
+        approvals: app_approvals.clone(),
     })));
     runtime
         .block_on(scheduler.recover())
@@ -393,6 +394,7 @@ fn main() -> anyhow::Result<()> {
         runtime: runtime.handle().clone(),
         links: store.clone(),
         scheduler,
+        app_approvals: Some(app_approvals),
     };
     let app = gpui_platform::application().with_assets(theme::Icons);
     app.on_reopen(|cx| {

@@ -963,7 +963,8 @@ impl ChatsView {
                     )
                     .child(caption(
                         "An agent can start a separate chat for part of its work, message it, \
-                         and is woken with a short note when that chat finishes a turn.",
+                         and is woken with a short note when that chat finishes a turn. It can \
+                         also ask an existing chat you name a question and get the answer back.",
                     )),
             )
             .child(toggle(
@@ -986,7 +987,8 @@ impl ChatsView {
                 "Off by default. A woken agent runs a turn with nobody watching. Starting a \
                  chat asks for approval unless the chat's permissions are Auto or Full access, \
                  and is refused in Plan mode. A chat never gets more permissions than the chat \
-                 that started it. Notes from a linked chat are another agent's words.",
+                 that started it. A question to an existing chat is always shown to you before it is \
+                 sent. Notes from another chat are another agent's words.",
             ))
     }
 

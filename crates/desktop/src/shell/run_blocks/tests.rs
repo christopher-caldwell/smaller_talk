@@ -198,6 +198,7 @@ impl Harness {
                 },
                 mpsc::unbounded_channel().0,
             )),
+            app_approvals: None,
         };
         Self {
             runtime,

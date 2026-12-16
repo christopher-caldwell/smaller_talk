@@ -5,7 +5,7 @@ use gpui::{
 };
 use smaller_talk_domain::{
     ChatDelegations, ChatPlan, Delegation, DelegationStatus, Message, MessageOrigin, MessageRole,
-    OriginKind, StepStatus,
+    OriginKind, READ_ANSWER_BYTES, StepStatus,
 };
 use std::{ops::Range, sync::Arc, time::Duration};
 use uuid::Uuid;
@@ -384,6 +384,15 @@ impl ChatsView {
         } else {
             (0, None)
         };
+        // A reply to another chat's question goes to that chat, so it is not repeated here.
+        // One too long to be sent whole stays, since the asker is told to read it here.
+        let sent_elsewhere = message.role == MessageRole::Assistant
+            && message.body.len() <= READ_ANSWER_BYTES
+            && index
+                .checked_sub(1)
+                .and_then(|before| self.states[&chat].messages.get(before))
+                .and_then(|before| self.origins.get(&before.id))
+                .is_some_and(|origin| origin.kind == OriginKind::Question);
         message.body = self.displayed_response_body(&message);
         let files = self.states[&chat]
             .files
@@ -398,9 +407,11 @@ impl ChatsView {
             .flex()
             .flex_col()
             .gap_2()
-            .py_3();
-        if let Some((origin, text)) = note {
-            body = body.child(self.render_note(chat, message.id, &origin, &text, window, cx));
+            .when(!sent_elsewhere, |body| body.py_3());
+        if sent_elsewhere {
+            // Only what hangs off the turn, below, is shown.
+        } else if let Some((origin, text)) = note {
+            body = body.child(self.render_note(chat, index, &origin, &text, window, cx));
         } else if message.role == MessageRole::User {
             let content = self.render_markdown(chat, message.id, &message.body, window, cx);
             let has_text = !message.body.trim().is_empty();
@@ -455,6 +466,7 @@ impl ChatsView {
             let content = self.render_markdown(chat, message.id, &message.body, window, cx);
             body = body.child(
                 row()
+                    .debug_selector(|| format!("assistant-{}", message.id))
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .text_color(rgb(MUTED))
@@ -539,7 +551,7 @@ impl ChatsView {
                     )),
             );
         }
-        if message.role == MessageRole::Assistant {
+        if message.role == MessageRole::Assistant && !sent_elsewhere {
             let source = message.body.clone();
             let message_id = message.id;
             let copied = self.states[&chat].copied == Some(message_id);
@@ -620,12 +632,13 @@ impl ChatsView {
     fn render_note(
         &mut self,
         chat: Uuid,
-        message: Uuid,
+        item: usize,
         origin: &MessageOrigin,
         text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let message = origin.message_id;
         if origin.kind == OriginKind::BackgroundFollowUp {
             // Claude's own reply follows. The stored text was never sent, so only the event
             // that prompted the reply shows.
@@ -658,6 +671,7 @@ impl ChatsView {
         let lead = match origin.kind {
             OriginKind::Brief => Some("Brief from"),
             OriginKind::Message => Some("Message from"),
+            OriginKind::Question => Some("Question from"),
             OriginKind::Note | OriginKind::BackgroundFollowUp => None,
         };
         for (index, section) in crate::notes::sections(origin.kind, text)
@@ -672,6 +686,12 @@ impl ChatsView {
                 .unwrap_or_else(|| "A linked chat".into());
             let exists = known.is_some();
             let failed = section.outcome.as_deref() == Some("failed");
+            // What another chat answered is already told to the agent here, so it starts
+            // folded: the card says that it answered, and the text is one click away.
+            let foldable =
+                section.outcome.as_deref() == Some("answered") && !section.body.is_empty();
+            let key = format!("answer:{}", crate::notes::section_id(message, index));
+            let open = !foldable || self.states[&chat].expanded_runs.contains(&key);
             let header = row()
                 .gap_1()
                 .min_w(px(0.))
@@ -711,13 +731,34 @@ impl ChatsView {
                             .text_color(rgb(if failed { DANGER } else { MUTED }))
                             .child(outcome),
                     )
+                })
+                .when(foldable, |row| {
+                    let key = key.clone();
+                    row.child(div().flex_1()).child(
+                        div()
+                            .id(element_id("answer-toggle", format!("{message}:{index}")))
+                            .debug_selector(|| "answer-toggle".into())
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(rgb(TEXT)))
+                            .child(
+                                icon(if open { "chevron-down" } else { "chevron" }).size(px(12.)),
+                            )
+                            .child(if open { "Hide answer" } else { "Show answer" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_answer(chat, &key, item, cx)
+                            })),
+                    )
                 });
             card = card
                 .when(index > 0, |card| {
                     card.child(div().h(px(1.)).w_full().bg(quiet_border()))
                 })
                 .child(header);
-            if !section.body.is_empty() {
+            if open && !section.body.is_empty() {
                 let id = crate::notes::section_id(message, index);
                 card = card.child(self.render_markdown(chat, id, &section.body, window, cx));
             }
@@ -928,6 +969,18 @@ impl ChatsView {
             list = list.child(entry);
         }
         list.into_any_element()
+    }
+
+    /// Fold or unfold an answer card, whose message is item `item` of the list.
+    fn toggle_answer(&mut self, chat: Uuid, key: &str, item: usize, cx: &mut Context<Self>) {
+        let Some(state) = self.states.get_mut(&chat) else {
+            return;
+        };
+        if !state.expanded_runs.remove(key) {
+            state.expanded_runs.insert(key.to_owned());
+        }
+        state.list.remeasure_items(item..item + 1);
+        cx.notify();
     }
 
     fn toggle_delegation_report(&mut self, chat: Uuid, id: &str, cx: &mut Context<Self>) {

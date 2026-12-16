@@ -9,6 +9,11 @@ pub(super) enum Observation {
         chat: Uuid,
         message: Uuid,
     },
+    /// The user's answer to a question the turn asked them.
+    UserAnswer {
+        chat: Uuid,
+        message: Uuid,
+    },
     Waiting(Uuid),
     Resumed(Uuid),
     Finished {
@@ -29,6 +34,10 @@ impl Observation {
                     message: message.id,
                 }
             }
+            QueueEvent::Conversation(ConversationEvent::UserAnswer(message)) => Self::UserAnswer {
+                chat: message.chat_id,
+                message: message.id,
+            },
             QueueEvent::Conversation(ConversationEvent::Interaction {
                 chat_id,
                 interaction,
@@ -59,6 +68,7 @@ impl LinkedChatService {
     ) {
         let (observations, mut pending) = mpsc::unbounded_channel();
         let _ = self.observations.set(observations.clone());
+        let _ = self.queue_events.set(output.downgrade());
         let describer = self.clone();
         tokio::spawn(async move {
             while let Some(mut event) = input.recv().await {
@@ -105,6 +115,9 @@ impl LinkedChatService {
                 live.status.insert(chat, LiveStatus::Running);
                 live.inputs.insert(chat, Vec::new());
             }
+            Observation::UserAnswer { chat, message } => {
+                self.live().inputs.entry(chat).or_default().push(message);
+            }
             Observation::Waiting(chat) => {
                 self.live().status.insert(chat, LiveStatus::Waiting);
             }
@@ -142,6 +155,12 @@ impl LinkedChatService {
                         live.messaged_parent.remove(&chat),
                     )
                 };
+                if let Err(error) = self.answer_questions(chat, outcome, &inputs).await {
+                    DiagnosticEvent::new("linked_chats", "answer_failed")
+                        .chat(chat)
+                        .detail(error_chain(&error))
+                        .record();
+                }
                 if let Err(error) = self
                     .finished(chat, outcome, error, inputs, messaged_parent)
                     .await
@@ -274,7 +293,7 @@ impl LinkedChatService {
     }
 
     /// The original answer of the turn's last reply, if it wrote one.
-    async fn turn_answer(
+    pub(super) async fn turn_answer(
         &self,
         chat: Uuid,
         inputs: &[Uuid],
@@ -284,8 +303,12 @@ impl LinkedChatService {
             .iter()
             .position(|m| inputs.contains(&m.id))
             .unwrap_or(messages.len());
+        // A later turn may already have been saved by the time this one is looked at.
         let Some(reply) = messages[start..]
             .iter()
+            .take_while(|m| m.role != MessageRole::User || inputs.contains(&m.id))
+            .collect::<Vec<_>>()
+            .into_iter()
             .rev()
             .find(|m| m.role == MessageRole::Assistant)
         else {

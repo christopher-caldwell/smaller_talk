@@ -97,13 +97,14 @@ impl ExecutionAdapter for Agent {
 struct Setup {
     db: Arc<SqliteChatStore>,
     queue: QueueCoordinator,
+    approvals: Arc<AppApprovals>,
     linked: Arc<LinkedChatService>,
     runs: mpsc::UnboundedReceiver<Run>,
     started: mpsc::UnboundedReceiver<LinkedChatEvent>,
     chats: ChatService,
     events: mpsc::UnboundedReceiver<QueueEvent>,
     running: std::collections::HashSet<Uuid>,
-    _temp: tempfile::TempDir,
+    temp: Arc<tempfile::TempDir>,
 }
 
 async fn setup(enabled: bool) -> Setup {
@@ -111,6 +112,12 @@ async fn setup(enabled: bool) -> Setup {
     let path = temp.path().join("chats.sqlite3");
     create_empty_database(&path).await.unwrap();
     migrate_existing(&path).await.unwrap();
+    open_app(Arc::new(temp), enabled).await
+}
+
+/// The app over an existing database, as after a launch.
+async fn open_app(temp: Arc<tempfile::TempDir>, enabled: bool) -> Setup {
+    let path = temp.path().join("chats.sqlite3");
     let db = Arc::new(SqliteChatStore::new(open_existing(&path).await.unwrap()));
     db.save_app_settings(&AppSettings {
         linked_chats_enabled: enabled,
@@ -120,6 +127,7 @@ async fn setup(enabled: bool) -> Setup {
     .unwrap();
     let (tx, runs) = mpsc::unbounded_channel();
     let server = LinkedChatServer::new();
+    let approvals = Arc::new(AppApprovals::default());
     let conversation = Arc::new(
         ConversationService::new(
             db.clone(),
@@ -137,7 +145,8 @@ async fn setup(enabled: bool) -> Setup {
             db.clone(),
         )
         .with_display(db.clone())
-        .with_linked_chats(Arc::new(server.clone())),
+        .with_linked_chats(Arc::new(server.clone()))
+        .with_app_approvals(approvals.clone()),
     );
     let (output, coordinator_events) = mpsc::unbounded_channel();
     let queue = QueueCoordinator::start(
@@ -162,6 +171,7 @@ async fn setup(enabled: bool) -> Setup {
             store: db.clone(),
             conversation,
             queue: queue.clone(),
+            approvals: approvals.clone(),
         },
         linked_output,
     ));
@@ -172,12 +182,13 @@ async fn setup(enabled: bool) -> Setup {
         chats: ChatService::new(db.clone(), db.clone()).with_setup_writes(db.clone()),
         db,
         queue,
+        approvals,
         linked,
         runs,
         started,
         events,
         running: Default::default(),
-        _temp: temp,
+        temp,
     }
 }
 
@@ -280,6 +291,10 @@ impl Setup {
 /// Call a tool as the chat whose turn this is, with the token that turn was given.
 async fn call(run: &Run, tool: &str, arguments: Value) -> (String, bool) {
     let endpoint = run.request.linked_chats.as_ref().expect("tools offered");
+    call_at(endpoint, tool, arguments).await
+}
+
+async fn call_at(endpoint: &LinkedChatsEndpoint, tool: &str, arguments: Value) -> (String, bool) {
     let (status, reply) = post(
         endpoint,
         Some(&endpoint.token),
@@ -392,7 +407,8 @@ async fn tools_are_offered_only_while_the_setting_is_on() {
             "start_chat",
             "send_message",
             "list_linked_chats",
-            "read_linked_chat"
+            "read_linked_chat",
+            "ask_chat"
         ]
     );
     // Turning it off later refuses calls from turns that were offered the tools.
@@ -958,4 +974,353 @@ async fn a_start_chat_approval_names_the_provider_and_model_the_chat_would_get()
         ]
     );
     drop(run);
+}
+
+impl Setup {
+    async fn named(&self, title: &str) -> Uuid {
+        let id = self.chat().await;
+        sqlx::query("UPDATE chats SET title = ? WHERE id = ?")
+            .bind(title)
+            .bind(id.to_string())
+            .execute(self.db.pool())
+            .await
+            .unwrap();
+        id
+    }
+    /// Call `ask_chat` from `run`, up to the card it shows.
+    async fn ask(&mut self, run: &Run, title: &str) -> (Interaction, Asking) {
+        let endpoint = run.request.linked_chats.clone().unwrap();
+        let arguments = json!({"title": title, "question": " Why SQLite? "});
+        let asking = tokio::spawn(async move { call_at(&endpoint, "ask_chat", arguments).await });
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(5), self.events.recv())
+                .await
+                .expect("a card should be shown")
+                .unwrap();
+            self.track(&event);
+            if let QueueEvent::Conversation(ConversationEvent::Interaction {
+                interaction, ..
+            }) = event
+            {
+                return (interaction, asking);
+            }
+        }
+    }
+    /// Answer the card as the window does: to the app, whether or not the turn is still running.
+    fn respond(&self, chat: Uuid, card: &Interaction, approved: bool) {
+        assert!(card.deferred, "a card that outlives its turn");
+        self.approvals.answer(
+            chat,
+            &InteractionResponse {
+                id: card.id.clone(),
+                approved,
+                answers: Default::default(),
+            },
+        );
+    }
+    /// The user approves `card`; returns once its question is queued.
+    async fn approve(&self, chat: Uuid, card: &Interaction) {
+        let count = || async {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM message_origins WHERE kind = 'question'",
+            )
+            .fetch_one(self.db.pool())
+            .await
+            .unwrap()
+        };
+        let before = count().await;
+        self.respond(chat, card, true);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while count().await == before {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the approved question should be queued");
+    }
+    /// The error shown in `chat`, once there is one.
+    async fn failure(&mut self, chat: Uuid) -> String {
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(5), self.events.recv())
+                .await
+                .expect("an error should be shown")
+                .unwrap();
+            self.track(&event);
+            if let QueueEvent::Error(id, error) = event
+                && id == chat
+            {
+                return error.to_string();
+            }
+        }
+    }
+    /// `from` asks the chat titled `title` and the user approves.
+    async fn asked(&mut self, from: &Run, title: &str) {
+        let (card, asking) = self.ask(from, title).await;
+        let (text, error) = asking.await.unwrap();
+        assert!(!error && text.contains("is now shown"), "{text}");
+        self.approve(from.chat(), &card).await;
+    }
+}
+
+type Asking = tokio::task::JoinHandle<(String, bool)>;
+
+#[tokio::test]
+async fn an_asked_chat_answers_once_and_only_the_answer_comes_back() {
+    let mut s = setup(true).await;
+    let a = s.named("Chat A").await;
+    let b = s.named("Chat B").await;
+    let unrelated = s.turn(a, "unrelated work").await;
+    let run = s.turn(b, "Ask Chat A why it chose SQLite.").await;
+    let (card, asking) = s.ask(&run, "  chat a ").await;
+    let InteractionKind::Approval(shown) = &card.kind else {
+        panic!("an approval: {card:?}");
+    };
+    let fields: Vec<_> = shown
+        .fields
+        .iter()
+        .map(|f| (f.label.as_str(), f.value.as_str()))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            ("From", "Chat B"),
+            ("To", "Chat A"),
+            ("Provider", "Codex"),
+            ("Project", "The folder Smaller Talk was launched in"),
+            ("Question", "Why SQLite?"),
+        ]
+    );
+    let (text, error) = asking.await.unwrap();
+    assert!(
+        !error
+            && text.contains("chat \"Chat A\"")
+            && text.contains("Do not say the question was sent"),
+        "{text}"
+    );
+    s.approve(b, &card).await;
+    run.answer("Asked.");
+    s.finished(&[b]).await;
+
+    // The question waits behind A's own work, and cannot be steered into it.
+    let entry = s.db.queue(a).await.unwrap().entries.last().unwrap().id;
+    unrelated
+        .events
+        .send(ExecutionEvent::SteeringAvailable(true))
+        .unwrap();
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), s.events.recv())
+            .await
+            .expect("steering should be offered")
+            .unwrap();
+        s.track(&event);
+        if matches!(
+            event,
+            QueueEvent::Conversation(ConversationEvent::SteeringAvailable { .. })
+        ) {
+            break;
+        }
+    }
+    s.queue.steer(SteerQueueInput {
+        chat_id: a,
+        entry_id: entry,
+    });
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), s.events.recv())
+            .await
+            .expect("steering should be refused")
+            .unwrap();
+        s.track(&event);
+        if let QueueEvent::Error(chat, error) = event {
+            assert!(
+                chat == a && error.to_string().contains("own turn"),
+                "{error}"
+            );
+            break;
+        }
+    }
+    s.no_run().await;
+    unrelated.answer("unrelated result");
+
+    let answering = s.next_run().await;
+    assert_eq!(answering.chat(), a);
+    assert_eq!(
+        answering.request.prompt,
+        chat_question("Chat B", b, "Why SQLite?")
+    );
+    answering.answer("It is one file.");
+    let woken = s.next_run().await;
+    assert_eq!(woken.chat(), b);
+    assert_eq!(
+        woken.request.prompt,
+        chat_answer("Chat A", a, QuestionReply::Answer("It is one file."))
+    );
+    let (text, error) = call(&woken, "read_linked_chat", json!({"chat_id": a})).await;
+    assert!(error && text.contains("not linked"), "{text}");
+    assert_eq!(s.db.link_of_child(a).await.unwrap(), None);
+    assert_eq!(s.db.link_of_child(b).await.unwrap(), None);
+    woken.answer("Chat A chose it because it is one file.");
+    s.no_run().await;
+    let again = s.turn(a, "carry on").await;
+    let (text, error) = call(&again, "read_linked_chat", json!({"chat_id": b})).await;
+    assert!(error && text.contains("not linked"), "{text}");
+    again.answer("ok");
+    s.no_run().await;
+}
+
+#[tokio::test]
+async fn a_question_is_refused_or_declined_without_sending() {
+    let mut s = setup(true).await;
+    let a = s.named("Chat A").await;
+    let b = s.named("Chat B").await;
+    s.named("Twin").await;
+    s.named("twin ").await;
+    let run = s.turn(b, "go").await;
+    for (title, question, expected) in [
+        ("Chat A", "  ", "empty"),
+        ("Chat", "q", "No single chat"),
+        ("Twin", "q", "No single chat"),
+        ("chat b", "q", "That is this chat"),
+    ] {
+        let (text, error) =
+            call(&run, "ask_chat", json!({"title":title,"question":question})).await;
+        assert!(error && text.contains(expected), "{expected}: {text}");
+        assert!(
+            !text.contains("Chat A"),
+            "no other chats are listed: {text}"
+        );
+    }
+    // Declined: nothing is sent, and the chat is not told.
+    let (card, asking) = s.ask(&run, "Chat A").await;
+    asking.await.unwrap();
+    s.respond(b, &card, false);
+
+    // Archived while the card was open.
+    let (card, asking) = s.ask(&run, "Chat A").await;
+    asking.await.unwrap();
+    s.queue.set_archived(a, true).await.unwrap();
+    s.respond(b, &card, true);
+    assert!(s.failure(b).await.contains("archived or deleted"));
+    s.queue.set_archived(a, false).await.unwrap();
+
+    // Turned off while the card was open.
+    let (card, asking) = s.ask(&run, "Chat A").await;
+    asking.await.unwrap();
+    s.db.save_app_settings(&AppSettings::default())
+        .await
+        .unwrap();
+    s.respond(b, &card, true);
+    assert!(s.failure(b).await.contains("turned off"));
+    assert!(s.db.queue(a).await.unwrap().entries.is_empty());
+    run.answer("ok");
+    s.no_run().await;
+}
+
+#[tokio::test]
+async fn a_mixed_failed_or_stopped_answer_shares_no_text() {
+    let mut s = setup(true).await;
+    let a = s.named("Chat A").await;
+    let b = s.named("Chat B").await;
+
+    let run = s.turn(b, "go").await;
+    s.asked(&run, "Chat A").await;
+    run.answer("asked");
+    let answering = s.next_run().await;
+    answering
+        .events
+        .send(ExecutionEvent::QuestionAnswered("a private aside".into()))
+        .unwrap();
+    answering.answer("private answer");
+    let woken = s.next_run().await;
+    assert!(woken.request.prompt.contains("Other messages joined"));
+    assert!(!woken.request.prompt.contains("private"));
+
+    s.asked(&woken, "Chat A").await;
+    woken.answer("asked");
+    let answering = s.next_run().await;
+    drop(answering.events);
+    answering.finish.send(Err("secret failure".into())).unwrap();
+    let woken = s.next_run().await;
+    assert!(woken.request.prompt.contains("failed before it answered"));
+    assert!(!woken.request.prompt.contains("secret"));
+    woken.answer("ok");
+    s.finished(&[a, b]).await;
+
+    // Resuming sends the failed question again, and its answer then comes back.
+    s.queue.resume(a);
+    let retried = s.next_run().await;
+    assert_eq!(retried.chat(), a);
+    retried.answer("second try");
+    let woken = s.next_run().await;
+    assert!(woken.request.prompt.ends_with("\nsecond try"));
+    woken.answer("ok");
+    s.finished(&[a, b]).await;
+
+    let run = s.turn(b, "again").await;
+    s.asked(&run, "Chat A").await;
+    run.answer("asked");
+    let answering = s.next_run().await;
+    assert_eq!(answering.chat(), a);
+    let entry = s.db.queue(a).await.unwrap().entries[0].id;
+    s.queue.stop(a, entry);
+    s.no_run().await;
+}
+
+#[tokio::test]
+async fn an_answer_is_dropped_for_an_archived_asker_or_with_the_tools_off() {
+    let mut s = setup(true).await;
+    s.named("Chat A").await;
+    let b = s.named("Chat B").await;
+    let run = s.turn(b, "go").await;
+    s.asked(&run, "Chat A").await;
+    run.answer("asked");
+    let answering = s.next_run().await;
+    s.finished(&[b]).await;
+    s.queue.set_archived(b, true).await.unwrap();
+    answering.answer("late");
+    s.no_run().await;
+    assert!(s.db.queue(b).await.unwrap().entries.is_empty());
+
+    s.queue.set_archived(b, false).await.unwrap();
+    let run = s.turn(b, "again").await;
+    s.asked(&run, "Chat A").await;
+    run.answer("asked");
+    let answering = s.next_run().await;
+    s.db.save_app_settings(&AppSettings::default())
+        .await
+        .unwrap();
+    answering.answer("late");
+    s.no_run().await;
+    assert!(s.db.queue(b).await.unwrap().entries.is_empty());
+}
+
+#[tokio::test]
+async fn a_queued_question_keeps_its_sender_across_a_restart() {
+    let mut s = setup(true).await;
+    let a = s.named("Chat A").await;
+    let b = s.named("Chat B").await;
+    // Never finished: it is still running when the app goes away.
+    let _unrelated = s.turn(a, "unrelated work").await;
+    let run = s.turn(b, "go").await;
+    s.asked(&run, "Chat A").await;
+    run.answer("asked");
+    s.finished(&[b]).await;
+
+    s.db.recover_queues().await.unwrap();
+    let mut next = open_app(s.temp.clone(), true).await;
+    // The interrupted work is for the user to retry or remove; the question waits behind it.
+    let interrupted = next.db.queue(a).await.unwrap().entries[0].id;
+    next.queue.remove(RemoveQueueInput {
+        chat_id: a,
+        entry_id: interrupted,
+    });
+    next.queue.resume(a);
+    let answering = next.next_run().await;
+    assert_eq!(answering.chat(), a);
+    answering.answer("It is one file.");
+    let woken = next.next_run().await;
+    assert_eq!(woken.chat(), b);
+    assert_eq!(
+        woken.request.prompt,
+        chat_answer("Chat A", a, QuestionReply::Answer("It is one file."))
+    );
 }

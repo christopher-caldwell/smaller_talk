@@ -3,7 +3,9 @@ use crate::{
     theme::*,
 };
 use gpui::{AnyElement, Context, IntoElement, div, prelude::*, px, rgb};
-use smaller_talk_domain::{ApprovalAction, InteractionKind, LinkedChatPreview};
+use smaller_talk_domain::{
+    ApprovalAction, ApprovalPresentation, InteractionKind, LinkedChatPreview,
+};
 use uuid::Uuid;
 
 impl ChatsView {
@@ -31,8 +33,38 @@ impl ChatsView {
         };
         let heading = if start_chat.is_some() {
             "Start a linked chat?".to_owned()
+        } else if let InteractionKind::Approval(presentation) = &request.kind
+            && presentation.action == ApprovalAction::AskChat
+        {
+            String::new()
         } else {
             request.title.clone()
+        };
+        // Both chats are named in the app's green, so neither is mistaken for the other.
+        let asking = match &request.kind {
+            InteractionKind::Approval(presentation)
+                if presentation.action == ApprovalAction::AskChat =>
+            {
+                let name = |label: &str| {
+                    div()
+                        .text_color(rgb(ACCENT))
+                        .child(ask_field(presentation, label))
+                };
+                Some(
+                    row()
+                        .flex_wrap()
+                        .gap_x_1()
+                        .child(name("From"))
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::NORMAL)
+                                .text_color(rgb(MUTED))
+                                .child("wants to ask"),
+                        )
+                        .child(name("To")),
+                )
+            }
+            _ => None,
         };
         let card = div()
             .id(element_id(
@@ -58,7 +90,10 @@ impl ChatsView {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_size(px(13.))
                     .line_height(px(20.))
-                    .child(heading),
+                    .map(|title| match asking {
+                        Some(asking) => title.child(asking),
+                        None => title.child(heading),
+                    }),
             );
         // Only the request body scrolls. Keep its title and native decision actions
         // reachable together, including when the composer shares a short window.
@@ -214,6 +249,49 @@ impl ChatsView {
                     .child(div().flex_1())
                     .child(details_toggle(id, expanded, None, cx));
             }
+            InteractionKind::Approval(presentation)
+                if presentation.action == ApprovalAction::AskChat =>
+            {
+                details = details.child(
+                    div()
+                        .debug_selector(|| "ask-chat-question".into())
+                        .text_size(px(14.))
+                        .line_height(px(22.))
+                        .when(!expanded, |question| question.line_clamp(3))
+                        .child(format!(
+                            "\u{201c}{}\u{201d}",
+                            ask_field(presentation, "Question")
+                        )),
+                );
+                if expanded {
+                    details = details.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(
+                        format!(
+                            "{}, {}. {}",
+                            ask_field(presentation, "Provider"),
+                            ask_field(presentation, "Project"),
+                            presentation.explanation.clone().unwrap_or_default()
+                        ),
+                    ));
+                }
+                actions = actions
+                    .child(
+                        compact_button("approve-request", presentation.allow_label.clone())
+                            .debug_selector(|| "approve-request".into())
+                            .bg(rgb(PANEL_HOVER))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.respond(id, true, cx)),
+                            ),
+                    )
+                    .child(
+                        compact_button("decline-request", "Decline")
+                            .text_color(rgb(MUTED))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.respond(id, false, cx)),
+                            ),
+                    )
+                    .child(div().flex_1())
+                    .child(details_toggle(id, expanded, None, cx));
+            }
             InteractionKind::Approval(presentation) => {
                 let arguments_index =
                     presentation.fields.len() + usize::from(presentation.explanation.is_some());
@@ -338,23 +416,32 @@ impl ChatsView {
 
 /// "Write fizzbuzz.py · Codex, GPT-6.2-Sol": the chat a `start_chat` request would start.
 pub(crate) fn start_chat_summary(preview: &LinkedChatPreview) -> gpui::Div {
-    let caption = start_chat_caption(preview);
+    let title = if preview.title.is_empty() {
+        "Untitled chat".to_owned()
+    } else {
+        preview.title.clone()
+    };
+    summary_line(title, start_chat_caption(preview))
+}
+
+/// One field of an `ask_chat` card, empty if it has none.
+fn ask_field(presentation: &ApprovalPresentation, label: &str) -> String {
+    presentation
+        .fields
+        .iter()
+        .find(|field| field.label == label)
+        .map_or_else(String::new, |field| field.value.clone())
+}
+
+/// A chat's title and what it runs as, on one line.
+fn summary_line(title: String, caption: Option<String>) -> gpui::Div {
     row()
         .min_w(px(0.))
         .gap_1()
         .items_baseline()
         .text_size(px(14.))
         .line_height(px(22.))
-        .child(
-            div()
-                .min_w(px(0.))
-                .truncate()
-                .child(if preview.title.is_empty() {
-                    "Untitled chat".to_owned()
-                } else {
-                    preview.title.clone()
-                }),
-        )
+        .child(div().min_w(px(0.)).truncate().child(title))
         .when_some(caption, |line, caption| {
             line.child(
                 div()

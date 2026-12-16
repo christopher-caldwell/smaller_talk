@@ -2,6 +2,7 @@
 use super::*;
 use crate::shell::run_blocks::tests::{Harness, click, wait};
 use gpui::{TestAppContext, VisualTestContext};
+use smaller_talk_domain::{QuestionReply, chat_answer};
 
 /// A chat linked to the harness chat, stored before the window opens.
 fn linked_child(harness: &Harness) -> Uuid {
@@ -129,6 +130,86 @@ fn a_background_follow_up_in_any_chat_is_a_quiet_marker(cx: &mut TestAppContext)
     cx.run_until_parked();
     assert!(cx.debug_bounds("background-follow-up").is_some());
     assert!(cx.debug_bounds("linked-note").is_none());
+}
+
+#[gpui::test]
+fn an_answer_in_a_chat_with_no_links_is_a_card(cx: &mut TestAppContext) {
+    let mut harness = Harness::new();
+    let chat = harness.chat;
+    let answer = Uuid::new_v4();
+    let store = harness.store.clone();
+    let runtime = harness.runtime.handle().clone();
+    let (view, cx) = harness.open("Answer", cx);
+    // Saved while the chat is open, as in the app.
+    let asked = Uuid::new_v4();
+    runtime
+        .block_on(store.record_origin(&MessageOrigin {
+            message_id: answer,
+            chat_id: chat,
+            origin_chat_id: asked,
+            kind: OriginKind::Note,
+        }))
+        .unwrap();
+    let message = Message {
+        id: answer,
+        chat_id: chat,
+        role: MessageRole::User,
+        body: chat_answer("Chat A", asked, QuestionReply::Answer("One file.")),
+        created_at: chrono::Utc::now(),
+    };
+    view.update(cx, |v, cx| {
+        v.apply_event(
+            UiEvent::Queue(QueueEvent::Conversation(ConversationEvent::UserMessage(
+                message,
+            ))),
+            cx,
+        );
+    });
+    wait(&view, cx, |v| v.origins.contains_key(&answer));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("linked-note").is_some());
+    // The answer is folded behind its toggle, since the agent repeats it.
+    assert!(cx.debug_bounds("answer-toggle").is_some());
+}
+
+#[gpui::test]
+fn the_reply_to_a_question_is_not_shown_in_the_asked_chat(cx: &mut TestAppContext) {
+    let mut harness = Harness::new();
+    let chat = harness.chat;
+    let question = Uuid::new_v4();
+    let reply = Uuid::new_v4();
+    harness
+        .runtime
+        .block_on(harness.store.record_origin(&MessageOrigin {
+            message_id: question,
+            chat_id: chat,
+            origin_chat_id: Uuid::new_v4(),
+            kind: OriginKind::Question,
+        }))
+        .unwrap();
+    let (view, cx) = harness.open("Answer", cx);
+    let message = |id, role, body: &str| Message {
+        id,
+        chat_id: chat,
+        role,
+        body: body.into(),
+        created_at: chrono::Utc::now(),
+    };
+    view.update(cx, |v, cx| {
+        for event in [
+            ConversationEvent::UserMessage(message(question, MessageRole::User, "Why?")),
+            ConversationEvent::AssistantMessage(message(reply, MessageRole::Assistant, "Because.")),
+        ] {
+            v.apply_event(UiEvent::Queue(QueueEvent::Conversation(event)), cx);
+        }
+    });
+    wait(&view, cx, |v| v.origins.contains_key(&question));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("linked-note").is_some());
+    assert!(
+        cx.debug_bounds(Box::leak(format!("assistant-{reply}").into_boxed_str()))
+            .is_none()
+    );
 }
 
 #[gpui::test]

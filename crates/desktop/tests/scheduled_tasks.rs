@@ -195,6 +195,7 @@ async fn setup(enabled: bool) -> Setup {
             store: db.clone(),
             conversation,
             queue: queue.clone(),
+            approvals: Default::default(),
         },
         mpsc::unbounded_channel().0,
     ));
@@ -639,6 +640,11 @@ async fn a_scheduled_runs_chat_cannot_start_linked_chats() {
         )
         .await;
     match refused {
+        Err(LinkedChatError::Refused(reason)) => assert!(reason.contains("schedule"), "{reason}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    let asked = setup.linked.ask_chat(run.chat(), "Any", "Why?").await;
+    match asked {
         Err(LinkedChatError::Refused(reason)) => assert!(reason.contains("schedule"), "{reason}"),
         other => panic!("expected a refusal, got {other:?}"),
     }

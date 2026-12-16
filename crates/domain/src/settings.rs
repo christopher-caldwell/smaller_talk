@@ -96,6 +96,8 @@ pub enum ApprovalAction {
     Files,
     Permissions,
     Tool,
+    /// The app's own `ask_chat`, which has a card of its own.
+    AskChat,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ApprovalField {

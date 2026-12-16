@@ -15,6 +15,12 @@ struct QueueRow {
 
 #[async_trait]
 impl QueueQueries for SqliteChatStore {
+    async fn is_chat_question(&self, entry: Uuid) -> Result<bool, PersistenceError> {
+        Ok(smaller_talk_application::LinkStore::origin(self, entry)
+            .await?
+            .is_some_and(|origin| origin.kind == OriginKind::Question))
+    }
+
     async fn queue(&self, chat: Uuid) -> Result<MessageQueue, PersistenceError> {
         let chat = chat.to_string();
         let rows = sqlx::query_file_as!(QueueRow, "src/queue/sql/list.sql", chat)

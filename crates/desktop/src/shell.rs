@@ -70,6 +70,7 @@ pub struct Services {
     pub runtime: tokio::runtime::Handle,
     pub links: Arc<dyn LinkStore>,
     pub scheduler: Arc<SchedulerService>,
+    pub app_approvals: Option<Arc<AppApprovals>>,
 }
 
 /// What the services report to the window.
@@ -1387,12 +1388,8 @@ impl ChatsView {
                         self.catalogs.insert(catalog.provider, Ok(catalog.clone()));
                     }
                     // A message an agent wrote has an origin, saved before it was queued. Any
-                    // chat can get the marker of an agent's reply to finished background work.
-                    if let ConversationEvent::UserMessage(message) = &event
-                        && (self.parents.contains_key(&message.chat_id)
-                            || self.parents.values().any(|p| *p == message.chat_id)
-                            || message.body == BACKGROUND_FOLLOW_UP_TEXT)
-                    {
+                    // chat can get one: a question, its answer or a background follow-up.
+                    if let ConversationEvent::UserMessage(message) = &event {
                         let links = self.services.links.clone();
                         let sender = self.sender.clone();
                         let message = message.id;
@@ -2592,6 +2589,32 @@ impl ChatsView {
     /// Send the chosen answers to a deferred question as the next message, or dismiss it.
     fn answer_deferred(&mut self, id: Uuid, send: bool, cx: &mut Context<Self>) {
         self.focus_composer = true;
+        // The app's own cards are answered to the app, not sent to the provider.
+        if let Some(card) = self
+            .states
+            .get(&id)
+            .and_then(|s| s.pending.as_ref())
+            .map(|p| p.request.id.clone())
+            .filter(|card| AppApprovals::owns(card))
+        {
+            if let Some(approvals) = self.services.app_approvals.clone() {
+                self.services.runtime.spawn(async move {
+                    approvals.answer(
+                        id,
+                        &InteractionResponse {
+                            id: card,
+                            approved: send,
+                            answers: Default::default(),
+                        },
+                    );
+                });
+            }
+            if let Some(state) = self.states.get_mut(&id) {
+                dismiss_deferred(state);
+            }
+            cx.notify();
+            return;
+        }
         if send {
             let Some(pending) = self.states.get(&id).and_then(|s| s.pending.as_ref()) else {
                 return;

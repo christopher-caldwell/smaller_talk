@@ -127,6 +127,22 @@ pub(super) fn definitions(child: bool) -> Vec<Value> {
     tools
 }
 
+fn ask_definition() -> Value {
+    json!({
+        "name": "ask_chat",
+        "description": "Ask one of the user's existing chats a question, when the user names that chat. Write the question so it stands on its own: that chat cannot see this conversation. The user checks the destination and wording first, so the call can take minutes. Then end your turn: the chat's answer arrives here as a new message, for you to explain to the user.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": { "type": "string", "description": "The chat's exact title, as the user gave it." },
+                "question": { "type": "string", "description": "The question, complete on its own." }
+            },
+            "required": ["title", "question"],
+            "additionalProperties": false
+        }
+    })
+}
+
 /// The tools the caller is offered now, by setting and by what kind of chat it is.
 async fn list(services: &Services, caller: Uuid) -> Result<Vec<Value>, String> {
     let mut tools = Vec::new();
@@ -138,6 +154,13 @@ async fn list(services: &Services, caller: Uuid) -> Result<Vec<Value>, String> {
             .await
             .map_err(|e| e.to_string())?;
         tools.extend(definitions(child));
+        if !links
+            .is_scheduled_run(caller)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            tools.push(ask_definition());
+        }
     }
     if let Some(schedules) = &services.schedules {
         match schedules.access(caller).await.map_err(|e| e.to_string())? {
@@ -521,7 +544,7 @@ async fn call(services: &Services, caller: Uuid, params: &Value) -> Value {
 }
 
 async fn run(
-    service: &LinkedChatService,
+    service: &Arc<LinkedChatService>,
     caller: Uuid,
     name: &str,
     arguments: &Value,
@@ -555,6 +578,19 @@ async fn run(
                 started.chat.title,
                 started.chat.id,
                 started.preferences.execution.provider.label()
+            ))
+        }
+        "ask_chat" => {
+            let title = service
+                .ask_chat(
+                    caller,
+                    &required(arguments, "title")?,
+                    &required(arguments, "question")?,
+                )
+                .await
+                .map_err(failed)?;
+            Ok(format!(
+                "A card asking the user to send your question to chat \"{title}\" is now shown. It stays until they answer, which may be much later. Do not say the question was sent: it is sent only if they approve, and then the answer arrives here as a new message. Tell the user it is waiting for their approval, end your turn, and do not wait or poll."
             ))
         }
         "send_message" => {

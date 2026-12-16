@@ -40,6 +40,10 @@ impl From<&str> for QueueError {
 #[async_trait]
 pub trait QueueQueries: Send + Sync {
     async fn queue(&self, chat: Uuid) -> Result<MessageQueue, PersistenceError>;
+    /// Whether the entry is a question from another chat, which is sent as a turn of its own.
+    async fn is_chat_question(&self, _entry: Uuid) -> Result<bool, PersistenceError> {
+        Ok(false)
+    }
 }
 
 #[async_trait]
@@ -939,6 +943,17 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                         "Claude's reply to finished background work shows once this turn ends."
                             .into(),
                     );
+                }
+                if self
+                    .queries
+                    .is_chat_question(id)
+                    .await
+                    .map_err(QueueError::from_source)?
+                {
+                    // Reported without pausing: the queue still sends it in its turn.
+                    let error = "A question from another chat is sent as its own turn.";
+                    let _ = self.output.send(QueueEvent::Error(chat, error.into()));
+                    return Ok(());
                 }
                 let queue = self
                     .queries

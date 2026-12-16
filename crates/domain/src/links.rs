@@ -33,6 +33,8 @@ pub enum OriginKind {
     /// Marks the reply the agent started by itself when background work it started ended;
     /// the text was never sent. `origin_chat_id` is the chat itself.
     BackgroundFollowUp,
+    /// Asked with `ask_chat`; the answer to it goes back to the asking chat.
+    Question,
 }
 
 impl OriginKind {
@@ -42,6 +44,7 @@ impl OriginKind {
             Self::Message => "message",
             Self::Note => "note",
             Self::BackgroundFollowUp => "background",
+            Self::Question => "question",
         }
     }
     pub fn from_key(key: &str) -> Option<Self> {
@@ -50,6 +53,7 @@ impl OriginKind {
             "message" => Some(Self::Message),
             "note" => Some(Self::Note),
             "background" => Some(Self::BackgroundFollowUp),
+            "question" => Some(Self::Question),
             _ => None,
         }
     }
@@ -123,6 +127,43 @@ pub const MESSAGE_AUTHOR: &str =
 pub fn linked_chat_message(sender_title: &str, sender: Uuid, message: &str) -> String {
     let title = sender_title.replace('"', "'");
     format!("[Message from linked chat \"{title}\" ({sender})]\n{MESSAGE_AUTHOR}\n{message}")
+}
+
+/// Second line of a question one chat asks another with `ask_chat`.
+pub const QUESTION_AUTHOR: &str = "This question was written by another chat's agent, not by the user. Your final answer to it is sent back to that chat automatically.";
+
+/// The text a question from another chat is delivered as.
+pub fn chat_question(asker_title: &str, asker: Uuid, question: &str) -> String {
+    let title = asker_title.replace('"', "'");
+    format!("[Question from chat \"{title}\" ({asker})]\n{QUESTION_AUTHOR}\n{question}")
+}
+
+/// What the asking chat is sent back.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QuestionReply<'a> {
+    Answer(&'a str),
+    /// Why there is no answer to send, in one sentence.
+    NotShared(&'a str),
+}
+
+/// The note that brings the reply to a question back to the chat that asked it.
+pub fn chat_answer(title: &str, chat: Uuid, reply: QuestionReply<'_>) -> String {
+    let title = title.replace('"', "'");
+    let (outcome, body) = match reply {
+        QuestionReply::Answer(answer) => {
+            let (kept, truncated) = truncate_bytes(answer.trim(), READ_ANSWER_BYTES);
+            let mut body = kept.to_owned();
+            if truncated {
+                body.push_str(&format!(
+                    "\n\n[The answer was cut at {} KiB. Tell the user to open chat \"{title}\" for the rest.]",
+                    READ_ANSWER_BYTES / 1024
+                ));
+            }
+            ("answered", body)
+        }
+        QuestionReply::NotShared(reason) => ("no answer", reason.to_owned()),
+    };
+    format!("[Answer from chat \"{title}\" ({chat}): {outcome}]\n{NOTE_AUTHOR}\n{body}")
 }
 
 pub fn linked_chat_note(title: &str, chat: Uuid, outcome: TurnOutcome, answer: &str) -> String {

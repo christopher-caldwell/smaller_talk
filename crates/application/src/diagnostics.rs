@@ -306,24 +306,23 @@ fn pretty(value: &Value) -> Vec<u8> {
 /// The chat's own events, plus app-wide events from the same period.
 fn events_for_chat(events: Vec<Value>, chat: Uuid) -> Vec<Value> {
     let chat = chat.to_string();
-    let times = |event: &Value| event["at"].as_str().map(str::to_owned);
-    let own: Vec<_> = events
+    let mut times = events
         .iter()
         .filter(|e| e["chat"].as_str() == Some(chat.as_str()))
-        .filter_map(times)
-        .collect();
-    let (Some(first), Some(last)) = (own.first(), own.last()) else {
+        .filter_map(|e| e["at"].as_str());
+    let Some(first) = times.next() else {
         return Vec::new();
     };
+    let last = times.next_back().unwrap_or(first);
+    let parse = |s: &str| DateTime::parse_from_rfc3339(s).ok();
+    let bounds = parse(first).zip(parse(last));
     let window = |at: &str| {
-        let parse = |s: &str| DateTime::parse_from_rfc3339(s).ok();
-        match (parse(at), parse(first), parse(last)) {
-            (Some(at), Some(first), Some(last)) => {
+        bounds.is_some_and(|(first, last)| {
+            parse(at).is_some_and(|at| {
                 at >= first - chrono::Duration::minutes(2)
                     && at <= last + chrono::Duration::minutes(2)
-            }
-            _ => false,
-        }
+            })
+        })
     };
     let mut selected: Vec<_> = events
         .into_iter()
@@ -390,46 +389,40 @@ fn bounded_evidence(evidence: Evidence<'_>) -> String {
             })
         })
         .collect();
-    let mut events = evidence.events.to_vec();
-    let mut session = evidence.session;
-    loop {
-        let value = json!({
-            "environment": evidence.environment,
-            "settings": evidence.settings,
-            "chat": {
-                "id": evidence.chat.id,
-                "created_at": evidence.chat.created_at.to_rfc3339(),
-                "archived": evidence.chat.archived_at.is_some(),
-                "provider_session": evidence.chat.binding.as_ref().map(|b| json!({"adapter": b.adapter_key, "id": b.native_session_id})),
-            },
-            "queue": {
-                "paused_reason": evidence.queue.paused,
-                "entries": evidence.queue.entries.iter().map(|e| json!({
-                    "id": e.id,
-                    "state": e.state,
-                    "error": e.error,
-                    "text": shorten(&e.draft.text, MESSAGE_CHARS),
-                })).collect::<Vec<_>>(),
-            },
-            "last_turn": evidence.last_turn.map(|t| json!({"status": t.status, "error": t.error, "user_message_id": t.user_message_id})),
-            "messages": messages,
-            "app_events": events,
-            "provider_session_log_tail": session,
-        });
-        let text = value.to_string();
-        if text.len() <= EVIDENCE_LIMIT {
-            return text;
-        }
-        if let Some(lines) = session.as_array_mut().filter(|lines| !lines.is_empty()) {
-            let drop = (lines.len() / 4).max(1);
-            lines.drain(..drop);
-        } else if !events.is_empty() {
-            let drop = (events.len() / 4).max(1);
-            events.drain(..drop);
-        } else {
-            return text;
+    let mut value = json!({
+        "environment": evidence.environment,
+        "settings": evidence.settings,
+        "chat": {
+            "id": evidence.chat.id,
+            "created_at": evidence.chat.created_at.to_rfc3339(),
+            "archived": evidence.chat.archived_at.is_some(),
+            "provider_session": evidence.chat.binding.as_ref().map(|b| json!({"adapter": b.adapter_key, "id": b.native_session_id})),
+        },
+        "queue": {
+            "paused_reason": evidence.queue.paused,
+            "entries": evidence.queue.entries.iter().map(|e| json!({
+                "id": e.id,
+                "state": e.state,
+                "error": e.error,
+                "text": shorten(&e.draft.text, MESSAGE_CHARS),
+            })).collect::<Vec<_>>(),
+        },
+        "last_turn": evidence.last_turn.map(|t| json!({"status": t.status, "error": t.error, "user_message_id": t.user_message_id})),
+        "messages": messages,
+        "app_events": evidence.events,
+    });
+    value["provider_session_log_tail"] = evidence.session;
+    let mut text = value.to_string();
+    for key in ["provider_session_log_tail", "app_events"] {
+        while text.len() > EVIDENCE_LIMIT {
+            let Some(lines) = value[key].as_array_mut().filter(|lines| !lines.is_empty()) else {
+                break;
+            };
+            lines.drain(..(lines.len() / 4).max(1));
+            text = value.to_string();
         }
     }
+    text
 }
 
 /// Keeps the start and end of long text, noting how much was left out.

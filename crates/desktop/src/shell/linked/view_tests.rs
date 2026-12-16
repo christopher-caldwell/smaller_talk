@@ -248,8 +248,8 @@ fn a_note_is_a_card_with_only_what_the_other_agent_wrote(cx: &mut TestAppContext
     cx.run_until_parked();
     assert!(cx.debug_bounds("linked-note").is_some());
     assert!(cx.debug_bounds("message-instructions").is_none());
-    let shown = view.read_with(cx, |v, _| v.displayed_response_body(&message));
-    assert_eq!(shown, "**Done.**");
+    let shown = view.read_with(cx, |v, _| v.displayed_response(&message));
+    assert_eq!(shown, ("**Done.**".into(), None));
     // The stored text, header and all, is unchanged.
     let stored = view.read_with(cx, |v, _| {
         v.states[&parent]
@@ -374,4 +374,39 @@ fn ask_cards_survive_background_turns_messages_and_provider_prompts(cx: &mut Tes
         v.answer_offer(chat, second, false);
         assert!(v.visible_request(chat).is_none());
     });
+}
+
+#[gpui::test]
+fn an_unopened_chat_does_not_cache_answer_text(cx: &mut TestAppContext) {
+    let mut harness = Harness::new();
+    let chat_id = linked_child(&harness);
+    let (view, cx) = harness.open("Answer", cx);
+    view.update(cx, |v, cx| {
+        let answer = FinalAnswer {
+            message_id: Uuid::new_v4(),
+            text: "Background answer".into(),
+        };
+        v.apply_conversation(ConversationEvent::FinalAnswer { chat_id, answer }, cx);
+        assert!(v.rewriting.sources.is_empty());
+    });
+}
+
+#[gpui::test]
+fn closing_a_tab_discards_its_pending_load(cx: &mut TestAppContext) {
+    let mut harness = Harness::new();
+    let chat = linked_child(&harness);
+    let (view, cx) = harness.open("Answer", cx);
+    view.update(cx, |v, cx| {
+        let target = Uuid::new_v4();
+        v.open_chat(chat, Some(target), cx);
+        assert_eq!(v.states[&chat].pending_reveal, Some(target));
+        v.close_tab(chat, cx);
+        assert_eq!(v.states[&chat].pending_reveal, None);
+        assert_eq!(v.active(), Some(harness.chat));
+        assert_eq!(v.session.active_tab, Some(harness.chat.to_string()));
+        v.apply_event(UiEvent::Loaded(chat, Ok(Box::default())), cx);
+        assert!(!v.states[&chat].loaded);
+        v.open_chat(chat, None, cx);
+    });
+    wait(&view, cx, |v| v.states[&chat].loaded);
 }

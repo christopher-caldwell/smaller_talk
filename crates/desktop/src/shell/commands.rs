@@ -55,14 +55,18 @@ impl ChatsView {
         if state.composer.read(cx).composing() {
             return false;
         }
-        let text = state.composer.read(cx).content();
+        let text = state.composer.read(cx).text();
         let trimmed = text.trim_start();
         let query = trimmed.strip_prefix('/').filter(|s| {
             s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
         });
         if let Some(query) = query {
-            if self.command_dismissed.as_ref() != Some(&(id, text.clone())) {
+            if self
+                .command_dismissed
+                .as_ref()
+                .is_none_or(|(chat, dismissed)| *chat != id || dismissed != text)
+            {
                 self.popup = Some(Popup::Commands);
                 self.command_query = query.into();
                 self.popup_index = 0;

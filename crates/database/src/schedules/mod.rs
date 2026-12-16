@@ -260,14 +260,30 @@ impl ScheduleStore for SqliteChatStore {
         Ok(())
     }
 
-    async fn runs_of(&self, schedule: Uuid) -> Result<Vec<ScheduleRun>, PersistenceError> {
+    async fn runs_of(
+        &self,
+        schedule: Uuid,
+        limit: Option<u32>,
+    ) -> Result<Vec<ScheduleRun>, PersistenceError> {
         let schedule = schedule.to_string();
-        sqlx::query_file_as!(RunRow, "src/schedules/sql/runs_of.sql", schedule)
+        let limit = limit.map_or(-1, i64::from);
+        sqlx::query_file_as!(RunRow, "src/schedules/sql/runs_of.sql", schedule, limit)
             .fetch_all(self.pool())
             .await
             .map_err(PersistenceError::new)?
             .into_iter()
             .map(ScheduleRun::try_from)
+            .collect()
+    }
+
+    async fn older_chats(&self, schedule: Uuid, keep: u32) -> Result<Vec<Uuid>, PersistenceError> {
+        let schedule = schedule.to_string();
+        sqlx::query_file_scalar!("src/schedules/sql/older_chats.sql", schedule, keep)
+            .fetch_all(self.pool())
+            .await
+            .map_err(PersistenceError::new)?
+            .iter()
+            .map(|chat| id(chat))
             .collect()
     }
 

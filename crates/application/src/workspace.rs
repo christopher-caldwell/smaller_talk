@@ -84,7 +84,6 @@ pub trait WorkspaceWrites: Send + Sync {
         message_id: Uuid,
         attachments: &[Attachment],
     ) -> Result<(), PersistenceError>;
-    async fn save_turn_input(&self, turn: Uuid, message: Uuid) -> Result<(), PersistenceError>;
     async fn save_turn(&self, turn: &TurnRecord) -> Result<(), PersistenceError>;
 }
 

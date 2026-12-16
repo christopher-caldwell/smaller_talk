@@ -36,6 +36,25 @@ struct OriginRow {
 
 #[async_trait]
 impl LinkStore for SqliteChatStore {
+    async fn latest_answer(&self, chat: Uuid) -> Result<Option<String>, PersistenceError> {
+        let chat = chat.to_string();
+        sqlx::query_file_scalar!("src/links/sql/latest_answer.sql", chat)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(PersistenceError::new)
+    }
+    async fn turn_answer(
+        &self,
+        chat: Uuid,
+        inputs: &[Uuid],
+    ) -> Result<Option<String>, PersistenceError> {
+        let inputs = serde_json::to_string(inputs).map_err(PersistenceError::new)?;
+        let chat = chat.to_string();
+        sqlx::query_file_scalar!("src/links/sql/turn_answer.sql", inputs, chat)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(PersistenceError::new)
+    }
     async fn start_linked_chat(
         &self,
         chat: NewChat,
@@ -46,26 +65,8 @@ impl LinkStore for SqliteChatStore {
         let mut tx = self.pool().begin().await.map_err(PersistenceError::new)?;
         let id = chat.id.to_string();
         let created_at = chat.created_at.timestamp_millis();
-        sqlx::query_file!("src/chats/sql/start_chat.sql", id, chat.title, created_at)
-            .execute(&mut *tx)
-            .await
-            .map_err(PersistenceError::new)?;
-        let payload = serde_json::to_string(&preferences).map_err(PersistenceError::new)?;
-        sqlx::query_file!(
-            "src/workspace/sql/save_preferences.sql",
-            preferences.project_id,
-            payload,
-            id
-        )
-        .execute(&mut *tx)
-        .await
-        .map_err(PersistenceError::new)?;
+        Self::insert_queued_chat(&mut tx, &chat, &preferences, &brief).await?;
         let entry = brief.id.to_string();
-        let draft = serde_json::to_string(&brief.draft).map_err(PersistenceError::new)?;
-        sqlx::query_file!("src/queue/sql/enqueue.sql", entry, id, draft)
-            .execute(&mut *tx)
-            .await
-            .map_err(PersistenceError::new)?;
         let parent = parent.to_string();
         sqlx::query_file!("src/links/sql/insert_link.sql", id, parent, created_at)
             .execute(&mut *tx)

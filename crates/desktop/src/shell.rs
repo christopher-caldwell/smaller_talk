@@ -151,6 +151,7 @@ pub(crate) struct ChatViewState {
     pub preferences: ChatPreferences,
     pub list: ListState,
     pub follow: bool,
+    pending_reveal: Option<Uuid>,
     pub loaded: bool,
     pub activity: Option<Activity>,
     pub error: Option<String>,
@@ -190,10 +191,35 @@ pub(crate) struct ChatViewState {
     /// Commands run from replies, kept until the app quits or the chat is deleted.
     pub runs: HashMap<crate::run::RunKey, run_blocks::CommandRun>,
     /// The commands in the original text of responses shown shortened.
-    pub run_sources: HashMap<Uuid, (String, Arc<[crate::run::Candidate]>)>,
+    pub run_sources: HashMap<Uuid, (String, Vec<crate::run::Candidate>)>,
 }
 
 impl ChatViewState {
+    fn reveal_pending(&mut self) {
+        if self.loaded
+            && let Some(message) = self.pending_reveal.take()
+            && let Some(index) = self.messages.iter().position(|m| m.id == message)
+        {
+            self.list.scroll_to(ListOffset {
+                item_ix: index,
+                offset_in_item: px(0.),
+            });
+            self.follow = false;
+        }
+    }
+
+    fn clear_approval_text(&mut self) {
+        if let Some(pending) = &self.pending
+            && matches!(pending.request.kind, InteractionKind::Approval(_))
+        {
+            let id = &pending.request.id;
+            let command = format!("approval-command:{id}");
+            let arguments = format!("approval-arguments:{id}");
+            self.rich
+                .retain(|(_, key), _| key != &command && key != &arguments);
+        }
+    }
+
     pub fn plan_host(&self) -> Option<usize> {
         crate::transcript::plan_host(&self.plan, &self.messages)
     }
@@ -209,6 +235,28 @@ pub(crate) struct PendingInteraction {
     pub details: bool,
 }
 
+impl PendingInteraction {
+    fn answers_with_edits(&self, cx: &gpui::App) -> BTreeMap<String, Vec<String>> {
+        let mut answers = self.answers.clone();
+        if let InteractionKind::Questions(questions) = &self.request.kind {
+            for (question, editor) in questions.iter().zip(&self.editors) {
+                let typed = editor.read(cx).content().trim().to_owned();
+                if typed.is_empty() {
+                    continue;
+                }
+                let selected = answers.entry(question.id.clone()).or_default();
+                if !question.multiple {
+                    selected.clear();
+                }
+                if !selected.contains(&typed) {
+                    selected.push(typed);
+                }
+            }
+        }
+        answers
+    }
+}
+
 /// Close a deferred question card; its answer, if any, was sent as an ordinary message.
 fn dismiss_deferred(state: &mut ChatViewState) {
     if state.pending.as_ref().is_some_and(|p| p.request.deferred) {
@@ -219,14 +267,7 @@ fn dismiss_deferred(state: &mut ChatViewState) {
     }
 }
 
-fn clear_approval_text(state: &mut ChatViewState, request_id: &str) {
-    let command_key = format!("approval-command:{request_id}");
-    let arguments_key = format!("approval-arguments:{request_id}");
-    state
-        .rich
-        .retain(|(_, key), _| key != &command_key && key != &arguments_key);
-}
-
+#[cfg_attr(test, derive(Default))]
 struct LoadedChat {
     skills: HashMap<Uuid, Vec<SkillMention>>,
     queued_ids: Vec<Uuid>,
@@ -297,14 +338,10 @@ enum UiEvent {
     InstructionsLoaded(u64, Result<instructions::LoadedInstructions, String>),
     ProjectInstructionsSaved(Uuid, CustomInstructions, Result<(), String>),
     Queue(QueueEvent),
-    /// An agent in the last chat started this chat with the linked-chat tools.
-    LinkedChatStarted(Chat, ChatPreferences, Uuid),
-    /// A schedule started this chat for one of its runs.
-    ScheduleRunStarted(Chat, ChatPreferences, ScheduledChat),
+    Linked(LinkedChatEvent),
+    Schedule(ScheduleEvent),
     /// The chats schedules started, read at startup.
     ScheduledChats(Vec<ScheduledChat>),
-    /// A schedule or run changed; the settings tab reads them again if it is open.
-    SchedulesChanged,
     Schedules(Result<Vec<ScheduleSummary>, String>),
     /// An action on a schedule's row was refused; the reason is shown under the row.
     ScheduleFailed(Uuid, String),
@@ -313,7 +350,7 @@ enum UiEvent {
     /// Every link between chats, read at startup.
     Links(Vec<ChatLink>),
     /// Where an agent-written message came from.
-    Origins(Vec<MessageOrigin>),
+    Origin(MessageOrigin),
     Enqueued(Uuid, Draft, Result<(), String>),
     Loaded(Uuid, Result<Box<LoadedChat>, String>),
     Metadata(Vec<(Uuid, ChatPreferences)>),
@@ -325,7 +362,7 @@ enum UiEvent {
         Option<Result<ProviderCapabilities, String>>,
     ),
     GlobalSaved(AppSettings, Result<(), String>),
-    Repository(u64, Result<Option<RepositoryStatus>, String>),
+    Repository(u64, bool, Result<Option<RepositoryStatus>, String>),
     RepositoryDiff(u64, PathBuf, Result<FileDiff, String>),
     PullRequest(u64, Option<String>),
     RewriteSupport(Provider, u64, Result<(), String>),
@@ -340,7 +377,6 @@ enum UiEvent {
     Renamed(Chat),
     Projects(Vec<Project>),
     Imported(Uuid, Result<Vec<Attachment>, String>),
-    Finished(Uuid, Result<(), QueueError>),
     LogsGathered(Result<PathBuf, String>),
     StorageError(String),
     SettingsResult(Uuid, ChatPreferences, Result<(), String>),
@@ -417,7 +453,6 @@ pub struct ChatsView {
     search_query: String,
     search_results: Vec<SearchHit>,
     search_loading: bool,
-    pending_reveal: HashMap<Uuid, Uuid>,
     name_editor: Entity<Composer>,
     folder_editor: Entity<Composer>,
     pub(crate) banner: Option<String>,
@@ -447,63 +482,13 @@ impl ChatsView {
         projects: Vec<Project>,
         mut session: SessionState,
         app_settings: AppSettings,
-        events: ServiceEvents,
+        mut events: ServiceEvents,
         cx: &mut Context<Self>,
     ) -> Self {
-        let ServiceEvents {
-            queue: mut queue_events,
-            linked: mut linked_events,
-            schedules: mut schedule_events,
-        } = events;
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let (persist, mut writes) = mpsc::unbounded_channel();
         let storage = services.clone();
         let notices = sender.clone();
-        let queue_notices = sender.clone();
-        let linked_notices = queue_notices.clone();
-        let schedule_notices = queue_notices.clone();
-        services.runtime.spawn(async move {
-            while let Some(event) = queue_events.recv().await {
-                if queue_notices.send(UiEvent::Queue(event)).is_err() {
-                    break;
-                }
-            }
-        });
-        services.runtime.spawn(async move {
-            while let Some(LinkedChatEvent::Started {
-                chat,
-                preferences,
-                parent,
-            }) = linked_events.recv().await
-            {
-                if linked_notices
-                    .send(UiEvent::LinkedChatStarted(chat, preferences, parent))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
-        services.runtime.spawn(async move {
-            while let Some(event) = schedule_events.recv().await {
-                let notice = match event {
-                    ScheduleEvent::RunStarted(run) => {
-                        let StartedRun {
-                            chat,
-                            preferences,
-                            schedule,
-                        } = *run;
-                        UiEvent::ScheduleRunStarted(chat, preferences, schedule)
-                    }
-                    // Retention deleted it, as if the user had.
-                    ScheduleEvent::ChatDeleted(id) => UiEvent::Deleted(id),
-                    ScheduleEvent::Changed => UiEvent::SchedulesChanged,
-                };
-                if schedule_notices.send(notice).is_err() {
-                    break;
-                }
-            }
-        });
         services.runtime.spawn(async move {
             while let Some(command) = writes.recv().await {
                 let result: Result<(), String> = async {
@@ -582,12 +567,9 @@ impl ChatsView {
                                 // The scheduler holds no timer while off; it looks again now.
                                 storage.scheduler.wake();
                                 for provider in PROVIDERS {
-                                    let prefs = settings.provider(provider);
-                                    storage.providers.configure(
-                                        provider,
-                                        crate::startup::provider_executable(provider, &prefs),
-                                        prefs.enabled,
-                                    );
+                                    let (path, enabled) =
+                                        crate::startup::provider_config(provider, &settings);
+                                    storage.providers.configure(provider, path, enabled);
                                 }
                             }
                             let _ = notices.send(UiEvent::GlobalSaved(settings, result));
@@ -664,7 +646,14 @@ impl ChatsView {
             }
         });
         cx.spawn(async move |this, cx| {
-            while let Some(event) = receiver.recv().await {
+            loop {
+                let event = tokio::select! {
+                    Some(event) = receiver.recv() => event,
+                    Some(event) = events.queue.recv() => UiEvent::Queue(event),
+                    Some(event) = events.linked.recv() => UiEvent::Linked(event),
+                    Some(event) = events.schedules.recv() => UiEvent::Schedule(event),
+                    else => break,
+                };
                 if this
                     .update(cx, |this, cx| {
                         this.apply_event(event, cx);
@@ -683,15 +672,8 @@ impl ChatsView {
         drafts::restore_tabs(&mut session, &chats);
         let active = session
             .active_tab
-            .as_ref()
-            .and_then(|id| Uuid::parse_str(id).ok())
-            .filter(|id| session.open_tabs.contains(&id.to_string()))
-            .or_else(|| {
-                session
-                    .open_tabs
-                    .last()
-                    .and_then(|s| Uuid::parse_str(s).ok())
-            });
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok());
         let search = cx.new(Composer::new_single_line);
         search.update(cx, |s, _| {
             s.set_placeholder("Search chats…");
@@ -757,7 +739,7 @@ impl ChatsView {
             skill_ui: Default::default(),
             catalogs: HashMap::new(),
             rewriting: Default::default(),
-            repository: repository::RepositoryUi::new(cx),
+            repository: Default::default(),
             app_settings,
             settings_open: false,
             settings_section: settings::SettingsSection::default(),
@@ -776,7 +758,6 @@ impl ChatsView {
             search_query: String::new(),
             search_results: vec![],
             search_loading: false,
-            pending_reveal: HashMap::new(),
             name_editor: cx.new(Composer::new_single_line),
             folder_editor: cx.new(Composer::new_single_line),
             banner: None,
@@ -917,13 +898,7 @@ impl ChatsView {
             })
             .detach();
         }
-        let ids: Vec<_> = view
-            .session
-            .open_tabs
-            .iter()
-            .filter_map(|s| Uuid::parse_str(s).ok())
-            .collect();
-        for id in ids {
+        for id in open {
             view.load_chat(id, cx);
         }
         cx.spawn(async move |this, cx| {
@@ -1068,7 +1043,7 @@ impl ChatsView {
                 cx.notify();
             })
             .detach();
-            let list = ListState::new(0, ListAlignment::Bottom, px(300.)).measure_all();
+            let list = ListState::new(0, ListAlignment::Bottom, px(300.));
             let weak = cx.entity().downgrade();
             list.set_scroll_handler(move |event, _, cx| {
                 let follow = !event.is_scrolled;
@@ -1095,6 +1070,7 @@ impl ChatsView {
                     preferences: self.metadata.get(&id).cloned().unwrap_or_default(),
                     list,
                     follow: true,
+                    pending_reveal: None,
                     loaded: false,
                     activity: None,
                     error: None,
@@ -1382,57 +1358,8 @@ impl ChatsView {
                         self.background.insert(id, BackgroundTurn::default());
                     }
                 }
-                QueueEvent::Conversation(event) => {
-                    if let ConversationEvent::CatalogUpdated {
-                        catalog, revision, ..
-                    } = &event
-                        && self.services.skills.revision(catalog.provider) == *revision
-                    {
-                        self.catalogs.insert(catalog.provider, Ok(catalog.clone()));
-                    }
-                    // A message an agent wrote has an origin, saved before it was queued. Any
-                    // chat can get one: a question, its answer or a background follow-up.
-                    if let ConversationEvent::UserMessage(message) = &event {
-                        let links = self.services.links.clone();
-                        let sender = self.sender.clone();
-                        let message = message.id;
-                        self.services.runtime.spawn(async move {
-                            if let Ok(Some(origin)) = links.origin(message).await {
-                                let _ = sender.send(UiEvent::Origins(vec![origin]));
-                            }
-                        });
-                    }
-                    if let ConversationEvent::UserMessage(message) = &event
-                        && let Some(entry) = self
-                            .queues
-                            .get(&message.chat_id)
-                            .and_then(|q| q.entries.iter().find(|e| e.id == message.id))
-                        && let Some(state) = self.states.get_mut(&message.chat_id)
-                    {
-                        state
-                            .files
-                            .insert(message.id, entry.draft.attachments.clone());
-                    }
-                    if let Some(turn) = self.background.get_mut(&conversation_chat(&event)) {
-                        turn.observe(&event);
-                    }
-                    self.apply_conversation(event, cx);
-                }
-                QueueEvent::Finished(id, result) => {
-                    self.background.remove(&id);
-                    self.apply_event(UiEvent::Finished(id, result), cx);
-                    let services = self.services.clone();
-                    let notices = self.sender.clone();
-                    self.services.runtime.spawn(async move {
-                        if let Ok(prefs) = services.workspace.preferences(id).await {
-                            let _ = notices.send(UiEvent::ExecutionPreferences(id, prefs));
-                        }
-                        // A turn may have stored a new provider binding; `/compact` checks it.
-                        if let Ok(Some(chat)) = services.chats.find_chat(id).await {
-                            let _ = notices.send(UiEvent::BindingReloaded(id, chat.binding));
-                        }
-                    });
-                }
+                QueueEvent::Conversation(event) => self.apply_conversation(event, cx),
+                QueueEvent::Finished(id, result) => self.finish_turn(id, result, cx),
                 QueueEvent::Error(id, error) => {
                     if let Some(state) = self.states.get_mut(&id) {
                         state.error = Some(error.to_string());
@@ -1440,6 +1367,7 @@ impl ChatsView {
                 }
             },
             UiEvent::Previews(items) => self.previews.extend(items),
+            UiEvent::Loaded(id, _) if !self.transcript_open(id) => {}
             UiEvent::Loaded(id, result) => match result {
                 Ok(loaded) => {
                     if let Some(message) =
@@ -1451,15 +1379,6 @@ impl ChatsView {
                     self.metadata.insert(id, loaded.preferences.clone());
                     for origin in &loaded.origins {
                         self.origins.insert(origin.message_id, *origin);
-                    }
-                    // The archived view was left before its transcript arrived.
-                    if self
-                        .chats
-                        .iter()
-                        .any(|c| c.id == id && c.archived_at.is_some())
-                        && self.management != Some(ManagementView::Archive(Some(id)))
-                    {
-                        return;
                     }
                     let Some(state) = self.states.get_mut(&id) else {
                         return;
@@ -1543,16 +1462,8 @@ impl ChatsView {
                             state.retry_of = Some(last.id);
                         }
                     }
-                    if let Some(message) = self.pending_reveal.remove(&id)
-                        && let Some(index) = state.messages.iter().position(|m| m.id == message)
-                    {
-                        state.list.scroll_to(ListOffset {
-                            item_ix: index,
-                            offset_in_item: px(0.),
-                        });
-                        state.follow = false;
-                    }
                     state.loaded = true;
+                    state.reveal_pending();
                     self.load_response_display(id);
                 }
                 Err(error) => {
@@ -1583,8 +1494,8 @@ impl ChatsView {
             UiEvent::Rewritten(chat, message, result) => {
                 self.rewrite_result(chat, message, result, cx)
             }
-            UiEvent::Repository(generation, result) => {
-                self.repository_result(generation, result, cx)
+            UiEvent::Repository(generation, include_pr, result) => {
+                self.repository_result(generation, include_pr, result, cx)
             }
             UiEvent::RepositoryDiff(generation, path, result) => {
                 self.repository_diff_result(generation, path, result, cx)
@@ -1605,8 +1516,7 @@ impl ChatsView {
                 match result {
                     Ok(()) => {
                         if self.app_settings.rewrite_model != settings.rewrite_model {
-                            self.rewriting.displayed.clear();
-                            self.rewriting.variants.clear();
+                            self.clear_variants();
                         }
                         let changed: Vec<_> = PROVIDERS
                             .into_iter()
@@ -1654,28 +1564,24 @@ impl ChatsView {
             UiEvent::CommandResultQueued(chat, key, id, result) => {
                 self.command_result_queued(chat, key, id, result)
             }
-            UiEvent::LinkedChatStarted(chat, preferences, parent) => {
+            UiEvent::Linked(LinkedChatEvent::Started {
+                chat,
+                preferences,
+                parent,
+            }) => {
                 self.parents.insert(chat.id, parent);
-                if !self.chats.iter().any(|c| c.id == chat.id) {
-                    self.refresh_project_activity();
-                    self.metadata.insert(chat.id, preferences);
-                    self.chats.insert(0, chat);
-                }
+                self.add_background_chat(chat, preferences);
             }
-            UiEvent::ScheduleRunStarted(chat, preferences, scheduled) => {
-                self.schedule_ui.chats.insert(chat.id, scheduled);
-                if !self.chats.iter().any(|c| c.id == chat.id) {
-                    self.refresh_project_activity();
-                    self.metadata.insert(chat.id, preferences);
-                    self.chats.insert(0, chat);
-                }
+            UiEvent::Schedule(ScheduleEvent::RunStarted(run)) => {
+                self.schedule_ui.chats.insert(run.chat.id, run.schedule);
+                self.add_background_chat(run.chat, run.preferences);
             }
             UiEvent::ScheduledChats(chats) => {
                 for scheduled in chats {
                     self.schedule_ui.chats.insert(scheduled.chat_id, scheduled);
                 }
             }
-            UiEvent::SchedulesChanged => {
+            UiEvent::Schedule(ScheduleEvent::Changed) => {
                 if self.settings_open
                     && self.settings_section == settings::SettingsSection::ScheduledTasks
                 {
@@ -1693,12 +1599,14 @@ impl ChatsView {
                     self.parents.insert(link.child, link.parent);
                 }
             }
-            UiEvent::Origins(origins) => {
-                for origin in origins {
+            UiEvent::Origin(origin) => {
+                if self.states.get(&origin.chat_id).is_some_and(|s| s.loaded)
+                    || self.transcript_open(origin.chat_id)
+                {
                     self.origins.insert(origin.message_id, origin);
                 }
             }
-            UiEvent::Deleted(id) => {
+            UiEvent::Deleted(id) | UiEvent::Schedule(ScheduleEvent::ChatDeleted(id)) => {
                 if let Some(cards) = self.offers.remove(&id) {
                     for card in cards {
                         self.resolve_offer(id, card.request.id, false);
@@ -1714,8 +1622,9 @@ impl ChatsView {
                 self.chats.retain(|c| c.id != id);
                 self.kill_chat_commands(id);
                 // Deletion already removed the persisted draft; do not save it on close.
-                self.release_response_display(id);
-                self.states.remove(&id);
+                if let Some(state) = self.states.remove(&id) {
+                    self.release_response_display(state.messages);
+                }
                 self.close_tab(id, cx);
                 self.metadata.remove(&id);
                 self.queues.remove(&id);
@@ -1819,118 +1728,128 @@ impl ChatsView {
             UiEvent::BindingReloaded(id, binding) => {
                 commands::refresh_binding(&mut self.chats, id, binding);
             }
-            UiEvent::Finished(id, result) => {
-                self.activity_indicators.retain(|(chat, _), _| *chat != id);
-                let completed = result.is_ok();
-                if self.active() == Some(id) {
-                    self.refresh_repository(false);
-                }
-                if let Some(state) = self.states.get_mut(&id) {
-                    state.activity = None;
-                    if let Some(request_id) = state.pending.as_ref().and_then(|pending| {
-                        matches!(&pending.request.kind, InteractionKind::Approval(_))
-                            .then(|| pending.request.id.clone())
-                    }) {
-                        clear_approval_text(state, &request_id);
-                    }
-                    // A deferred question outlives its turn: the answer starts the next one.
-                    state.pending = state.pending.take().filter(|p| p.request.deferred);
-                    if matches!(&result, Err(QueueError::Stopped)) {
-                        state.error = None;
-                        state.submitted = None;
-                        state.retry_of = None;
-                        self.command_notices.insert(id, "Response stopped".into());
-                    } else if let Err(error) = result {
-                        state.error = Some(error.to_string());
-                        if state.composer.read(cx).content().is_empty()
-                            && state.attachments.is_empty()
-                            && let Some(draft) = state.submitted.take()
-                        {
-                            browser_pane::restore_sent_draft(state, draft, cx);
-                            state.retry_of = state.submitted_user;
-                        }
-                    } else {
-                        state.submitted = None;
-                        state.retry_of = None;
-                    }
-                    self.draft_changed(id, cx);
-                    if completed {
-                        self.maybe_shorten_latest(id, cx);
-                    }
-                }
-                // A running command keeps a closed chat's transcript until it ends.
-                if !self.session.open_tabs.contains(&id.to_string())
-                    && self.states.get(&id).is_some_and(|s| !s.command_running())
+        }
+    }
+
+    fn finish_turn(&mut self, id: Uuid, result: Result<(), QueueError>, cx: &mut Context<Self>) {
+        self.background.remove(&id);
+        self.activity_indicators.retain(|(chat, _), _| *chat != id);
+        let completed = result.is_ok();
+        if self.active() == Some(id) {
+            self.refresh_repository(false);
+        }
+        if let Some(state) = self.states.get_mut(&id) {
+            state.activity = None;
+            state.clear_approval_text();
+            // A deferred question outlives its turn: the answer starts the next one.
+            state.pending = state.pending.take().filter(|p| p.request.deferred);
+            if matches!(&result, Err(QueueError::Stopped)) {
+                state.error = None;
+                state.submitted = None;
+                state.retry_of = None;
+                self.command_notices.insert(id, "Response stopped".into());
+            } else if let Err(error) = result {
+                state.error = Some(error.to_string());
+                if state.composer.read(cx).content().is_empty()
+                    && state.attachments.is_empty()
+                    && let Some(draft) = state.submitted.take()
                 {
-                    self.release_response_display(id);
-                    if let Some(state) = self.states.get_mut(&id) {
-                        state.messages.clear();
-                        state.list.reset(0);
-                        state.files.clear();
-                        state.rich.clear();
-                        state.selection.borrow_mut().clear();
-                        state.horizontal.clear();
-                        state.run_sources.clear();
-                        state.markdown = MarkdownCache::default();
-                        state.loaded = false;
-                    }
+                    browser_pane::restore_sent_draft(state, draft, cx);
+                    state.retry_of = state.submitted_user;
                 }
+            } else {
+                state.submitted = None;
+                state.retry_of = None;
             }
+            self.draft_changed(id, cx);
+            if completed {
+                self.maybe_shorten_latest(id, cx);
+            }
+        }
+        self.release_transcript(id, cx);
+        let workspace = self.services.workspace.clone();
+        let chats = self.services.chats.clone();
+        let notices = self.sender.clone();
+        self.services.runtime.spawn(async move {
+            if let Ok(prefs) = workspace.preferences(id).await {
+                let _ = notices.send(UiEvent::ExecutionPreferences(id, prefs));
+            }
+            // A turn may have stored a new provider binding; `/compact` checks it.
+            if let Ok(Some(chat)) = chats.find_chat(id).await {
+                let _ = notices.send(UiEvent::BindingReloaded(id, chat.binding));
+            }
+        });
+    }
+
+    fn add_background_chat(&mut self, chat: Chat, preferences: ChatPreferences) {
+        if !self.chats.iter().any(|c| c.id == chat.id) {
+            self.refresh_project_activity();
+            self.metadata.insert(chat.id, preferences);
+            self.chats.insert(0, chat);
         }
     }
 
     fn apply_conversation(&mut self, event: ConversationEvent, cx: &mut Context<Self>) {
-        if let ConversationEvent::SkillsChanged { chat_id } = &event {
-            self.skill_catalog_changed(*chat_id, cx);
-            return;
-        }
-        if let ConversationEvent::FinalAnswer { answer, .. } = &event {
-            self.rewriting
-                .sources
-                .insert(answer.message_id, answer.text.clone());
-            return;
-        }
-        if matches!(event, ConversationEvent::SteeringAvailable { .. }) {
-            return;
-        }
-        if matches!(
-            &event,
-            ConversationEvent::UserMessage(_) | ConversationEvent::AssistantMessage(_)
-        ) {
-            self.refresh_project_activity();
-        }
         let id = conversation_chat(&event);
-        if let ConversationEvent::Interaction { interaction, .. } = &event
-            && interaction.deferred
-            && AppApprovals::owns(&interaction.id)
-        {
-            self.offers
-                .entry(id)
-                .or_default()
-                .push_back(PendingInteraction {
-                    request: interaction.clone(),
-                    editors: vec![],
-                    answers: BTreeMap::new(),
-                    details: false,
-                });
-            return;
+        if let Some(turn) = self.background.get_mut(&id) {
+            turn.observe(&event);
+        }
+        match event {
+            ConversationEvent::SkillsChanged { .. } => return self.skill_catalog_changed(id, cx),
+            ConversationEvent::SteeringAvailable { .. } => return,
+            ConversationEvent::CatalogUpdated {
+                catalog, revision, ..
+            } => {
+                if self.services.skills.revision(catalog.provider) == revision {
+                    self.catalogs.insert(catalog.provider, Ok(catalog));
+                }
+                return;
+            }
+            ConversationEvent::UserMessage(_) | ConversationEvent::AssistantMessage(_) => {
+                self.refresh_project_activity()
+            }
+            ConversationEvent::Interaction { interaction, .. }
+                if interaction.deferred && AppApprovals::owns(&interaction.id) =>
+            {
+                self.offers
+                    .entry(id)
+                    .or_default()
+                    .push_back(PendingInteraction {
+                        request: interaction,
+                        editors: vec![],
+                        answers: BTreeMap::new(),
+                        details: false,
+                    });
+                return;
+            }
+            _ => {}
         }
         let Some(state) = self.states.get_mut(&id) else {
             return;
         };
-        let position = state.list.logical_scroll_top();
         let old_len = state.messages.len();
-        let old_host = state.plan_host();
-        let old_run_hosts = state.delegation_hosts();
         let draft_changed = matches!(&event, ConversationEvent::UserMessage(_));
+        let snapshot = matches!(&event, ConversationEvent::AssistantSnapshot { .. });
         let changed = match event {
             ConversationEvent::SkillsChanged { .. }
             | ConversationEvent::CatalogUpdated { .. }
-            | ConversationEvent::SteeringAvailable { .. }
-            | ConversationEvent::FinalAnswer { .. } => {
+            | ConversationEvent::SteeringAvailable { .. } => return,
+            ConversationEvent::FinalAnswer { answer, .. } => {
+                self.rewriting
+                    .sources
+                    .insert(answer.message_id, answer.text);
                 return;
             }
             ConversationEvent::UserMessage(message) => {
+                // Agent messages and background follow-ups have a stored origin.
+                let links = self.services.links.clone();
+                let sender = self.sender.clone();
+                let message_id = message.id;
+                self.services.runtime.spawn(async move {
+                    if let Ok(Some(origin)) = links.origin(message_id).await {
+                        let _ = sender.send(UiEvent::Origin(origin));
+                    }
+                });
                 self.previews.entry(id).or_insert_with(|| {
                     let text = match crate::run::parse_result(&message.body) {
                         Some(result) => result.label(),
@@ -1950,33 +1869,34 @@ impl ChatsView {
                     {
                         state.composer.update(cx, |s, cx| s.reset(cx));
                     }
+                } else if let Some(entry) = self
+                    .queues
+                    .get(&id)
+                    .and_then(|q| q.entries.iter().find(|e| e.id == message.id))
+                {
+                    state
+                        .files
+                        .insert(message.id, entry.draft.attachments.clone());
                 }
                 upsert(&mut state.messages, message)
             }
             ConversationEvent::AssistantMessage(message)
             | ConversationEvent::UserAnswer(message) => upsert(&mut state.messages, message),
             ConversationEvent::AssistantDelta {
-                message_id, delta, ..
-            } => {
-                if let Some(index) = state.messages.iter().position(|m| m.id == message_id) {
-                    state.messages[index].body.push_str(&delta);
-                    index
-                } else {
-                    state.messages.push(Message {
-                        id: message_id,
-                        chat_id: id,
-                        role: MessageRole::Assistant,
-                        body: delta,
-                        created_at: chrono::Utc::now(),
-                    });
-                    state.messages.len() - 1
-                }
+                message_id,
+                delta: text,
+                ..
             }
-            ConversationEvent::AssistantSnapshot {
+            | ConversationEvent::AssistantSnapshot {
                 message_id, text, ..
             } => {
-                if let Some(index) = state.messages.iter().position(|m| m.id == message_id) {
-                    state.messages[index].body = text;
+                if let Some(index) = state.messages.iter().rposition(|m| m.id == message_id) {
+                    let body = &mut state.messages[index].body;
+                    if snapshot {
+                        *body = text;
+                    } else {
+                        body.push_str(&text);
+                    }
                     index
                 } else {
                     state.messages.push(Message {
@@ -1986,7 +1906,7 @@ impl ChatsView {
                         body: text,
                         created_at: chrono::Utc::now(),
                     });
-                    state.messages.len() - 1
+                    old_len
                 }
             }
             ConversationEvent::Permissions { mode, .. } => {
@@ -1994,6 +1914,7 @@ impl ChatsView {
                 return;
             }
             ConversationEvent::Plan { plan, .. } => {
+                let old_host = state.plan_host();
                 state.plan = plan;
                 for host in [old_host, state.plan_host()].into_iter().flatten() {
                     state.list.remeasure_items(host..host + 1);
@@ -2001,6 +1922,7 @@ impl ChatsView {
                 return;
             }
             ConversationEvent::Delegations { delegations, .. } => {
+                let old_run_hosts = state.delegation_hosts();
                 state.delegations = delegations;
                 for host in old_run_hosts.into_iter().chain(state.delegation_hosts()) {
                     state.list.remeasure_items(host..host + 1);
@@ -2021,20 +1943,15 @@ impl ChatsView {
                     .as_ref()
                     .is_some_and(|pending| pending.request.id == id)
                 {
+                    state.clear_approval_text();
                     state.pending = None;
                     state.activity = Some(Activity::Working);
-                    clear_approval_text(state, &id);
                     self.focus_composer = true;
                 }
                 return;
             }
             ConversationEvent::Interaction { interaction, .. } => {
-                if let Some(request_id) = state.pending.as_ref().and_then(|pending| {
-                    matches!(&pending.request.kind, InteractionKind::Approval(_))
-                        .then(|| pending.request.id.clone())
-                }) {
-                    clear_approval_text(state, &request_id);
-                }
+                state.clear_approval_text();
                 state.interaction_scroll = ScrollHandle::new();
                 let count = match &interaction.kind {
                     InteractionKind::Questions(q) => q.len(),
@@ -2067,47 +1984,35 @@ impl ChatsView {
                 return;
             }
         };
-        let new_len = state.messages.len();
-        state
-            .markdown
-            .retain_messages(state.messages.iter().map(|m| m.id));
         if changed < old_len {
-            state.list.splice(changed..changed + 1, 1);
-        }
-        if new_len > old_len {
-            state.list.splice(old_len..old_len, new_len - old_len);
-        }
-        // A new message can end the plan's turn somewhere else; the old row loses the card.
-        if let Some(host) = old_host.filter(|&host| Some(host) != state.plan_host()) {
-            state.list.remeasure_items(host..host + 1);
-        }
-        // So can it end the turn of a run, whose rows move with it.
-        let run_hosts = state.delegation_hosts();
-        for host in old_run_hosts {
-            if !run_hosts.contains(&host) && host < new_len {
-                state.list.remeasure_items(host..host + 1);
+            state.list.remeasure_items(changed..changed + 1);
+        } else {
+            state.list.splice(old_len..old_len, 1);
+            // Only appending an assistant row can move cards off the previous last row.
+            if old_len > 0
+                && state.messages[changed].role == MessageRole::Assistant
+                && (!state.plan.is_empty() || !state.delegations.is_empty())
+            {
+                state.list.remeasure_items(old_len - 1..old_len);
             }
         }
         if state.follow {
-            state.list.scroll_to(ListOffset {
-                item_ix: new_len,
-                offset_in_item: px(0.),
-            });
-        } else {
-            state.list.scroll_to(position);
+            state.list.scroll_to_end();
         }
         if draft_changed {
             self.draft_changed(id, cx);
         }
     }
 
+    fn chat_archived(&self, chat: Uuid) -> bool {
+        self.chats
+            .iter()
+            .any(|c| c.id == chat && c.archived_at.is_some())
+    }
+
     pub(crate) fn open_chat(&mut self, id: Uuid, message: Option<Uuid>, cx: &mut Context<Self>) {
         self.set_management(None, cx);
-        if self
-            .chats
-            .iter()
-            .any(|c| c.id == id && c.archived_at.is_some())
-        {
+        if self.chat_archived(id) {
             return;
         }
         self.settings_open = false;
@@ -2116,47 +2021,33 @@ impl ChatsView {
             self.session.sidebar_collapsed = true;
         }
 
-        if !self.session.open_tabs.contains(&id.to_string()) {
+        let index = self.tab_index(id).unwrap_or_else(|| {
             self.session.open_tabs.push(id.to_string());
-        }
+            self.session.open_tabs.len() - 1
+        });
         self.panes.show(Some(id));
-        self.session.active_tab = Some(id.to_string());
         self.popup = None;
         self.focus_composer = true;
-        if let Some(index) = self
-            .session
-            .open_tabs
-            .iter()
-            .position(|tab| *tab == id.to_string())
-        {
-            self.tabs_scroll.scroll_to_item(index);
-        }
+        self.tabs_scroll.scroll_to_item(index);
         self.load_chat(id, cx);
         if let Some(message) = message
             && let Some(state) = self.states.get_mut(&id)
         {
-            if let Some(index) = state.messages.iter().position(|m| m.id == message) {
-                state.list.scroll_to(ListOffset {
-                    item_ix: index,
-                    offset_in_item: px(0.),
-                });
-                state.follow = false;
-            } else {
-                self.pending_reveal.insert(id, message);
-            }
+            state.pending_reveal = Some(message);
+            state.reveal_pending();
         }
         self.save_session();
         cx.notify();
     }
 
+    fn tab_index(&self, id: Uuid) -> Option<usize> {
+        let id = id.to_string();
+        self.session.open_tabs.iter().position(|tab| *tab == id)
+    }
+
     fn close_tab(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.draft_changed(id, cx);
-        let Some(index) = self
-            .session
-            .open_tabs
-            .iter()
-            .position(|s| *s == id.to_string())
-        else {
+        let Some(index) = self.tab_index(id) else {
             return;
         };
         self.capture_scroll();
@@ -2166,55 +2057,62 @@ impl ChatsView {
         self.panes.clear(id);
         if was_active {
             // Prefer the neighbouring tab, skipping chats other panes already show.
-            let tabs: Vec<Uuid> = self
-                .session
-                .open_tabs
+            let (before, after) = self.session.open_tabs.split_at(index);
+            let next = after
                 .iter()
-                .filter_map(|s| Uuid::parse_str(s).ok())
-                .collect();
-            let start = index.min(tabs.len().saturating_sub(1));
-            let next = tabs[start..]
-                .iter()
-                .chain(tabs[..start].iter().rev())
-                .find(|tab| self.panes.pane_of(**tab).is_none())
-                .copied();
+                .chain(before.iter().rev())
+                .filter_map(|tab| Uuid::parse_str(tab).ok())
+                .find(|tab| self.panes.pane_of(*tab).is_none());
             self.panes.show(next);
         }
-        self.session.active_tab = self.active().map(|id| id.to_string());
         self.release_transcript(id, cx);
         self.popup = None;
         self.save_session();
         cx.notify();
     }
 
-    /// Drop an idle chat's loaded transcript and display state; it reloads when shown again.
+    fn remeasure_message(&self, chat: Uuid, message: Uuid) {
+        if let Some(state) = self.states.get(&chat)
+            && let Some(index) = state.messages.iter().rposition(|m| m.id == message)
+        {
+            state.list.remeasure_items(index..index + 1);
+            if state.follow {
+                state.list.scroll_to_end();
+            }
+        }
+    }
+
+    fn transcript_open(&self, id: Uuid) -> bool {
+        self.management == Some(ManagementView::Archive(Some(id))) || self.tab_index(id).is_some()
+    }
+
+    /// A closed chat keeps its transcript until the last turn or command ends.
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     fn release_transcript(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        // A running command keeps its chat's transcript, so its panel has a row.
-        let idle = |s: &ChatViewState| s.activity.is_none() && !s.command_running();
-        if self.states.get(&id).is_some_and(idle) {
-            self.release_response_display(id);
+        if self.transcript_open(id) {
+            return;
         }
+        let Some(state) = self.states.get_mut(&id) else {
+            return;
+        };
+        state.pending_reveal = None;
+        if state.activity.is_some() || state.command_running() {
+            return;
+        }
+        let messages = std::mem::take(&mut state.messages);
         #[cfg(target_os = "macos")]
-        let mut reclaim_memory = false;
-        if let Some(state) = self.states.get_mut(&id)
-            && idle(state)
-        {
-            #[cfg(target_os = "macos")]
-            {
-                reclaim_memory =
-                    state.messages.iter().map(|m| m.body.len()).sum::<usize>() >= 256 * 1024;
-            }
-            state.messages.clear();
-            state.list.reset(0);
-            state.rich.clear();
-            state.selection.borrow_mut().clear();
-            state.files.clear();
-            state.markdown = MarkdownCache::default();
-            state.horizontal.clear();
-            state.run_sources.clear();
-            state.loaded = false;
-        }
+        let reclaim_memory = messages.iter().map(|m| m.body.len()).sum::<usize>() >= 256 * 1024;
+        state.list.reset(0);
+        state.rich = HashMap::new();
+        state.selection = SharedSelection::default();
+        state.files = HashMap::new();
+        state.markdown = MarkdownCache::default();
+        state.horizontal = HashMap::new();
+        state.run_sources = HashMap::new();
+        state.loaded = false;
+        state.plan = ChatPlan::default();
+        state.delegations = ChatDelegations::default();
+        self.release_response_display(messages);
         #[cfg(target_os = "macos")]
         if reclaim_memory {
             cx.spawn(async move |this, cx| {
@@ -2587,36 +2485,21 @@ impl ChatsView {
         let Some(state) = self.states.get_mut(&id) else {
             return;
         };
+        state.clear_approval_text();
         let Some(pending) = state.pending.take() else {
             return;
         };
-        if matches!(&pending.request.kind, InteractionKind::Approval(_)) {
-            clear_approval_text(state, &pending.request.id);
-        }
         self.focus_composer = true;
-        let mut answers = pending.answers.clone();
-        if let InteractionKind::Questions(questions) = &pending.request.kind {
-            for (index, question) in questions.iter().enumerate() {
-                let text = pending.editors[index].read(cx).content().trim().to_owned();
-                if !text.is_empty() {
-                    let selected = answers.entry(question.id.clone()).or_default();
-                    if !question.multiple {
-                        selected.clear();
-                    }
-                    if !selected.contains(&text) {
-                        selected.push(text);
-                    }
-                }
-            }
-            if questions
+        let answers = pending.answers_with_edits(cx);
+        if let InteractionKind::Questions(questions) = &pending.request.kind
+            && questions
                 .iter()
                 .any(|q| answers.get(&q.id).is_none_or(|a| a.is_empty()))
-            {
-                state.error = Some("Answer each question before continuing.".into());
-                state.pending = Some(pending);
-                cx.notify();
-                return;
-            }
+        {
+            state.error = Some("Answer each question before continuing.".into());
+            state.pending = Some(pending);
+            cx.notify();
+            return;
         }
         if matches!(pending.request.kind, InteractionKind::LeavePlan { .. }) && approved {
             state.preferences.execution.plan_mode = false;
@@ -2649,22 +2532,7 @@ impl ChatsView {
             let Some(pending) = self.states.get(&id).and_then(|s| s.pending.as_ref()) else {
                 return;
             };
-            let mut answers = pending.answers.clone();
-            if let InteractionKind::Questions(questions) = &pending.request.kind {
-                for (question, editor) in questions.iter().zip(&pending.editors) {
-                    let typed = editor.read(cx).content().trim().to_owned();
-                    if typed.is_empty() {
-                        continue;
-                    }
-                    let selected = answers.entry(question.id.clone()).or_default();
-                    if !question.multiple {
-                        selected.clear();
-                    }
-                    if !selected.contains(&typed) {
-                        selected.push(typed);
-                    }
-                }
-            }
+            let answers = pending.answers_with_edits(cx);
             let Some(text) = pending.request.answer_message(&answers) else {
                 if let Some(state) = self.states.get_mut(&id) {
                     state.error = Some("Answer each question before sending.".into());
@@ -2764,15 +2632,7 @@ impl ChatsView {
         if len == 0 {
             return;
         }
-        let index = self
-            .active()
-            .and_then(|id| {
-                self.session
-                    .open_tabs
-                    .iter()
-                    .position(|s| *s == id.to_string())
-            })
-            .unwrap_or(0);
+        let index = self.active().and_then(|id| self.tab_index(id)).unwrap_or(0);
         // Cycle within the focused pane; tabs other panes show stay put.
         let next = (1..=len)
             .map(|step| (index as isize + direction * step as isize).rem_euclid(len as isize))
@@ -3084,4 +2944,52 @@ impl Render for ChatsView {
             .children(popup)
             .children(self.render_lightbox(window, cx))
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn long_histories_render_on_demand_and_keep_the_reader_in_place(cx: &mut gpui::TestAppContext) {
+    let mut harness = run_blocks::tests::Harness::new();
+    let chat = harness.chat;
+    let (view, cx) = harness.open("First", cx);
+    let stream = |n| ConversationEvent::AssistantDelta {
+        chat_id: chat,
+        message_id: Uuid::from_u128(n),
+        delta: format!("Reply {n}"),
+    };
+    let list = view.update(cx, |v, cx| {
+        for n in 1..100 {
+            v.apply_conversation(stream(n), cx);
+        }
+        v.states[&chat].list.reset(100);
+        cx.notify();
+        v.states[&chat].list.clone()
+    });
+    cx.run_until_parked();
+    assert_eq!(list.logical_scroll_top().item_ix, 100);
+    // Offscreen rows should still have unknown heights after the first frame.
+    assert_eq!(list.is_scrolled_to_end(), None);
+
+    view.update(cx, |v, cx| v.open_chat(chat, Some(Uuid::from_u128(50)), cx));
+    cx.run_until_parked();
+    assert_eq!(list.logical_scroll_top().item_ix, 50);
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: list.viewport_bounds().center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-600.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let anchor = list.logical_scroll_top();
+    assert!((51..70).contains(&anchor.item_ix), "{anchor:?}");
+    view.update(cx, |v, cx| {
+        v.apply_conversation(stream(99), cx);
+        v.apply_conversation(stream(100), cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(list.logical_scroll_top().item_ix, anchor.item_ix);
+    assert_eq!(
+        list.logical_scroll_top().offset_in_item,
+        anchor.offset_in_item
+    );
 }

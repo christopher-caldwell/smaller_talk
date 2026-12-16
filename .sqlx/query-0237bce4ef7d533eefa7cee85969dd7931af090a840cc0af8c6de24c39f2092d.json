@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT text FROM response_variants\nWHERE message_id = ? AND source_hash = ? AND provider = ? AND model = ? AND prompt_version = ?\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "text",
+        "ordinal": 0,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0237bce4ef7d533eefa7cee85969dd7931af090a840cc0af8c6de24c39f2092d"
+}

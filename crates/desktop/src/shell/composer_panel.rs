@@ -77,7 +77,7 @@ impl ChatsView {
             && !state.settings_pending
             && !state.settings_error
             && !(self.browser.saving() && !state.annotations.is_empty())
-            && (!state.composer.read(cx).content().trim().is_empty()
+            && (!state.composer.read(cx).text().trim().is_empty()
                 || !state.attachments.is_empty()
                 || !state.annotations.is_empty());
         let mut composer = div()

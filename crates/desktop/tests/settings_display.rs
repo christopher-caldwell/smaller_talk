@@ -246,6 +246,10 @@ async fn duplicate_rewrites_use_one_job_and_never_replace_original_history() {
         db.final_answers(chat).await.unwrap()[0].text,
         db.list_messages(chat).await.unwrap()[0].body
     );
+    assert_eq!(
+        db.final_answer(Uuid::new_v4(), message).await.unwrap(),
+        None
+    );
     let hits = WorkspaceService::new(db.clone(), db.clone())
         .search("long introduction")
         .await

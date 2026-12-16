@@ -21,7 +21,7 @@ use smaller_talk_application::*;
 use smaller_talk_database::{
     SqliteChatStore, SqliteUnitOfWork, create_empty_database, migrate_existing, open_existing,
 };
-use smaller_talk_infrastructure::{AgentRouter, ClaudeAdapter, CodexAdapter, LocalAttachments};
+use smaller_talk_infrastructure::{AgentRouter, LocalAttachments};
 use std::sync::Arc;
 use tokio::runtime::Builder;
 
@@ -197,10 +197,8 @@ fn main() -> anyhow::Result<()> {
     let app_settings = runtime
         .block_on(settings.load())
         .context("Could not load settings; run `just db-migrate`.")?;
-    let router = AgentRouter::new(
-        CodexAdapter::new(startup::codex_executable()),
-        ClaudeAdapter::new(startup::claude_executable()),
-    );
+    let router =
+        AgentRouter::configured(|provider| startup::provider_config(provider, &app_settings));
     let data_dir = path
         .parent()
         .context("database has no parent")?
@@ -229,16 +227,8 @@ fn main() -> anyhow::Result<()> {
         .fact("version", env!("CARGO_PKG_VERSION"))
         .fact("debug_build", cfg!(debug_assertions))
         .record();
-    for provider in smaller_talk_domain::PROVIDERS {
-        let prefs = app_settings.provider(provider);
-        router.configure(
-            provider,
-            startup::provider_executable(provider, &prefs),
-            prefs.enabled,
-        );
-    }
     router.configure_skill_locations(smaller_talk_infrastructure::SkillLocations {
-        home: std::env::var_os("HOME").map(std::path::PathBuf::from),
+        home,
         claude_config: std::env::var_os("CLAUDE_CONFIG_DIR").map(std::path::PathBuf::from),
     });
     let skills = Arc::new(SkillService::new(router.clone()));
@@ -284,10 +274,8 @@ fn main() -> anyhow::Result<()> {
     let linked = Arc::new(LinkedChatService::new(
         LinkedChatPorts {
             chats: store.clone(),
-            messages: store.clone(),
             workspace: store.clone(),
             settings: store.clone(),
-            display: store.clone(),
             queue_queries: store.clone(),
             store: store.clone(),
             conversation: conversation.clone(),
@@ -307,9 +295,6 @@ fn main() -> anyhow::Result<()> {
             }
         });
     }
-    // The watchers pass every queue event on to the window, after noting finished turns.
-    let (linked_watched, scheduler_input) = tokio::sync::mpsc::unbounded_channel();
-    runtime.block_on(async { linked.watch(coordinator_events, linked_watched) });
     let (schedule_output, schedule_events) = tokio::sync::mpsc::unbounded_channel();
     let scheduler = Arc::new(SchedulerService::new(
         SchedulerPorts {
@@ -334,11 +319,10 @@ fn main() -> anyhow::Result<()> {
     runtime
         .block_on(scheduler.recover())
         .context("Could not recover scheduled runs; run `just db-migrate`.")?;
-    let (watched_output, queue_events) = tokio::sync::mpsc::unbounded_channel();
-    runtime.block_on(async {
-        scheduler.watch(scheduler_input, watched_output);
-        // Holds no timer while the setting is off or no schedule is on.
+    let queue_events = runtime.block_on(async {
+        let watched = watch_queue(coordinator_events, linked, scheduler.clone());
         scheduler.start();
+        watched.events
     });
     let attachment_storage: Arc<dyn AttachmentStorage> = Arc::new(LocalAttachments::new(
         path.parent()

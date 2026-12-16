@@ -9,7 +9,7 @@ use std::{
 use serde_json::Value;
 use smaller_talk_application::{DiagnosticEvent, ExecutionError};
 
-use crate::live_processes::{LiveProcesses, ProcessTracking, ask_to_stop};
+use crate::live_processes::{LiveProcesses, ask_to_stop};
 use tokio::{
     process::{Child, ChildStdin},
     sync::{Mutex, OwnedMutexGuard, mpsc},
@@ -261,7 +261,7 @@ fn process_error(error: std::io::Error) -> ExecutionError {
 pub(crate) struct ClaudeSessions {
     idle: Mutex<Vec<IdleSession>>,
     /// Every Claude process still running, parked or in a turn.
-    live: LiveProcesses,
+    pub(super) live: LiveProcesses,
     leases: Mutex<HashMap<String, Weak<Mutex<()>>>>,
     follow_ups: mpsc::UnboundedSender<Uuid>,
     follow_up_receiver: std::sync::Mutex<Option<mpsc::UnboundedReceiver<Uuid>>>,
@@ -294,11 +294,6 @@ struct IdleSession {
 /// native session with different startup settings or for compaction. A child with background
 /// work still running stays too, since stopping it would stop that work.
 impl ClaudeSessions {
-    /// Note a started process until it ends, so it can be stopped with the app.
-    pub(super) fn track(&self, pid: u32) -> ProcessTracking {
-        self.live.track(pid)
-    }
-
     /// Ask every Claude process to stop, as the app quits.
     pub(crate) fn stop_all(&self) {
         self.live.ask_all_to_stop();

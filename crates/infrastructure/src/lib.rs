@@ -30,3 +30,6 @@ pub use skills::SkillLocations;
 
 mod diagnostics;
 pub use diagnostics::{LocalDiagnostics, LocalDiagnosticsConfig};
+
+#[cfg(feature = "testing")]
+pub mod testing;

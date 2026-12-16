@@ -319,15 +319,9 @@ impl ChatsView {
             && state.width != width
         {
             state.width = width;
-            let offset = state.list.logical_scroll_top();
-            state.list.reset(state.messages.len());
+            state.list.remeasure_items(0..state.messages.len());
             if state.follow {
-                state.list.scroll_to(ListOffset {
-                    item_ix: state.messages.len(),
-                    offset_in_item: px(0.),
-                });
-            } else {
-                state.list.scroll_to(offset);
+                state.list.scroll_to_end();
             }
         }
         // Size to the window less whatever this pane gives up to its neighbours,
@@ -588,7 +582,6 @@ impl ChatsView {
         if !self.panes.focus(pane) {
             return;
         }
-        self.session.active_tab = self.active().map(|id| id.to_string());
         self.save_session();
         // A click on plain pane space focuses the pane itself; pass that to its composer.
         cx.defer_in(window, move |this, window, cx| {
@@ -628,7 +621,6 @@ impl ChatsView {
         self.popup = None;
         self.pane_resize = None;
         self.panes.split(axis);
-        self.session.active_tab = None;
         self.focus_composer = true;
         self.save_session();
         cx.notify();
@@ -639,7 +631,6 @@ impl ChatsView {
         if self.panes.close(pane) {
             self.pane_resize = None;
             self.split_bounds.clear();
-            self.session.active_tab = self.active().map(|id| id.to_string());
             self.focus_composer = true;
             self.save_session();
         }

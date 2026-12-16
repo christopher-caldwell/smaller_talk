@@ -52,18 +52,11 @@ pub enum CompactError {
 impl ConversationService {
     pub async fn set_archived(&self, id: Uuid, archived: bool) -> Result<Chat, ArchiveChatError> {
         let _guard = if archived {
-            if !self
-                .active
-                .lock()
-                .map_err(|_| ArchiveChatError::Busy)?
-                .insert(id)
-            {
-                return Err(ArchiveChatError::Busy);
-            }
-            Some(ActiveTurnGuard {
-                id,
-                active: self.active.clone(),
-            })
+            Some(
+                self.try_reserve_chat(id)
+                    .map_err(|_| ArchiveChatError::Busy)?
+                    .ok_or(ArchiveChatError::Busy)?,
+            )
         } else {
             None
         };
@@ -91,20 +84,16 @@ impl ConversationService {
         &self,
         chat_id: Uuid,
     ) -> Result<CompactionOutcome, CompactConversationError> {
-        {
-            let mut active = self.active.lock().map_err(|_| {
+        let _guard = self
+            .try_reserve_chat(chat_id)
+            .map_err(|_| {
                 CompactConversationError::Unavailable("Conversation state is unavailable.".into())
-            })?;
-            if !active.insert(chat_id) {
-                return Err(CompactConversationError::Unavailable(
+            })?
+            .ok_or_else(|| {
+                CompactConversationError::Unavailable(
                     "Wait for this chat to become idle before compacting.".into(),
-                ));
-            }
-        }
-        let _guard = ActiveTurnGuard {
-            id: chat_id,
-            active: self.active.clone(),
-        };
+                )
+            })?;
         let chat = self.chats.find_chat(chat_id).await?.ok_or_else(|| {
             CompactConversationError::Unavailable(
                 "Send a message first to create a conversation.".into(),
@@ -143,15 +132,7 @@ impl ConversationService {
         }
         let binding = chat
             .binding
-            .filter(|binding| {
-                !preferences.new_session
-                    && binding.adapter_key == preferences.execution.provider.key()
-                    && binding.instructions_fingerprint == instructions.fingerprint
-                    && preferences
-                        .binding_workspace
-                        .as_ref()
-                        .is_none_or(|old| *old == workspace)
-            })
+            .filter(|binding| binding.matches_session(&preferences, &workspace, &instructions))
             .ok_or_else(|| {
                 CompactConversationError::Unavailable(
                     "Send a normal message first to establish the current provider session.".into(),

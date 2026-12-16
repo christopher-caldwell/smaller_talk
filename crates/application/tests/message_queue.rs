@@ -1,64 +1,13 @@
-use async_trait::async_trait;
+mod sqlite;
+mod support;
 use smaller_talk_application::*;
 use smaller_talk_database::*;
 use smaller_talk_domain::*;
+use smaller_talk_infrastructure::testing::{Run, TestSkills};
 use std::{sync::Arc, time::Duration};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
-struct Run {
-    request: ExecutionRequest,
-    events: mpsc::UnboundedSender<ExecutionEvent>,
-    controls: mpsc::UnboundedReceiver<SteerCommand>,
-    responses: mpsc::UnboundedReceiver<InteractionResponse>,
-    finish: oneshot::Sender<Result<(), String>>,
-}
-struct Agent(mpsc::UnboundedSender<Run>);
-#[async_trait]
-impl ExecutionAdapter for Agent {
-    async fn capabilities(
-        &self,
-        provider: Provider,
-    ) -> Result<ProviderCapabilities, ExecutionError> {
-        Ok(ProviderCapabilities {
-            provider,
-            models: vec![ModelCapability {
-                id: "test-model".into(),
-                label: "Test".into(),
-                efforts: vec![],
-                default_effort: None,
-                images: true,
-                is_default: true,
-            }],
-        })
-    }
-    async fn execute(
-        &self,
-        _: ExecutionRequest,
-        _: mpsc::UnboundedSender<ExecutionEvent>,
-    ) -> Result<(), ExecutionError> {
-        unreachable!()
-    }
-    async fn execute_controlled(
-        &self,
-        request: ExecutionRequest,
-        events: mpsc::UnboundedSender<ExecutionEvent>,
-        responses: mpsc::UnboundedReceiver<InteractionResponse>,
-        controls: mpsc::UnboundedReceiver<SteerCommand>,
-    ) -> Result<(), ExecutionError> {
-        let (finish, receiver) = oneshot::channel();
-        self.0
-            .send(Run {
-                request,
-                events,
-                controls,
-                responses,
-                finish,
-            })
-            .unwrap_or_else(|_| panic!("test stopped"));
-        receiver.await.unwrap().map_err(ExecutionError::new)
-    }
-}
 struct Setup {
     db: Arc<SqliteChatStore>,
     queue: QueueCoordinator,
@@ -67,47 +16,35 @@ struct Setup {
     chats: ChatService,
     _temp: tempfile::TempDir,
 }
+
+impl Setup {
+    async fn enqueue(&self, chat_id: Uuid, text: &str) {
+        self.queue
+            .enqueue(EnqueueInput {
+                chat_id,
+                draft: draft(text),
+            })
+            .await
+            .unwrap();
+    }
+}
+
 async fn setup() -> Setup {
     setup_with_skills(None).await
 }
 async fn setup_with_skills(catalog: Option<Arc<dyn SkillCatalog>>) -> Setup {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("chats.sqlite3");
-    create_empty_database(&path).await.unwrap();
-    migrate_existing(&path).await.unwrap();
-    let db = Arc::new(SqliteChatStore::new(open_existing(&path).await.unwrap()));
-    let (tx, runs) = mpsc::unbounded_channel();
-    let mut service = ConversationService::new(
-        db.clone(),
-        db.clone(),
-        db.clone(),
-        db.clone(),
-        Arc::new(Agent(tx)),
-        temp.path().into(),
-    )
-    .with_workspace(db.clone(), db.clone())
-    .with_accepted_input_writes(db.clone())
-    .with_settings(db.clone())
-    .with_instructions(
+    let db = sqlite::store(&path).await;
+    let (service, runs) = crate::support::conversation(&db, temp.path());
+    let mut service = service.with_instructions(
         Arc::new(InstructionService::new(db.clone(), db.clone(), db.clone())),
         db.clone(),
-    )
-    .with_display(db.clone());
+    );
     if let Some(catalog) = catalog {
         service = service.with_skills(Arc::new(SkillService::new(catalog)), db.clone());
     }
-    let service = Arc::new(service);
-    let (output, events) = mpsc::unbounded_channel();
-    let queue = QueueCoordinator::start(
-        db.clone(),
-        db.clone(),
-        Arc::new(EnqueueService::<SqliteUnitOfWork>::new(
-            db.clone(),
-            db.clone(),
-        )),
-        service,
-        output,
-    );
+    let (queue, events) = support::queue(&db, Arc::new(service));
     Setup {
         chats: ChatService::new(db.clone(), db.clone()),
         db,
@@ -122,13 +59,7 @@ async fn setup_with_skills(catalog: Option<Arc<dyn SkillCatalog>>) -> Setup {
 async fn accepted_steering_persistence_rolls_back_when_turn_link_fails() {
     let mut s = setup().await;
     let chat = s.chats.create_empty_chat().await.unwrap().id;
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("initial"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "initial").await;
     let mut run = next_run(&mut s).await;
     run.events
         .send(ExecutionEvent::TextDelta("Before".into()))
@@ -136,13 +67,7 @@ async fn accepted_steering_persistence_rolls_back_when_turn_link_fails() {
     run.events
         .send(ExecutionEvent::SteeringAvailable(true))
         .unwrap();
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("correction"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "correction").await;
     event(
         &mut s,
         |e| matches!(e, QueueEvent::Snapshot(_, q) if q.steer_available),
@@ -184,19 +109,17 @@ async fn retry_after_restart_finds_original_input_before_accepted_steering() {
     s.db.transition(initial.id, "pending", "dispatching", None)
         .await
         .unwrap();
-    let steering_id = Uuid::new_v4();
-    for (id, text) in [(initial.id, "initial"), (steering_id, "accepted steering")] {
-        s.db.append_message(NewMessage {
-            id,
-            chat_id: chat,
-            role: MessageRole::User,
-            body: text.into(),
-            created_at: chrono::Utc::now(),
-        })
+    let start = chrono::Utc::now();
+    let message = |id, text: &str, millis| NewMessage {
+        id,
+        chat_id: chat,
+        role: MessageRole::User,
+        body: text.into(),
+        created_at: start + chrono::Duration::milliseconds(millis),
+    };
+    s.db.append_message(message(initial.id, "initial", 0))
         .await
         .unwrap();
-        tokio::time::sleep(Duration::from_millis(2)).await;
-    }
     let turn_id = Uuid::new_v4();
     s.db.save_turn(&TurnRecord {
         instructions: Default::default(),
@@ -216,7 +139,11 @@ async fn retry_after_restart_finds_original_input_before_accepted_steering() {
     })
     .await
     .unwrap();
-    s.db.save_turn_input(turn_id, steering_id).await.unwrap();
+    let steering_id = Uuid::new_v4();
+    let steering = message(steering_id, "accepted steering", 1);
+    s.db.persist_accepted_input(None, steering, &[], &[], Some(turn_id))
+        .await
+        .unwrap();
     s.db.recover_interrupted_turns().await.unwrap();
     s.db.recover_queues().await.unwrap();
     s.queue.retry(RetryQueueInput {
@@ -253,7 +180,6 @@ async fn retry_after_restart_finds_original_input_before_accepted_steering() {
 }
 fn draft(text: &str) -> Draft {
     Draft {
-        skills: Vec::new(),
         text: text.into(),
         ..Default::default()
     }
@@ -295,33 +221,15 @@ async fn queued_turns_use_new_instructions_while_steering_keeps_the_active_snaps
         ..Default::default()
     };
     s.db.save_app_settings(&settings).await.unwrap();
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("initial"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "initial").await;
     let mut run = next_run(&mut s).await;
     let original_snapshot = run.request.instructions.clone();
     assert!(original_snapshot.text.contains("Initial rules"));
     run.events
         .send(ExecutionEvent::SteeringAvailable(true))
         .unwrap();
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("follow up"),
-        })
-        .await
-        .unwrap();
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("steered correction"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "follow up").await;
+    s.enqueue(chat, "steered correction").await;
     event(&mut s, |e| matches!(e, QueueEvent::Snapshot(_, q) if q.steer_available && q.entries.iter().any(|e| e.draft.text == "steered correction"))).await;
     settings.instructions.text = "New rules".into();
     s.db.save_app_settings(&settings).await.unwrap();
@@ -367,29 +275,11 @@ async fn fifo_and_other_chats_continue_without_a_view() {
     let mut s = setup().await;
     let chat = s.chats.create_empty_chat().await.unwrap().id;
     let other = s.chats.create_empty_chat().await.unwrap().id;
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("first"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "first").await;
     let first = next_run(&mut s).await;
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("second"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "second").await;
     assert_eq!(s.db.list_messages(chat).await.unwrap().len(), 1);
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: other,
-            draft: draft("independent"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(other, "independent").await;
     let independent = next_run(&mut s).await;
     assert_eq!(independent.request.chat_id, other);
     assert!(s.runs.try_recv().is_err());
@@ -418,13 +308,7 @@ async fn fifo_and_other_chats_continue_without_a_view() {
 async fn steering_preserves_segments_and_waits_for_acknowledgement() {
     let mut s = setup().await;
     let chat = s.chats.create_empty_chat().await.unwrap().id;
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("initial"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "initial").await;
     let mut run = next_run(&mut s).await;
     run.events
         .send(ExecutionEvent::TextDelta("Before".into()))
@@ -432,13 +316,7 @@ async fn steering_preserves_segments_and_waits_for_acknowledgement() {
     run.events
         .send(ExecutionEvent::SteeringAvailable(true))
         .unwrap();
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("correction"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "correction").await;
     event(&mut s, |e| matches!(e, QueueEvent::Snapshot(_, q) if q.steer_available && q.entries.iter().any(|e| e.draft.text == "correction"))).await;
     let id = s.db.queue(chat).await.unwrap().entries.last().unwrap().id;
     s.queue.steer(SteerQueueInput {
@@ -545,21 +423,9 @@ async fn durable_transfer_preserves_newer_drafts_and_attachment_ownership() {
 async fn errors_pause_until_resume_and_retry_reuses_message_id() {
     let mut s = setup().await;
     let chat = s.chats.create_empty_chat().await.unwrap().id;
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("fail once"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "fail once").await;
     let run = next_run(&mut s).await;
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("wait"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "wait").await;
     finish(run, Err("Disconnected".into()));
     event(
         &mut s,
@@ -568,13 +434,7 @@ async fn errors_pause_until_resume_and_retry_reuses_message_id() {
     .await;
     assert!(s.runs.try_recv().is_err());
     let first_id = s.db.list_messages(chat).await.unwrap()[0].id;
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("also waits"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "also waits").await;
     assert!(s.runs.try_recv().is_err());
     s.queue.resume(chat);
     let retry = next_run(&mut s).await;
@@ -593,13 +453,7 @@ async fn errors_pause_until_resume_and_retry_reuses_message_id() {
 async fn pending_approval_blocks_steering_and_dispatch() {
     let mut s = setup().await;
     let chat = s.chats.create_empty_chat().await.unwrap().id;
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("plan"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "plan").await;
     let mut run = next_run(&mut s).await;
     run.events
         .send(ExecutionEvent::SteeringAvailable(true))
@@ -621,13 +475,7 @@ async fn pending_approval_blocks_steering_and_dispatch() {
         )
     })
     .await;
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("follow up"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "follow up").await;
     let id = s.db.queue(chat).await.unwrap().entries.last().unwrap().id;
     s.queue.steer(SteerQueueInput {
         chat_id: chat,
@@ -652,13 +500,7 @@ async fn pending_approval_blocks_steering_and_dispatch() {
 async fn deferred_question_leaves_steering_open() {
     let mut s = setup().await;
     let chat = s.chats.create_empty_chat().await.unwrap().id;
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("look around"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "look around").await;
     let mut run = next_run(&mut s).await;
     run.events
         .send(ExecutionEvent::SteeringAvailable(true))
@@ -684,13 +526,7 @@ async fn deferred_question_leaves_steering_open() {
         )
     })
     .await;
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("Create a file"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "Create a file").await;
     event(&mut s, |e| matches!(e, QueueEvent::Snapshot(_, q) if q.steer_available && q.entries.iter().any(|e| e.draft.text == "Create a file"))).await;
     let id = s.db.queue(chat).await.unwrap().entries.last().unwrap().id;
     s.queue.steer(SteerQueueInput {
@@ -736,13 +572,7 @@ async fn uncertain_delivery_requires_review_and_never_auto_replays() {
     s.queue.resume(chat);
     event(&mut s, |e| matches!(e, QueueEvent::Error(_, _))).await;
     assert!(s.runs.try_recv().is_err());
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("later"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "later").await;
     assert!(s.runs.try_recv().is_err());
     s.queue.remove(RemoveQueueInput {
         chat_id: chat,
@@ -839,24 +669,12 @@ async fn unavailable_attachment_pauses_before_provider_execution() {
 async fn turn_completion_before_steer_delivery_returns_entry_to_normal_queue() {
     let mut s = setup().await;
     let chat = s.chats.create_empty_chat().await.unwrap().id;
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("initial"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "initial").await;
     let mut run = next_run(&mut s).await;
     run.events
         .send(ExecutionEvent::SteeringAvailable(true))
         .unwrap();
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("next"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "next").await;
     event(&mut s, |e| matches!(e, QueueEvent::Snapshot(_, q) if q.steer_available && q.entries.iter().any(|e| e.draft.text == "next"))).await;
     let id = s.db.queue(chat).await.unwrap().entries.last().unwrap().id;
     s.queue.steer(SteerQueueInput {
@@ -876,24 +694,12 @@ async fn turn_completion_before_steer_delivery_returns_entry_to_normal_queue() {
 async fn unacknowledged_steer_pauses_remaining_entries_even_after_success() {
     let mut s = setup().await;
     let chat = s.chats.create_empty_chat().await.unwrap().id;
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("initial"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "initial").await;
     let mut run = next_run(&mut s).await;
     run.events
         .send(ExecutionEvent::SteeringAvailable(true))
         .unwrap();
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("uncertain input"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "uncertain input").await;
     event(&mut s, |e| matches!(e, QueueEvent::Snapshot(_, q) if q.steer_available && q.entries.iter().any(|e| e.draft.text == "uncertain input"))).await;
     let id = s.db.queue(chat).await.unwrap().entries.last().unwrap().id;
     s.queue.steer(SteerQueueInput {
@@ -914,13 +720,7 @@ async fn unacknowledged_steer_pauses_remaining_entries_even_after_success() {
     .await;
     finish(run, Ok(()));
     event(&mut s, |e| matches!(e, QueueEvent::Finished(_, Ok(())))).await;
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("later"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "later").await;
     assert!(s.runs.try_recv().is_err());
     assert_eq!(
         s.db.queue(chat).await.unwrap().entries[0].state,
@@ -932,21 +732,9 @@ async fn unacknowledged_steer_pauses_remaining_entries_even_after_success() {
 async fn disabling_a_provider_finishes_active_work_and_pauses_queued_delivery() {
     let mut s = setup().await;
     let chat = s.chats.create_empty_chat().await.unwrap().id;
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("active"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "active").await;
     let first = next_run(&mut s).await;
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("preserved"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "preserved").await;
     let mut settings = AppSettings::default();
     settings
         .providers
@@ -979,13 +767,7 @@ async fn disabling_a_provider_finishes_active_work_and_pauses_queued_delivery() 
 async fn final_answer_metadata_requires_success_and_a_verifiable_suffix() {
     let mut s = setup().await;
     let chat = s.chats.create_empty_chat().await.unwrap().id;
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("first"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "first").await;
     let run = next_run(&mut s).await;
     run.events
         .send(ExecutionEvent::TextDelta(
@@ -1006,13 +788,7 @@ async fn final_answer_metadata_requires_success_and_a_verifiable_suffix() {
         s.db.final_answers(chat).await.unwrap()[0].text,
         "Final answer."
     );
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("second"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "second").await;
     let run = next_run(&mut s).await;
     run.events
         .send(ExecutionEvent::TextDelta("Partial".into()))
@@ -1051,13 +827,7 @@ async fn plans_and_unmatched_final_boundaries_never_become_rewrite_sources() {
             )
             .await
             .unwrap();
-        s.queue
-            .enqueue(EnqueueInput {
-                chat_id: chat,
-                draft: draft("question"),
-            })
-            .await
-            .unwrap();
+        s.enqueue(chat, "question").await;
         let run = next_run(&mut s).await;
         run.events
             .send(ExecutionEvent::TextDelta(text.into()))
@@ -1259,38 +1029,6 @@ async fn failed_draft_transfer_rolls_back_the_insert_on_a_single_connection_pool
     assert_eq!(db.draft(chat).await.unwrap(), Draft::default());
 }
 
-struct TestSkills(std::sync::atomic::AtomicBool);
-#[async_trait]
-impl SkillCatalog for TestSkills {
-    fn revision(&self, _: Provider) -> u64 {
-        0
-    }
-    async fn discover(
-        &self,
-        provider: Provider,
-        workspace: &std::path::Path,
-    ) -> Result<Vec<SkillDescriptor>, ExecutionError> {
-        Ok(["review", "correct"]
-            .into_iter()
-            .map(|name| SkillDescriptor {
-                reference: SkillReference {
-                    provider,
-                    name: name.into(),
-                    path: workspace.join(name).join("SKILL.md"),
-                    workspace: workspace.into(),
-                },
-                description: name.into(),
-                source: "Project".into(),
-                command: name.into(),
-                unavailable: (!self.0.load(std::sync::atomic::Ordering::SeqCst))
-                    .then(|| "Skill is disabled".into()),
-            })
-            .collect())
-    }
-    async fn inspect(&self, _: &SkillReference) -> Result<String, ExecutionError> {
-        unreachable!()
-    }
-}
 fn selected_draft(root: &std::path::Path, name: &str) -> Draft {
     let workspace = root.canonicalize().unwrap();
     Draft {
@@ -1307,13 +1045,45 @@ fn selected_draft(root: &std::path::Path, name: &str) -> Draft {
         ..Default::default()
     }
 }
+async fn queue_correction(s: &mut Setup, chat: Uuid, correction: &Draft) -> Uuid {
+    s.queue
+        .enqueue(EnqueueInput {
+            chat_id: chat,
+            draft: correction.clone(),
+        })
+        .await
+        .unwrap();
+    event(
+        s,
+        |e| matches!(e,QueueEvent::Snapshot(_,q) if q.steer_available && q.entries.len()==1),
+    )
+    .await;
+    s.db.queue(chat)
+        .await
+        .unwrap()
+        .entries
+        .iter()
+        .find(|e| e.draft.text == correction.text)
+        .unwrap()
+        .id
+}
 #[tokio::test]
 async fn skill_identity_survives_accepted_steering_and_failed_turn_retry() {
     let catalog = Arc::new(TestSkills(std::sync::atomic::AtomicBool::new(true)));
     let mut s = setup_with_skills(Some(catalog)).await;
     let chat = s.chats.create_empty_chat().await.unwrap().id;
     let original = selected_draft(s._temp.path(), "review");
-    let correction = selected_draft(s._temp.path(), "correct");
+    let mut correction = selected_draft(s._temp.path(), "correct");
+    let path = s._temp.path().join("correction.txt");
+    std::fs::write(&path, "fix").unwrap();
+    correction.attachments.push(Attachment {
+        id: "correction".into(),
+        name: "correction.txt".into(),
+        path,
+        mime_type: "text/plain".into(),
+        byte_len: 3,
+        preview_path: None,
+    });
     s.queue
         .enqueue(EnqueueInput {
             chat_id: chat,
@@ -1329,27 +1099,7 @@ async fn skill_identity_survives_accepted_steering_and_failed_turn_retry() {
     run.events
         .send(ExecutionEvent::TextDelta("Before".into()))
         .unwrap();
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: correction.clone(),
-        })
-        .await
-        .unwrap();
-    event(
-        &mut s,
-        |e| matches!(e,QueueEvent::Snapshot(_,q) if q.steer_available && q.entries.len()==1),
-    )
-    .await;
-    let entry =
-        s.db.queue(chat)
-            .await
-            .unwrap()
-            .entries
-            .iter()
-            .find(|e| e.draft.text == correction.text)
-            .unwrap()
-            .id;
+    let entry = queue_correction(&mut s, chat, &correction).await;
     s.queue.steer(SteerQueueInput {
         chat_id: chat,
         entry_id: entry,
@@ -1397,6 +1147,11 @@ async fn skill_identity_survives_accepted_steering_and_failed_turn_retry() {
     let retried = next_run(&mut s).await;
     assert_eq!(retried.request.skills, original.skills);
     assert_eq!(retried.request.retry_inputs.len(), 1);
+    assert_eq!(
+        retried.request.retry_inputs[0].attachments,
+        correction.attachments
+    );
+    assert_eq!(retried.request.attachments, correction.attachments);
     assert_eq!(retried.request.retry_inputs[0].skills, correction.skills);
     assert_eq!(retried.request.retry_inputs[0].id, entry);
     retried
@@ -1465,27 +1220,7 @@ async fn skill_disabled_after_enqueue_pauses_steering_without_sending_it() {
         .send(ExecutionEvent::TextDelta("Original answer".into()))
         .unwrap();
     let correction = selected_draft(s._temp.path(), "correct");
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: correction.clone(),
-        })
-        .await
-        .unwrap();
-    event(
-        &mut s,
-        |e| matches!(e,QueueEvent::Snapshot(_,q) if q.steer_available && q.entries.len()==1),
-    )
-    .await;
-    let entry =
-        s.db.queue(chat)
-            .await
-            .unwrap()
-            .entries
-            .iter()
-            .find(|e| e.draft.text == correction.text)
-            .unwrap()
-            .id;
+    let entry = queue_correction(&mut s, chat, &correction).await;
     catalog.0.store(false, std::sync::atomic::Ordering::SeqCst);
     s.queue.steer(SteerQueueInput {
         chat_id: chat,
@@ -1599,13 +1334,7 @@ async fn stop_preserves_partial_output_and_pauses_only_the_target_queue() {
 async fn question_answer_is_saved_between_assistant_segments_without_becoming_steering() {
     let mut s = setup().await;
     let chat = s.chats.create_empty_chat().await.unwrap().id;
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("initial"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "initial").await;
     let run = next_run(&mut s).await;
     run.events
         .send(ExecutionEvent::TextDelta("Which color?".into()))
@@ -1649,13 +1378,7 @@ async fn a_background_follow_up_shows_the_agents_own_reply_once_and_is_marked() 
     let mut s = setup().await;
     let chat = s.chats.create_empty_chat().await.unwrap().id;
     let follow_ups = BackgroundFollowUps::new(s.db.clone(), s.queue.clone());
-    s.queue
-        .enqueue(EnqueueInput {
-            chat_id: chat,
-            draft: draft("first"),
-        })
-        .await
-        .unwrap();
+    s.enqueue(chat, "first").await;
     let first = next_run(&mut s).await;
     assert!(!first.request.continuation);
     // One waiting entry shows the reply however often the provider reports it.

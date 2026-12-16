@@ -96,13 +96,15 @@ for line in sys.stdin:
  r=json.loads(line);m=r.get('method')
  if m=='initialize':
   assert r['params']['capabilities']['experimentalApi']
+  send({'id':-1,'error':{'message':'unrelated response'}})
   send({'id':r['id'],'result':{}})
  elif m=='thread/start':
   assert r['params']['developerInstructions']=='APP_RULE_FIXTURE'
+  send({'id':-1,'result':{'thread':{'id':'wrong-thread'}}})
   assert r['params']['config']=={'tools':{'update_plan':{'enabled':True}}},r['params']
   send({'id':r['id'],'result':{'thread':{'id':'native-codex'}}})
  elif m=='turn/start':
-  p=r['params'];assert p['model']=='fixture-model';assert p['effort']=='low'
+  p=r['params'];assert p['threadId']=='native-codex';assert p['model']=='fixture-model';assert p['effort']=='low'
   assert p['collaborationMode']['mode']=='plan'
   assert p['collaborationMode']['settings']['developer_instructions'] is None
   assert p['input'][1]['type']=='localImage'
@@ -199,7 +201,10 @@ for line in sys.stdin:
  elif r['type']=='user':
   assert '--permission-mode' in sys.argv and sys.argv[sys.argv.index('--permission-mode')+1]=='plan'
   assert sys.argv[sys.argv.index('--append-system-prompt')+1]=='APP_RULE_FIXTURE'
-  c=r['message']['content'];assert 'Saved visible context' in c[0]['text'];assert c[1]['source']['media_type']=='image/png';assert base64.b64decode(c[1]['source']['data'])==b'image-data'
+  assert r['session_id'] is None and r['parent_tool_use_id'] is None and r['message']['role']=='user'
+  c=r['message']['content']
+  assert len(c)==2 and c[0]['text'].startswith('Saved visible context\n\nCurrent user message:\nCurrent question')
+  assert c[1]['source']['media_type']=='image/png';assert base64.b64decode(c[1]['source']['data'])==b'image-data'
   send({'type':'system','subtype':'init','session_id':'native-claude'})
   send({'type':'control_request','request_id':'q','request':{'subtype':'can_use_tool','tool_name':'AskUserQuestion','input':{'questions':[{'question':'Which color?','options':[{'label':'Blue'}]}]}}})
   a=read();assert a['response']['response']['updatedInput']['answers']['Which color?']=='Blue'

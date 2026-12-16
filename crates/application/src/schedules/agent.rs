@@ -209,7 +209,7 @@ impl ScheduleToolService {
             id: Uuid::new_v4(),
             title: input.title,
             prompt: input.prompt,
-            project_id: preferences.project_id.clone(),
+            project_id: preferences.project_id,
             execution,
             cadence: input.cadence,
             enabled: true,
@@ -221,12 +221,8 @@ impl ScheduleToolService {
         let mut fields = vec![
             field("Title", &schedule.title),
             field("Repeat", schedule.cadence.label()),
+            field("Prompt", &schedule.prompt),
         ];
-        fields.push(ApprovalField {
-            label: "Prompt".into(),
-            value: schedule.prompt.clone(),
-            monospace: false,
-        });
         fields.extend(self.how_fields(&schedule).await?);
         let card = presentation(
             fields,
@@ -278,7 +274,6 @@ impl ScheduleToolService {
                 .await?;
         }
         let next = checked(next)?;
-        let current_how = self.how_fields(&current).await?;
         let mut fields = vec![field("Schedule", &current.title)];
         if next.title != current.title {
             fields.push(field("New title", &next.title));
@@ -292,12 +287,18 @@ impl ScheduleToolService {
         if next.prompt != current.prompt {
             fields.push(field("New prompt", &next.prompt));
         }
-        for (before, after) in current_how.iter().zip(self.how_fields(&next).await?) {
-            if before.value != after.value {
-                fields.push(field(
-                    &after.label,
-                    format!("{} → {}", before.value, after.value),
-                ));
+        if next.execution != current.execution
+            || next.keep_runs != current.keep_runs
+            || next.deadline_minutes != current.deadline_minutes
+        {
+            let current_how = self.how_fields(&current).await?;
+            for (before, after) in current_how.iter().zip(self.how_fields(&next).await?) {
+                if before.value != after.value {
+                    fields.push(field(
+                        &after.label,
+                        format!("{} → {}", before.value, after.value),
+                    ));
+                }
             }
         }
         if fields.len() == 1 {

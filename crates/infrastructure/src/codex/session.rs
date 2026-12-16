@@ -3,7 +3,10 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -11,13 +14,13 @@ use serde_json::Value;
 use smaller_talk_application::{DiagnosticEvent, ExecutionError};
 use tokio::{
     process::{Child, ChildStdin},
-    sync::{Mutex, mpsc},
+    sync::{Mutex, Notify, mpsc},
     task::AbortHandle,
-    time::{Instant, sleep_until, timeout},
+    time::{Instant, timeout, timeout_at},
 };
 use uuid::Uuid;
 
-use crate::live_processes::{LiveProcesses, ProcessTracking};
+use crate::live_processes::LiveProcesses;
 
 const IDLE_LIMIT: Duration = Duration::from_secs(120);
 /// Codex reads AGENTS.md and its config when a thread opens, so a long-lived process restarts.
@@ -38,7 +41,7 @@ pub(super) struct CodexProcess {
     pub startup: Value,
     pub started_at: Instant,
     /// Kept current by the process's stdout reader, which sees every frame first.
-    pub commands: Arc<CommandWatch>,
+    watch: Arc<ProcessWatch>,
     next_request: u64,
 }
 
@@ -57,7 +60,7 @@ impl CodexProcess {
         incoming: Frames,
         thread_id: String,
         startup: Value,
-        commands: Arc<CommandWatch>,
+        watch: Arc<ProcessWatch>,
         next_request: u64,
     ) -> Self {
         Self {
@@ -67,7 +70,7 @@ impl CodexProcess {
             thread_id,
             startup,
             started_at: Instant::now(),
-            commands,
+            watch,
             next_request,
         }
     }
@@ -137,14 +140,15 @@ async fn shut_down(mut child: Child, stdin: ChildStdin) {
     }
 }
 
-/// Commands Codex started that are still running. A command it left running when its turn
-/// ended, such as a dev server, keeps going until it exits or Codex does.
+/// The stdout reader tracks commands and disconnection even between turns.
 #[derive(Default)]
-pub(super) struct CommandWatch {
+pub(super) struct ProcessWatch {
+    pub closed: Notify,
+    pub parked: AtomicBool,
     running: std::sync::Mutex<HashSet<String>>,
 }
 
-impl CommandWatch {
+impl ProcessWatch {
     pub fn observe(&self, frame: &Value) {
         let item = &frame["params"]["item"];
         if item["type"] != "commandExecution" {
@@ -211,7 +215,7 @@ struct IdleProcess {
 pub(crate) struct CodexSessions {
     idle: Mutex<Vec<IdleProcess>>,
     /// Every Codex process still running, parked or in a turn.
-    live: LiveProcesses,
+    pub(super) live: LiveProcesses,
 }
 
 impl std::fmt::Debug for CodexSessions {
@@ -223,11 +227,6 @@ impl std::fmt::Debug for CodexSessions {
 }
 
 impl CodexSessions {
-    /// Note a started process until it ends, so it can be stopped with the app.
-    pub(super) fn track(&self, pid: u32) -> ProcessTracking {
-        self.live.track(pid)
-    }
-
     /// Ask every Codex process to stop, with the commands it started, as the app quits.
     pub(crate) fn stop_all(&self) {
         self.live.ask_all_to_stop();
@@ -251,9 +250,10 @@ impl CodexSessions {
         session.expiry.abort();
         let same_thread = thread_id == Some(session.process.thread_id.as_str());
         let same_startup = &session.process.startup == startup;
-        let busy = session.process.commands.running() > 0;
+        let busy = session.process.watch.running() > 0;
         // Restarting to reload instructions would stop a command still running, so it waits.
         let fresh = session.process.started_at.elapsed() < FRESHNESS_LIMIT || busy;
+        session.process.watch.parked.store(false, Ordering::Release);
         let running = session.process.running() && session.process.discard_stale_frames();
         if session.chat == chat && same_thread && same_startup && fresh && running {
             return Some(session.process);
@@ -265,7 +265,7 @@ impl CodexSessions {
             .fact("same_startup", same_startup)
             .fact("fresh", fresh)
             .fact("running", running)
-            .fact("running_commands", session.process.commands.running())
+            .fact("running_commands", session.process.watch.running())
             .record();
         // Closed before the next process opens the same thread.
         session.process.close().await;
@@ -292,8 +292,10 @@ impl CodexSessions {
         DiagnosticEvent::new("codex", "process_parked")
             .chat(chat)
             .fact("idle_limit_ms", IDLE_LIMIT.as_millis() as u64)
-            .fact("running_commands", process.commands.running())
+            .fact("running_commands", process.watch.running())
             .record();
+        let watch = process.watch.clone();
+        watch.parked.store(true, Ordering::Release);
         let sessions = Arc::downgrade(self);
         let token = Uuid::new_v4();
         let mut expires_at = Instant::now() + IDLE_LIMIT;
@@ -303,7 +305,10 @@ impl CodexSessions {
             let expiry = tokio::spawn(async move {
                 let mut kept_for_commands = false;
                 loop {
-                    sleep_until(expires_at).await;
+                    // Reap a disconnected server immediately, even if no turn follows.
+                    let closed = timeout_at(expires_at, watch.closed.notified())
+                        .await
+                        .is_ok();
                     let Some(sessions) = sessions.upgrade() else {
                         return;
                     };
@@ -312,9 +317,8 @@ impl CodexSessions {
                         return;
                     };
                     // A command still running would stop with the process, so it waits.
-                    let running = idle[index].process.running();
-                    let commands = idle[index].process.commands.running();
-                    if running && commands > 0 {
+                    let commands = watch.running();
+                    if !closed && commands > 0 && idle[index].process.running() {
                         if !kept_for_commands {
                             DiagnosticEvent::new("codex", "process_kept_for_running_commands")
                                 .chat(idle[index].chat)
@@ -337,7 +341,7 @@ impl CodexSessions {
             .abort_handle();
             // Another chat's running command keeps its process; an idle one makes way.
             let (kept, replaced) = idle.drain(..).partition(|previous: &IdleProcess| {
-                previous.chat != chat && previous.process.commands.running() > 0
+                previous.chat != chat && previous.process.watch.running() > 0
             });
             *idle = kept;
             idle.push(IdleProcess {

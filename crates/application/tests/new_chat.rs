@@ -1,14 +1,9 @@
+mod sqlite;
 use smaller_talk_application::*;
 use smaller_talk_database::*;
 use smaller_talk_domain::*;
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 use uuid::Uuid;
-
-async fn store(path: &Path) -> Arc<SqliteChatStore> {
-    create_empty_database(path).await.unwrap();
-    migrate_existing(path).await.unwrap();
-    Arc::new(SqliteChatStore::new(open_existing(path).await.unwrap()))
-}
 
 fn pending() -> NewChatDraft {
     NewChatDraft {
@@ -38,7 +33,7 @@ fn pending() -> NewChatDraft {
 async fn new_chat_draft_reopens_without_creating_history_and_keeps_attachment_references() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("db.sqlite3");
-    let db = store(&path).await;
+    let db = sqlite::store(&path).await;
     let mut draft = pending();
     let attachment = temp.path().join("image.png");
     let thumbnail = temp.path().join("thumbnail.png");
@@ -70,7 +65,7 @@ async fn new_chat_draft_reopens_without_creating_history_and_keeps_attachment_re
 #[tokio::test]
 async fn first_send_atomically_creates_one_named_chat_with_settings_and_queued_content() {
     let temp = tempfile::tempdir().unwrap();
-    let db = store(&temp.path().join("db.sqlite3")).await;
+    let db = sqlite::store(&temp.path().join("db.sqlite3")).await;
     let draft = pending();
     let id = Uuid::parse_str(&draft.id).unwrap();
     let input = StartChatInput {
@@ -97,7 +92,7 @@ async fn first_send_atomically_creates_one_named_chat_with_settings_and_queued_c
 async fn project_draft_and_first_send_keep_the_project_and_working_folder_after_reopen() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("db.sqlite3");
-    let db = store(&path).await;
+    let db = sqlite::store(&path).await;
     let project_folder = temp.path().join("family-photos");
     std::fs::create_dir(&project_folder).unwrap();
     let project = Project {
@@ -153,7 +148,7 @@ async fn project_draft_and_first_send_keep_the_project_and_working_folder_after_
 #[tokio::test]
 async fn whitespace_first_send_creates_nothing_but_attachment_only_input_is_valid() {
     let temp = tempfile::tempdir().unwrap();
-    let db = store(&temp.path().join("db.sqlite3")).await;
+    let db = sqlite::store(&temp.path().join("db.sqlite3")).await;
     let service = ChatService::new(db.clone(), db.clone()).with_setup_writes(db.clone());
     let mut input = StartChatInput {
         chat_id: Uuid::new_v4(),
@@ -187,7 +182,7 @@ async fn whitespace_first_send_creates_nothing_but_attachment_only_input_is_vali
 async fn failed_settings_or_queue_write_rolls_back_creation_and_keeps_the_unsent_draft() {
     for table in ["chat_settings", "message_queue"] {
         let temp = tempfile::tempdir().unwrap();
-        let db = store(&temp.path().join("db.sqlite3")).await;
+        let db = sqlite::store(&temp.path().join("db.sqlite3")).await;
         let draft = pending();
         let session = SessionState {
             new_chat: Some(draft.clone()),
@@ -214,7 +209,7 @@ async fn failed_settings_or_queue_write_rolls_back_creation_and_keeps_the_unsent
 #[tokio::test]
 async fn a_title_hint_names_the_chat_instead_of_the_message() {
     let temp = tempfile::tempdir().unwrap();
-    let db = store(&temp.path().join("db.sqlite3")).await;
+    let db = sqlite::store(&temp.path().join("db.sqlite3")).await;
     let service = ChatService::new(db.clone(), db.clone()).with_setup_writes(db.clone());
     let chat = service
         .start_chat(StartChatInput {

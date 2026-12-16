@@ -5,7 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+testing = ["dep:chrono"]
+
 [dependencies]
+chrono = { workspace = true, optional = true }
 yaml-rust = "0.4.5"
 json5 = "0.4"
 async-trait.workspace = true
@@ -19,10 +23,7 @@ pty-process = { version = "0.5", features = ["async"] }
 vt100 = "0.18"
 rustix = { version = "1", features = ["process", "termios"] }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-
 tempfile = "3"
 
 [dev-dependencies]
-tempfile = "3"
-tokio = { workspace = true, features = ["time", "process", "io-util", "test-util"] }
-uuid = { workspace = true, features = ["v4"] }
+tokio = { workspace = true, features = ["test-util"] }

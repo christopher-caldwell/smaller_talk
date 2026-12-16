@@ -140,7 +140,7 @@ impl ClaudeAdapter {
             }
         }
         let mut content = Vec::new();
-        if let Some(prior) = prior {
+        if let Some(prior) = prior.filter(|_| !skills.is_empty()) {
             content.push(json!({"type":"text", "text":prior}));
         }
         for image in attachments.iter().filter(|a| a.is_image()) {
@@ -150,7 +150,10 @@ impl ClaudeAdapter {
             if bytes.len() > 10 * 1024 * 1024 {
                 return Err(ExecutionError::new("Image exceeds 10 MiB"));
             }
-            content.push(json!({"type":"image", "source":{"type":"base64", "media_type":image.mime_type,"data":STANDARD.encode(bytes)}}));
+            let mut block =
+                json!({"type":"image", "source":{"type":"base64", "media_type":image.mime_type}});
+            block["source"]["data"] = Value::String(STANDARD.encode(bytes));
+            content.push(block);
         }
         let mut files = String::new();
         for file in attachments {
@@ -175,10 +178,9 @@ impl ClaudeAdapter {
                 Some(prior) => format!("{prior}\n\nCurrent user message:\n{prompt}{files}"),
                 None => format!("{prompt}{files}"),
             };
-            if prior.is_some() {
-                content.remove(0);
-            }
-            content.insert(0, json!({"type":"text", "text":text}));
+            let mut block = json!({"type":"text"});
+            block["text"] = Value::String(text);
+            content.insert(0, block);
         }
         Ok(content)
     }
@@ -222,38 +224,14 @@ impl ClaudeAdapter {
             cmd.env(WAIT_FOR_MCP_VARIABLE, "0");
         }
         let mut child = cmd.spawn().map_err(|e| ExecutionError::with_source("Could not start Claude Code. Install/sign in to Claude or set SMALLER_TALK_CLAUDE_BIN.", e))?;
-        let event = move |kind| {
-            let event = DiagnosticEvent::new("claude", kind);
-            match chat {
-                Some(chat) => event.chat(chat),
-                None => event,
-            }
-        };
-        event("process_spawned")
-            .fact("pid", child.id())
+        let mut spawned = DiagnosticEvent::new("claude", "process_spawned")
             .fact("for_turn", startup.is_some())
             .fact(
                 "resumes_session",
                 startup.is_some_and(|(_, session)| session.is_some()),
-            )
-            .record();
-        let tracking = child.id().map(|pid| self.sessions.track(pid));
-        if let Some(stderr) = child.stderr.take() {
-            let pid = child.id();
-            tokio::spawn(async move {
-                let _tracking = tracking;
-                // Stderr closes when the process exits, which is the moment worth recording,
-                // so the event is made then and carries that time.
-                let text = crate::codex::read_stderr(stderr).await;
-                let ended = event("process_ended")
-                    .fact("pid", pid)
-                    .fact("stderr_bytes", text.len());
-                match text.trim().is_empty() {
-                    true => ended.record(),
-                    false => ended.detail(text).record(),
-                }
-            });
-        }
+            );
+        spawned.chat = chat;
+        self.sessions.live.watch(&mut child, spawned)?;
         let stdin = child
             .stdin
             .take()
@@ -407,7 +385,7 @@ impl ClaudeAdapter {
             watch,
             ..
         } = &mut process;
-        let mut replay_inputs: VecDeque<_> = request.retry_inputs.iter().cloned().collect();
+        let mut replay_inputs = request.retry_inputs.into_iter();
         let mut replay_id: Option<String> = None;
         let initial_id = uuid::Uuid::new_v4().to_string();
         let mut inputs = inputs::Inputs::default();
@@ -424,7 +402,9 @@ impl ClaudeAdapter {
                     commands,
                 )
                 .await?;
-            write(stdin, &json!({ "uuid": initial_id, "type": "user", "message": { "role": "user", "content": content }, "parent_tool_use_id": null, "session_id": request.binding.as_ref().map(|b| &b.native_session_id) })).await?;
+            let mut message = user_message(&initial_id, content);
+            message["session_id"] = json!(resume);
+            write(stdin, &message).await?;
             inputs.wrote(initial_id.as_str());
         }
         let _ = events.send(ExecutionEvent::Activity(Activity::Working));
@@ -488,7 +468,7 @@ impl ClaudeAdapter {
                         Ok(content) => content,
                         Err(error) => { let _ = command.result.send(SteerOutcome::Rejected(error.to_string())); continue; }
                     };
-                    write(stdin, &json!({"type":"user", "uuid":command.input.id.to_string(), "message":{"role":"user", "content":content}, "parent_tool_use_id":null})).await?;
+                    write(stdin, &user_message(&command.input.id.to_string(), content)).await?;
                     inputs.wrote(command.input.id.to_string());
                     follow_up_deadline = None;
                     pending_steer = Some(command);
@@ -566,10 +546,10 @@ impl ClaudeAdapter {
             }
             if value["type"] == "user" {
                 if value["uuid"].as_str() == Some(initial_id.as_str()) {
-                    replay_verified = replay_inputs.is_empty() && replay_id.is_none();
+                    replay_verified = replay_inputs.as_slice().is_empty() && replay_id.is_none();
                     let _ = events.send(ExecutionEvent::SteeringAvailable(replay_verified));
                 }
-                if replay_inputs.is_empty()
+                if replay_inputs.as_slice().is_empty()
                     && replay_id
                         .as_deref()
                         .is_some_and(|id| value["uuid"].as_str() == Some(id))
@@ -710,7 +690,7 @@ impl ClaudeAdapter {
                             .record();
                     }
                     if inputs.done() {
-                        if let Some(replay) = replay_inputs.pop_front() {
+                        if let Some(replay) = replay_inputs.next() {
                             replay_verified = false;
                             replay_id = Some(replay.id.to_string());
                             let _ = events.send(ExecutionEvent::SteeringAvailable(false));
@@ -725,7 +705,7 @@ impl ClaudeAdapter {
                                     commands,
                                 )
                                 .await?;
-                            write(stdin, &json!({"uuid":replay.id.to_string(),"type":"user","message":{"role":"user","content":content},"parent_tool_use_id":null})).await?;
+                            write(stdin, &user_message(&replay.id.to_string(), content)).await?;
                             inputs.wrote(replay.id.to_string());
                             continue;
                         }
@@ -1089,6 +1069,14 @@ async fn write_interaction_response(
     };
     write(stdin, &json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": response } })).await?;
     Ok(())
+}
+
+// Move the blocks into the frame so base64 images are never copied by json!().
+fn user_message(id: &str, content: Vec<Value>) -> Value {
+    let mut frame =
+        json!({"type":"user", "uuid":id, "message":{"role":"user"}, "parent_tool_use_id":null});
+    frame["message"]["content"] = Value::Array(content);
+    frame
 }
 
 async fn write(stdin: &mut ChildStdin, value: &Value) -> Result<(), ExecutionError> {

@@ -14,7 +14,7 @@ use std::{
     sync::Arc,
 };
 use thiserror::Error;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
 /// Where a provider reaches the app's linked-chat tools. The token is the calling chat's
@@ -32,6 +32,14 @@ pub trait LinkedChatEndpoints: Send + Sync {
 
 #[async_trait]
 pub trait LinkStore: Send + Sync {
+    /// Original answer text, falling back to the reply body when no final answer was saved.
+    async fn latest_answer(&self, chat: Uuid) -> Result<Option<String>, PersistenceError>;
+    /// Last reply in this turn, excluding any later turns already saved.
+    async fn turn_answer(
+        &self,
+        chat: Uuid,
+        inputs: &[Uuid],
+    ) -> Result<Option<String>, PersistenceError>;
     /// Persist the child chat, its settings, its brief, the link and the brief's origin at once.
     async fn start_linked_chat(
         &self,
@@ -149,10 +157,8 @@ struct Live {
 
 pub struct LinkedChatPorts {
     pub chats: Arc<dyn ChatQueries>,
-    pub messages: Arc<dyn MessageQueries>,
     pub workspace: Arc<dyn WorkspaceQueries>,
     pub settings: Arc<dyn SettingsQueries>,
-    pub display: Arc<dyn DisplayQueries>,
     pub queue_queries: Arc<dyn QueueQueries>,
     pub store: Arc<dyn LinkStore>,
     pub conversation: Arc<ConversationService>,
@@ -166,9 +172,8 @@ pub struct LinkedChatService {
     live: std::sync::Mutex<Live>,
     /// Starts are checked against the child limits one at a time.
     starting: tokio::sync::Mutex<()>,
-    observations: std::sync::OnceLock<mpsc::UnboundedSender<watch::Observation>>,
     /// Where an answer that could not be delivered is reported.
-    queue_events: std::sync::OnceLock<mpsc::WeakUnboundedSender<QueueEvent>>,
+    pub(crate) queue_events: std::sync::OnceLock<mpsc::WeakUnboundedSender<QueueEvent>>,
 }
 
 impl LinkedChatService {
@@ -178,7 +183,6 @@ impl LinkedChatService {
             events,
             live: Default::default(),
             starting: Default::default(),
-            observations: Default::default(),
             queue_events: Default::default(),
         }
     }
@@ -639,15 +643,7 @@ impl LinkedChatService {
     ) -> Result<LinkedChatAnswer, LinkedChatError> {
         self.require_enabled().await?;
         let (_, chat) = self.linked_chat(caller, target).await?;
-        let messages = self.ports.messages.list_messages(target).await?;
-        let text = match messages
-            .iter()
-            .rev()
-            .find(|m| m.role == MessageRole::Assistant)
-        {
-            Some(message) => Some(self.original_answer(message).await?),
-            None => None,
-        };
+        let text = self.ports.store.latest_answer(target).await?;
         let (text, truncated) = match &text {
             Some(text) => {
                 let (kept, truncated) = truncate_bytes(text, READ_ANSWER_BYTES);
@@ -662,18 +658,6 @@ impl LinkedChatService {
             text,
             truncated,
         })
-    }
-
-    /// The saved final answer of a reply, never its Shortened variant; else the whole reply.
-    async fn original_answer(&self, message: &Message) -> Result<String, PersistenceError> {
-        Ok(self
-            .ports
-            .display
-            .final_answers(message.chat_id)
-            .await?
-            .into_iter()
-            .find(|answer| answer.message_id == message.id)
-            .map_or_else(|| message.body.clone(), |answer| answer.text))
     }
 }
 

@@ -1,127 +1,34 @@
 //! Scheduled tasks end to end: the real scheduler, queue and SQLite store, scripted agents,
 //! and a clock the test moves by hand.
-use async_trait::async_trait;
 use chrono::{DateTime, TimeZone, Utc};
+mod sqlite;
+mod support;
 use smaller_talk_application::*;
 use smaller_talk_database::*;
 use smaller_talk_domain::*;
+use smaller_talk_infrastructure::testing::{ManualClock, Run};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
-struct Run {
-    request: ExecutionRequest,
-    events: mpsc::UnboundedSender<ExecutionEvent>,
-    finish: oneshot::Sender<Result<(), String>>,
-}
-
-impl Run {
-    fn chat(&self) -> Uuid {
-        self.request.chat_id
-    }
-    fn answer(self, text: &str) {
-        self.events
-            .send(ExecutionEvent::TextDelta(text.into()))
-            .unwrap();
-        self.events
-            .send(ExecutionEvent::FinalAnswerText(text.into()))
-            .unwrap();
-        self.finish.send(Ok(())).unwrap();
-    }
-    /// Ask the user a question and wait for the answer, as an approval would.
-    fn ask(&self) {
-        self.events
-            .send(ExecutionEvent::Interaction(Interaction {
-                id: "question-1".into(),
-                title: "Which one?".into(),
-                kind: InteractionKind::Questions(vec![Question {
-                    id: "q".into(),
-                    prompt: "Which one?".into(),
-                    options: vec![],
-                    multiple: false,
-                    secret: false,
-                }]),
-                deferred: false,
-            }))
-            .unwrap();
-    }
-}
-
-struct Agent(mpsc::UnboundedSender<Run>);
-
-#[async_trait]
-impl ExecutionAdapter for Agent {
-    async fn capabilities(
-        &self,
-        provider: Provider,
-    ) -> Result<ProviderCapabilities, ExecutionError> {
-        Ok(ProviderCapabilities {
-            provider,
-            models: vec![ModelCapability {
-                id: "test-model".into(),
-                label: "Test".into(),
-                efforts: vec!["low".into()],
-                default_effort: Some("low".into()),
-                images: true,
-                is_default: true,
-            }],
-        })
-    }
-    async fn execute(
-        &self,
-        _: ExecutionRequest,
-        _: mpsc::UnboundedSender<ExecutionEvent>,
-    ) -> Result<(), ExecutionError> {
-        unreachable!()
-    }
-    async fn execute_controlled(
-        &self,
-        request: ExecutionRequest,
-        events: mpsc::UnboundedSender<ExecutionEvent>,
-        _: mpsc::UnboundedReceiver<InteractionResponse>,
-        _: mpsc::UnboundedReceiver<SteerCommand>,
-    ) -> Result<(), ExecutionError> {
-        let (finish, receiver) = oneshot::channel();
-        self.0
-            .send(Run {
-                request,
-                events,
-                finish,
-            })
-            .unwrap_or_else(|_| panic!("test stopped"));
-        receiver
-            .await
-            .unwrap_or(Err("dropped".into()))
-            .map_err(ExecutionError::new)
-    }
-}
-
-/// Wall-clock time that moves only when the test says. A sleep reports how long it was asked
-/// for and returns when the test resumes it.
-struct ManualClock {
-    now: Mutex<DateTime<Utc>>,
-    sleeps: mpsc::UnboundedSender<Duration>,
-    resume: tokio::sync::Mutex<mpsc::UnboundedReceiver<()>>,
-}
-
-#[async_trait]
-impl Clock for ManualClock {
-    fn now(&self) -> DateTime<Utc> {
-        *self.now.lock().unwrap()
-    }
-    async fn sleep(&self, duration: Duration) {
-        let _ = self.sleeps.send(duration);
-        self.resume.lock().await.recv().await;
-    }
-    fn next_due(&self, cadence: &Cadence, after: DateTime<Utc>) -> DateTime<Utc> {
-        cadence.next_due(after, &Utc)
-    }
-    fn stamp(&self, at: DateTime<Utc>) -> String {
-        at.format("%b %-d, %H:%M").to_string()
-    }
+fn ask(run: &Run) {
+    run.events
+        .send(ExecutionEvent::Interaction(Interaction {
+            id: "question-1".into(),
+            title: "Which one?".into(),
+            kind: InteractionKind::Questions(vec![Question {
+                id: "q".into(),
+                prompt: "Which one?".into(),
+                options: vec![],
+                multiple: false,
+                secret: false,
+            }]),
+            deferred: false,
+        }))
+        .unwrap();
 }
 
 fn at(day: u32, hour: u32, minute: u32, second: u32) -> DateTime<Utc> {
@@ -140,7 +47,7 @@ struct Setup {
     notices: mpsc::UnboundedReceiver<ScheduleEvent>,
     sleeps: mpsc::UnboundedReceiver<Duration>,
     resume: mpsc::UnboundedSender<()>,
-    _events: mpsc::UnboundedReceiver<QueueEvent>,
+    watched: WatchedQueue,
     path: std::path::PathBuf,
     _temp: tempfile::TempDir,
 }
@@ -148,9 +55,7 @@ struct Setup {
 async fn setup(enabled: bool) -> Setup {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("chats.sqlite3");
-    create_empty_database(&path).await.unwrap();
-    migrate_existing(&path).await.unwrap();
-    let db = Arc::new(SqliteChatStore::new(open_existing(&path).await.unwrap()));
+    let db = sqlite::store(&path).await;
     db.save_app_settings(&AppSettings {
         scheduled_tasks_enabled: enabled,
         linked_chats_enabled: true,
@@ -158,39 +63,14 @@ async fn setup(enabled: bool) -> Setup {
     })
     .await
     .unwrap();
-    let (tx, runs) = mpsc::unbounded_channel();
-    let conversation = Arc::new(
-        ConversationService::new(
-            db.clone(),
-            db.clone(),
-            db.clone(),
-            db.clone(),
-            Arc::new(Agent(tx)),
-            temp.path().into(),
-        )
-        .with_workspace(db.clone(), db.clone())
-        .with_accepted_input_writes(db.clone())
-        .with_settings(db.clone())
-        .with_display(db.clone()),
-    );
-    let (output, coordinator_events) = mpsc::unbounded_channel();
-    let queue = QueueCoordinator::start(
-        db.clone(),
-        db.clone(),
-        Arc::new(EnqueueService::<SqliteUnitOfWork>::new(
-            db.clone(),
-            db.clone(),
-        )),
-        conversation.clone(),
-        output,
-    );
+    let (service, runs) = crate::support::conversation(&db, temp.path());
+    let conversation = Arc::new(service);
+    let (queue, coordinator_events) = crate::support::queue(&db, conversation.clone());
     let linked = Arc::new(LinkedChatService::new(
         LinkedChatPorts {
             chats: db.clone(),
-            messages: db.clone(),
             workspace: db.clone(),
             settings: db.clone(),
-            display: db.clone(),
             queue_queries: db.clone(),
             store: db.clone(),
             conversation,
@@ -199,8 +79,6 @@ async fn setup(enabled: bool) -> Setup {
         },
         mpsc::unbounded_channel().0,
     ));
-    let (linked_watched, scheduler_input) = mpsc::unbounded_channel();
-    linked.watch(coordinator_events, linked_watched);
     let chats = Arc::new(ChatService::new(db.clone(), db.clone()).with_setup_writes(db.clone()));
     let (sleeps_tx, sleeps) = mpsc::unbounded_channel();
     let (resume, resume_rx) = mpsc::unbounded_channel();
@@ -223,8 +101,7 @@ async fn setup(enabled: bool) -> Setup {
         notices_tx,
     ));
     scheduler.recover().await.unwrap();
-    let (watched, events) = mpsc::unbounded_channel();
-    scheduler.watch(scheduler_input, watched);
+    let events = watch_queue(coordinator_events, linked.clone(), scheduler.clone());
     Setup {
         db,
         queue,
@@ -236,7 +113,7 @@ async fn setup(enabled: bool) -> Setup {
         notices,
         sleeps,
         resume,
-        _events: events,
+        watched: events,
         path,
         _temp: temp,
     }
@@ -285,12 +162,12 @@ impl Setup {
 
     async fn no_run(&mut self) {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        self.scheduler.settled().await;
+        self.watched.settled().await;
         assert!(self.runs.try_recv().is_err(), "no turn should start");
     }
 
     async fn runs_of(&self, schedule: Uuid) -> Vec<ScheduleRun> {
-        self.db.runs_of(schedule).await.unwrap()
+        self.db.runs_of(schedule, None).await.unwrap()
     }
 
     /// Wait until the newest run of `schedule` has an outcome, and return it.
@@ -299,7 +176,7 @@ impl Setup {
             if let Some(run) = self.runs_of(schedule).await.into_iter().next()
                 && run.outcome.is_some()
             {
-                self.scheduler.settled().await;
+                self.watched.settled().await;
                 return run;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -474,7 +351,7 @@ async fn one_run_starts_at_a_time_and_a_waiting_run_gives_up_its_place() {
     let one = setup.next_run().await;
     setup.no_run().await;
     // The first run asks the user something: the second may start.
-    one.ask();
+    ask(&one);
     let two = setup.next_run().await;
     assert_ne!(two.chat(), one.chat());
     let schedule_of = |chat: Uuid| {
@@ -515,7 +392,7 @@ async fn a_run_past_its_deadline_is_stopped_and_recorded_as_timed_out() {
     assert_eq!(step, Some(Duration::from_secs(60)));
     let run = setup.next_run().await;
     // Waiting for the user does not hold the deadline off.
-    run.ask();
+    ask(&run);
     setup.set_time(at(9, 9, 29, 30));
     assert_eq!(
         setup.scheduler.tick().await,
@@ -618,7 +495,18 @@ async fn retention_deletes_old_run_chats_except_those_the_user_wrote_in() {
         }
     }
     assert_eq!(deleted, [chats[1]]);
-    assert_eq!(setup.runs_of(schedule.id).await.len(), 4, "runs are kept");
+    let runs = setup.runs_of(schedule.id).await;
+    assert_eq!(runs.len(), 4, "runs are kept");
+    assert_eq!(
+        setup.scheduler.summaries().await.unwrap()[0]
+            .last_run
+            .as_ref(),
+        runs.first()
+    );
+    assert_eq!(
+        setup.db.older_chats(schedule.id, 2).await.unwrap(),
+        [chats[0]]
+    );
 }
 
 #[tokio::test]

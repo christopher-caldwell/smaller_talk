@@ -1,195 +1,19 @@
 //! Linked chats end to end: scripted agents call the real tool server over HTTP with the token
 //! their turn was given, and the real queue and SQLite store carry the chats and notes.
-use async_trait::async_trait;
+mod support;
+pub mod tools;
 use serde_json::{Value, json};
 use smaller_talk_application::*;
-use smaller_talk_database::*;
+use smaller_talk_database::SqliteChatStore;
 use smaller_talk_domain::*;
-use smaller_talk_infrastructure::LinkedChatServer;
-use std::{sync::Arc, time::Duration};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    sync::{mpsc, oneshot},
-};
+use smaller_talk_infrastructure::testing::Run;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tools::{Setup, call_at, post, request, tool_names};
 use uuid::Uuid;
 
-struct Run {
-    request: ExecutionRequest,
-    events: mpsc::UnboundedSender<ExecutionEvent>,
-    finish: oneshot::Sender<Result<(), String>>,
-}
-
-impl Run {
-    fn chat(&self) -> Uuid {
-        self.request.chat_id
-    }
-    /// End the turn with a final answer.
-    fn answer(self, text: &str) {
-        self.events
-            .send(ExecutionEvent::TextDelta(text.into()))
-            .unwrap();
-        self.events
-            .send(ExecutionEvent::FinalAnswerText(text.into()))
-            .unwrap();
-        self.finish.send(Ok(())).unwrap();
-    }
-}
-
-struct Agent(mpsc::UnboundedSender<Run>);
-
-#[async_trait]
-impl ExecutionAdapter for Agent {
-    async fn capabilities(
-        &self,
-        provider: Provider,
-    ) -> Result<ProviderCapabilities, ExecutionError> {
-        Ok(ProviderCapabilities {
-            provider,
-            models: vec![
-                ModelCapability {
-                    id: "test-model".into(),
-                    label: "Test".into(),
-                    efforts: vec!["low".into(), "high".into()],
-                    default_effort: Some("low".into()),
-                    images: true,
-                    is_default: true,
-                },
-                ModelCapability {
-                    id: "other-model".into(),
-                    label: "Other".into(),
-                    efforts: vec!["medium".into()],
-                    default_effort: Some("medium".into()),
-                    images: true,
-                    is_default: false,
-                },
-            ],
-        })
-    }
-    async fn execute(
-        &self,
-        _: ExecutionRequest,
-        _: mpsc::UnboundedSender<ExecutionEvent>,
-    ) -> Result<(), ExecutionError> {
-        unreachable!()
-    }
-    async fn execute_controlled(
-        &self,
-        request: ExecutionRequest,
-        events: mpsc::UnboundedSender<ExecutionEvent>,
-        _: mpsc::UnboundedReceiver<InteractionResponse>,
-        _: mpsc::UnboundedReceiver<SteerCommand>,
-    ) -> Result<(), ExecutionError> {
-        let (finish, receiver) = oneshot::channel();
-        self.0
-            .send(Run {
-                request,
-                events,
-                finish,
-            })
-            .unwrap_or_else(|_| panic!("test stopped"));
-        receiver
-            .await
-            .unwrap_or(Err("dropped".into()))
-            .map_err(ExecutionError::new)
-    }
-}
-
-struct Setup {
-    db: Arc<SqliteChatStore>,
-    queue: QueueCoordinator,
-    approvals: Arc<AppApprovals>,
-    linked: Arc<LinkedChatService>,
-    runs: mpsc::UnboundedReceiver<Run>,
-    started: mpsc::UnboundedReceiver<LinkedChatEvent>,
-    chats: ChatService,
-    events: mpsc::UnboundedReceiver<QueueEvent>,
-    running: std::collections::HashSet<Uuid>,
-    temp: Arc<tempfile::TempDir>,
-}
-
 async fn setup(enabled: bool) -> Setup {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("chats.sqlite3");
-    create_empty_database(&path).await.unwrap();
-    migrate_existing(&path).await.unwrap();
-    open_app(Arc::new(temp), enabled).await
-}
-
-/// The app over an existing database, as after a launch.
-async fn open_app(temp: Arc<tempfile::TempDir>, enabled: bool) -> Setup {
-    let path = temp.path().join("chats.sqlite3");
-    let db = Arc::new(SqliteChatStore::new(open_existing(&path).await.unwrap()));
-    db.save_app_settings(&AppSettings {
-        linked_chats_enabled: enabled,
-        ..Default::default()
-    })
-    .await
-    .unwrap();
-    let (tx, runs) = mpsc::unbounded_channel();
-    let server = LinkedChatServer::new();
-    let approvals = Arc::new(AppApprovals::default());
-    let conversation = Arc::new(
-        ConversationService::new(
-            db.clone(),
-            db.clone(),
-            db.clone(),
-            db.clone(),
-            Arc::new(Agent(tx)),
-            temp.path().into(),
-        )
-        .with_workspace(db.clone(), db.clone())
-        .with_accepted_input_writes(db.clone())
-        .with_settings(db.clone())
-        .with_instructions(
-            Arc::new(InstructionService::new(db.clone(), db.clone(), db.clone())),
-            db.clone(),
-        )
-        .with_display(db.clone())
-        .with_linked_chats(Arc::new(server.clone()))
-        .with_app_approvals(approvals.clone()),
-    );
-    let (output, coordinator_events) = mpsc::unbounded_channel();
-    let queue = QueueCoordinator::start(
-        db.clone(),
-        db.clone(),
-        Arc::new(EnqueueService::<SqliteUnitOfWork>::new(
-            db.clone(),
-            db.clone(),
-        )),
-        conversation.clone(),
-        output,
-    );
-    let (linked_output, started) = mpsc::unbounded_channel();
-    let linked = Arc::new(LinkedChatService::new(
-        LinkedChatPorts {
-            chats: db.clone(),
-            messages: db.clone(),
-            workspace: db.clone(),
-            settings: db.clone(),
-            display: db.clone(),
-            queue_queries: db.clone(),
-            store: db.clone(),
-            conversation,
-            queue: queue.clone(),
-            approvals: approvals.clone(),
-        },
-        linked_output,
-    ));
-    server.attach(linked.clone());
-    let (watched, events) = mpsc::unbounded_channel();
-    linked.watch(coordinator_events, watched);
-    Setup {
-        chats: ChatService::new(db.clone(), db.clone()).with_setup_writes(db.clone()),
-        db,
-        queue,
-        approvals,
-        linked,
-        runs,
-        started,
-        events,
-        running: Default::default(),
-        temp,
-    }
+    tools::setup(false, enabled).await
 }
 
 fn settings(mode: PermissionMode) -> ExecutionSettings {
@@ -210,29 +34,11 @@ impl Setup {
             .unwrap()
             .id
     }
-    async fn send(&self, chat: Uuid, text: &str) {
-        self.queue
-            .enqueue(EnqueueInput {
-                chat_id: chat,
-                draft: Draft {
-                    text: text.into(),
-                    ..Default::default()
-                },
-            })
-            .await
-            .unwrap();
-    }
-    async fn next_run(&mut self) -> Run {
-        tokio::time::timeout(Duration::from_secs(5), self.runs.recv())
-            .await
-            .expect("a turn should start")
-            .unwrap()
-    }
     /// No further turn starts once the watcher has acted on everything so far.
     async fn no_run(&mut self) {
-        self.linked.settled().await;
+        self.watched.settled().await;
         tokio::time::sleep(Duration::from_millis(100)).await;
-        self.linked.settled().await;
+        self.watched.settled().await;
         assert!(self.runs.try_recv().is_err(), "no turn should start");
     }
     /// Start a turn in `chat` and return it, still running, to call tools from.
@@ -242,11 +48,9 @@ impl Setup {
         assert_eq!(run.chat(), chat);
         // Let the watcher act on the user's message, so a reset it causes cannot land later.
         loop {
-            let event = tokio::time::timeout(Duration::from_secs(5), self.events.recv())
-                .await
-                .expect("the user's message should be published")
-                .unwrap();
-            self.track(&event);
+            let event = self
+                .next_event("the user's message should be published")
+                .await;
             if let QueueEvent::Conversation(ConversationEvent::UserMessage(message)) = &event
                 && message.chat_id == chat
                 && message.body == text
@@ -254,37 +58,22 @@ impl Setup {
                 break;
             }
         }
-        self.linked.settled().await;
+        self.watched.settled().await;
         run
     }
     /// Wait until no turn runs in `chats` and the watcher has acted on their ends.
     async fn finished(&mut self, chats: &[Uuid]) {
-        self.linked.settled().await;
+        self.watched.settled().await;
         loop {
-            while let Ok(event) = self.events.try_recv() {
+            while let Ok(event) = self.watched.events.try_recv() {
                 self.track(&event);
             }
             if chats.iter().all(|chat| !self.running.contains(chat)) {
                 break;
             }
-            let event = tokio::time::timeout(Duration::from_secs(5), self.events.recv())
-                .await
-                .expect("the turn should finish")
-                .unwrap();
-            self.track(&event);
+            self.next_event("the turn should finish").await;
         }
-        self.linked.settled().await;
-    }
-    fn track(&mut self, event: &QueueEvent) {
-        match event {
-            QueueEvent::Started(chat) => {
-                self.running.insert(*chat);
-            }
-            QueueEvent::Finished(chat, _) => {
-                self.running.remove(chat);
-            }
-            _ => {}
-        }
+        self.watched.settled().await;
     }
 }
 
@@ -292,87 +81,6 @@ impl Setup {
 async fn call(run: &Run, tool: &str, arguments: Value) -> (String, bool) {
     let endpoint = run.request.linked_chats.as_ref().expect("tools offered");
     call_at(endpoint, tool, arguments).await
-}
-
-async fn call_at(endpoint: &LinkedChatsEndpoint, tool: &str, arguments: Value) -> (String, bool) {
-    let (status, reply) = post(
-        endpoint,
-        Some(&endpoint.token),
-        &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"arguments":arguments}}),
-        &[],
-    )
-    .await;
-    assert_eq!(status, 200, "{reply}");
-    let result = &reply["result"];
-    (
-        result["content"][0]["text"].as_str().unwrap().to_owned(),
-        result["isError"].as_bool().unwrap(),
-    )
-}
-
-async fn tool_names(run: &Run) -> Vec<String> {
-    let endpoint = run.request.linked_chats.as_ref().unwrap();
-    let (_, reply) = post(
-        endpoint,
-        Some(&endpoint.token),
-        &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
-        &[],
-    )
-    .await;
-    reply["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|tool| tool["name"].as_str().unwrap().to_owned())
-        .collect()
-}
-
-/// A plain HTTP/1.1 POST, as the providers' MCP clients send it.
-async fn post(
-    endpoint: &LinkedChatsEndpoint,
-    token: Option<&str>,
-    body: &Value,
-    extra: &[(&str, &str)],
-) -> (u16, Value) {
-    request(endpoint, "POST", token, Some(body), extra).await
-}
-
-async fn request(
-    endpoint: &LinkedChatsEndpoint,
-    method: &str,
-    token: Option<&str>,
-    body: Option<&Value>,
-    extra: &[(&str, &str)],
-) -> (u16, Value) {
-    let address = endpoint
-        .url
-        .strip_prefix("http://")
-        .unwrap()
-        .strip_suffix("/mcp")
-        .unwrap();
-    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
-    let body = body.map(|b| b.to_string()).unwrap_or_default();
-    let mut head = format!(
-        "{method} /mcp HTTP/1.1\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n",
-        body.len()
-    );
-    if !extra.iter().any(|(key, _)| *key == "Host") {
-        head.push_str(&format!("Host: {address}\r\n"));
-    }
-    if let Some(token) = token {
-        head.push_str(&format!("Authorization: Bearer {token}\r\n"));
-    }
-    for (key, value) in extra {
-        head.push_str(&format!("{key}: {value}\r\n"));
-    }
-    head.push_str("\r\n");
-    stream.write_all(head.as_bytes()).await.unwrap();
-    stream.write_all(body.as_bytes()).await.unwrap();
-    let mut response = String::new();
-    stream.read_to_string(&mut response).await.unwrap();
-    let status = response[9..12].parse().unwrap();
-    let body = response.split_once("\r\n\r\n").unwrap().1;
-    (status, serde_json::from_str(body).unwrap_or(Value::Null))
 }
 
 fn id_in(text: &str) -> Uuid {
@@ -499,6 +207,10 @@ async fn requests_need_the_chat_token_a_loopback_host_and_no_origin() {
             .0,
         202
     );
+    let batch = json!([notification, {"jsonrpc":"2.0","id":"a","method":"ping"}]);
+    let (status, reply) = post(&endpoint, Some(&endpoint.token), &batch, &[]).await;
+    assert_eq!(status, 200);
+    assert_eq!(reply, json!([{"jsonrpc":"2.0","id":"a","result":{}}]));
     run.answer("hi");
 }
 
@@ -952,10 +664,7 @@ async fn a_start_chat_approval_names_the_provider_and_model_the_chat_would_get()
             .send(ExecutionEvent::Interaction(ask(id, model)))
             .unwrap();
         let preview = loop {
-            let event = tokio::time::timeout(Duration::from_secs(5), s.events.recv())
-                .await
-                .expect("the approval should be shown")
-                .unwrap();
+            let event = s.next_event("the approval should be shown").await;
             if let QueueEvent::Conversation(ConversationEvent::Interaction { interaction, .. }) =
                 event
                 && let InteractionKind::Approval(presentation) = interaction.kind
@@ -993,11 +702,7 @@ impl Setup {
         let arguments = json!({"title": title, "question": " Why SQLite? "});
         let asking = tokio::spawn(async move { call_at(&endpoint, "ask_chat", arguments).await });
         loop {
-            let event = tokio::time::timeout(Duration::from_secs(5), self.events.recv())
-                .await
-                .expect("a card should be shown")
-                .unwrap();
-            self.track(&event);
+            let event = self.next_event("a card should be shown").await;
             if let QueueEvent::Conversation(ConversationEvent::Interaction {
                 interaction, ..
             }) = event
@@ -1041,11 +746,7 @@ impl Setup {
     /// The error shown in `chat`, once there is one.
     async fn failure(&mut self, chat: Uuid) -> String {
         loop {
-            let event = tokio::time::timeout(Duration::from_secs(5), self.events.recv())
-                .await
-                .expect("an error should be shown")
-                .unwrap();
-            self.track(&event);
+            let event = self.next_event("an error should be shown").await;
             if let QueueEvent::Error(id, error) = event
                 && id == chat
             {
@@ -1108,11 +809,7 @@ async fn an_asked_chat_answers_once_and_only_the_answer_comes_back() {
         .send(ExecutionEvent::SteeringAvailable(true))
         .unwrap();
     loop {
-        let event = tokio::time::timeout(Duration::from_secs(5), s.events.recv())
-            .await
-            .expect("steering should be offered")
-            .unwrap();
-        s.track(&event);
+        let event = s.next_event("steering should be offered").await;
         if matches!(
             event,
             QueueEvent::Conversation(ConversationEvent::SteeringAvailable { .. })
@@ -1125,11 +822,7 @@ async fn an_asked_chat_answers_once_and_only_the_answer_comes_back() {
         entry_id: entry,
     });
     loop {
-        let event = tokio::time::timeout(Duration::from_secs(5), s.events.recv())
-            .await
-            .expect("steering should be refused")
-            .unwrap();
-        s.track(&event);
+        let event = s.next_event("steering should be refused").await;
         if let QueueEvent::Error(chat, error) = event {
             assert!(
                 chat == a && error.to_string().contains("own turn"),
@@ -1340,7 +1033,7 @@ async fn a_queued_question_keeps_its_sender_across_a_restart() {
     s.finished(&[b]).await;
 
     s.db.recover_queues().await.unwrap();
-    let mut next = open_app(s.temp.clone(), true).await;
+    let mut next = tools::open_app(s.temp.clone(), false, true).await;
     // The interrupted work is for the user to retry or remove; the question waits behind it.
     let interrupted = next.db.queue(a).await.unwrap().entries[0].id;
     next.queue.remove(RemoveQueueInput {
@@ -1356,5 +1049,53 @@ async fn a_queued_question_keeps_its_sender_across_a_restart() {
     assert_eq!(
         woken.request.prompt,
         chat_answer("Chat A", a, QuestionReply::Answer("It is one file."))
+    );
+}
+
+#[tokio::test]
+async fn a_delayed_turn_lookup_includes_steering_and_stops_before_the_next_turn() {
+    let s = setup(true).await;
+    let chat = s.chat().await;
+    let id = Uuid::from_u128;
+    // All rows tie on time, so transcript order depends on the message ID.
+    for (n, body) in ["ask", "partial", "steer", "reply", "later", "private"]
+        .into_iter()
+        .enumerate()
+    {
+        s.db.append_message(NewMessage {
+            id: id(n as u128 + 1),
+            chat_id: chat,
+            role: if n % 2 == 0 {
+                MessageRole::User
+            } else {
+                MessageRole::Assistant
+            },
+            body: body.into(),
+            created_at: chrono::DateTime::UNIX_EPOCH,
+        })
+        .await
+        .unwrap();
+    }
+    s.db.save_final_answer(&FinalAnswer {
+        message_id: id(4),
+        text: "original".into(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        s.db.turn_answer(chat, &[id(1), id(3)])
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("original")
+    );
+    assert_eq!(
+        s.db.turn_answer(chat, &[id(1)]).await.unwrap().as_deref(),
+        Some("partial")
+    );
+    assert_eq!(s.db.turn_answer(chat, &[id(7)]).await.unwrap(), None);
+    assert_eq!(
+        s.db.latest_answer(chat).await.unwrap().as_deref(),
+        Some("private")
     );
 }

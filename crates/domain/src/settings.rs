@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
+    sync::LazyLock,
 };
 
 pub const PROVIDERS: [Provider; 2] = [Provider::Codex, Provider::Claude];
@@ -56,8 +57,9 @@ impl AppSettings {
         }
     }
 
-    pub fn provider(&self, provider: Provider) -> ProviderPreferences {
-        self.providers.get(&provider).cloned().unwrap_or_default()
+    pub fn provider(&self, provider: Provider) -> &ProviderPreferences {
+        static DEFAULT: LazyLock<ProviderPreferences> = LazyLock::new(ProviderPreferences::default);
+        self.providers.get(&provider).unwrap_or(&DEFAULT)
     }
     pub fn visible(&self, provider: Provider, model: &str) -> bool {
         let p = self.provider(provider);

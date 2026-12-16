@@ -105,6 +105,39 @@ pub(super) fn surface() -> gpui::Div {
 pub(super) fn setting_row() -> gpui::Div {
     row().min_h(px(44.)).px_3().py_2()
 }
+pub(super) fn toggle_row(
+    id: &'static str,
+    title: &'static str,
+    description: &'static str,
+    checked: Option<bool>,
+    cx: &Context<ChatsView>,
+    action: impl Fn(&mut ChatsView, &mut Window, &mut Context<ChatsView>) + 'static,
+) -> gpui::Div {
+    setting_row()
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_size(px(13.)).child(title))
+                .child(caption(description)),
+        )
+        .when_some(checked, |row, checked| {
+            row.child(toggle(id, checked, title.into(), cx, action))
+        })
+}
+
+pub(super) fn feature_page(setting: gpui::Div, note: &'static str) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(surface().child(setting))
+        .child(caption(note))
+}
+
 pub(super) fn separator() -> gpui::Div {
     div()
         .mx_3()
@@ -172,65 +205,49 @@ impl ChatsView {
     }
 
     pub(super) fn new_chat_settings(&self) -> Option<ExecutionSettings> {
-        self.app_settings
+        let settings = &self.app_settings;
+        let mut enabled = PROVIDERS
+            .into_iter()
+            .filter(|p| settings.provider(*p).enabled);
+        let mut execution = settings
             .default_execution
-            .clone()
+            .as_ref()
             .filter(|s| {
-                self.app_settings.provider(s.provider).enabled
+                settings.provider(s.provider).enabled
                     && s.model
                         .as_deref()
-                        .is_none_or(|model| self.app_settings.visible(s.provider, model))
+                        .is_none_or(|model| settings.visible(s.provider, model))
             })
+            .cloned()
             .or_else(|| {
-                PROVIDERS.into_iter().find_map(|provider| {
-                    if !self.app_settings.provider(provider).enabled {
-                        return None;
-                    }
-                    self.catalogs
-                        .get(&provider)
-                        .and_then(|r| r.as_ref().ok())
-                        .and_then(|c| {
-                            c.models
-                                .iter()
-                                .find(|m| {
-                                    m.is_default && self.app_settings.visible(provider, &m.id)
-                                })
-                                .or_else(|| {
-                                    c.models
-                                        .iter()
-                                        .find(|m| self.app_settings.visible(provider, &m.id))
-                                })
-                        })
-                        .map(|m| ExecutionSettings {
-                            provider,
-                            model: Some(m.id.clone()),
-                            effort: None,
-                            plan_mode: false,
-                            permissions: Default::default(),
-                        })
+                enabled.clone().find_map(|provider| {
+                    let catalog = self.catalogs.get(&provider)?.as_ref().ok()?;
+                    let mut visible = catalog
+                        .models
+                        .iter()
+                        .filter(|m| settings.visible(provider, &m.id));
+                    let model = visible
+                        .clone()
+                        .find(|m| m.is_default)
+                        .or_else(|| visible.next())?;
+                    Some(ExecutionSettings {
+                        provider,
+                        model: Some(model.id.clone()),
+                        ..Default::default()
+                    })
                 })
             })
             .or_else(|| {
-                PROVIDERS
-                    .into_iter()
-                    .find(|p| self.app_settings.provider(*p).enabled)
-                    .map(|provider| ExecutionSettings {
-                        provider,
-                        ..Default::default()
-                    })
-            })
-            .map(|mut execution| {
-                execution.permissions = PROVIDERS
-                    .into_iter()
-                    .map(|provider| {
-                        (
-                            provider,
-                            self.app_settings.provider(provider).default_permissions,
-                        )
-                    })
-                    .collect();
-                execution
-            })
+                enabled.next().map(|provider| ExecutionSettings {
+                    provider,
+                    ..Default::default()
+                })
+            })?;
+        execution.permissions = PROVIDERS
+            .into_iter()
+            .map(|provider| (provider, settings.provider(provider).default_permissions))
+            .collect();
+        Some(execution)
     }
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_management(None, cx);
@@ -256,6 +273,7 @@ impl ChatsView {
                 .app_settings
                 .provider(provider)
                 .executable
+                .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default();
             self.path_editors[&provider].update(cx, |e, cx| e.set_content(text, window, cx));
@@ -821,39 +839,23 @@ impl ChatsView {
                     )),
             )
             .child(separator())
-            .child(
-                setting_row()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .child("Automatically shorten long answers"),
-                            )
-                            .child(caption("For completed Chat answers above 300 prose words.")),
-                    )
-                    .child(toggle(
-                        "automatic-shortening",
-                        settings.automatic_shortening,
-                        "Automatically shorten long answers".into(),
-                        cx,
-                        |this, _, cx| {
-                            let mut next = this.settings_for_edit();
-                            if next.rewrite_model.is_none() {
-                                this.banner = Some("Choose a rewrite model first.".into());
-                                cx.notify();
-                                return;
-                            }
-                            next.automatic_shortening = !next.automatic_shortening;
-                            this.save_global(next, cx);
-                        },
-                    )),
-            );
+            .child(toggle_row(
+                "automatic-shortening",
+                "Automatically shorten long answers",
+                "For completed Chat answers above 300 prose words.",
+                Some(settings.automatic_shortening),
+                cx,
+                |this, _, cx| {
+                    let mut next = this.settings_for_edit();
+                    if next.rewrite_model.is_none() {
+                        this.banner = Some("Choose a rewrite model first.".into());
+                        cx.notify();
+                        return;
+                    }
+                    next.automatic_shortening = !next.automatic_shortening;
+                    this.save_global(next, cx);
+                },
+            ));
         for provider in PROVIDERS {
             if let Some(Err(reason)) = self.rewriting.support.get(&provider) {
                 choices = choices.child(div().px_3().pb_3().child(caption(reason.clone())));
@@ -867,129 +869,73 @@ impl ChatsView {
 
     fn render_browser_page(&self, settings: &AppSettings, cx: &Context<Self>) -> gpui::Div {
         let supported = crate::browser::host::supported();
-        let row = setting_row()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_size(px(13.)).child("Browser pane"))
-                    .child(caption(
-                        "Browse beside the chat, then annotate a page and send the comments \
-                         with your message. Toggle it with ⌘⇧B.",
-                    )),
-            )
-            .when(supported, |row| {
-                row.child(toggle(
-                    "browser-enabled",
-                    settings.browser_enabled,
-                    "Browser pane".into(),
-                    cx,
-                    |this, _, cx| {
-                        let mut next = this.settings_for_edit();
-                        next.browser_enabled = !next.browser_enabled;
-                        this.save_global(next, cx);
-                    },
-                ))
-            });
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(surface().child(row))
-            .child(caption(if supported {
+        let row = toggle_row(
+            "browser-enabled",
+            "Browser pane",
+            "Browse beside the chat, then annotate a page and send the comments \
+             with your message. Toggle it with ⌘⇧B.",
+            supported.then_some(settings.browser_enabled),
+            cx,
+            |this, _, cx| {
+                let mut next = this.settings_for_edit();
+                next.browser_enabled = !next.browser_enabled;
+                this.save_global(next, cx);
+            },
+        );
+        feature_page(
+            row,
+            if supported {
                 "Off by default. Pages run in the system WebKit, outside Smaller Talk; closing the pane ends them. Sign-ins are kept."
             } else {
                 "The browser pane needs macOS 14 or later."
-            }))
+            },
+        )
     }
 
     fn render_commands_page(&self, settings: &AppSettings, cx: &Context<Self>) -> gpui::Div {
-        let row = setting_row()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .child("Run button on shell commands"),
-                    )
-                    .child(caption(
-                        "Run a command from a reply and send its output back to the agent.",
-                    )),
-            )
-            .child(toggle(
-                "run-commands-enabled",
-                settings.run_commands_enabled,
-                "Run button on shell commands".into(),
-                cx,
-                |this, _, cx| {
-                    let mut next = this.settings_for_edit();
-                    next.run_commands_enabled = !next.run_commands_enabled;
-                    this.save_global(next, cx);
-                },
-            ));
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(surface().child(row))
-            .child(caption(
-                "Off by default. A command you run has your full access: the agent's sandbox \
-                 and approvals apply only to its own tools. Read it before you click Run. \
-                 Its output, including any secrets, is sent to the agent.",
-            ))
+        let row = toggle_row(
+            "run-commands-enabled",
+            "Run button on shell commands",
+            "Run a command from a reply and send its output back to the agent.",
+            Some(settings.run_commands_enabled),
+            cx,
+            |this, _, cx| {
+                let mut next = this.settings_for_edit();
+                next.run_commands_enabled = !next.run_commands_enabled;
+                this.save_global(next, cx);
+            },
+        );
+        feature_page(
+            row,
+            "Off by default. A command you run has your full access: the agent's sandbox \
+             and approvals apply only to its own tools. Read it before you click Run. \
+             Its output, including any secrets, is sent to the agent.",
+        )
     }
 
     fn render_linked_chats_page(&self, settings: &AppSettings, cx: &Context<Self>) -> gpui::Div {
-        let row = setting_row()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .child("Let agents start linked chats"),
-                    )
-                    .child(caption(
-                        "An agent can start a separate chat for part of its work, message it, \
-                         and is woken with a short note when that chat finishes a turn. It can \
-                         also ask an existing chat you name a question and get the answer back.",
-                    )),
-            )
-            .child(toggle(
-                "linked-chats-enabled",
-                settings.linked_chats_enabled,
-                "Let agents start linked chats".into(),
-                cx,
-                |this, _, cx| {
-                    let mut next = this.settings_for_edit();
-                    next.linked_chats_enabled = !next.linked_chats_enabled;
-                    this.save_global(next, cx);
-                },
-            ));
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(surface().child(row))
-            .child(caption(
-                "Off by default. A woken agent runs a turn with nobody watching. Starting a \
-                 chat asks for approval unless the chat's permissions are Auto or Full access, \
-                 and is refused in Plan mode. A chat never gets more permissions than the chat \
-                 that started it. A question to an existing chat is always shown to you before it is \
-                 sent. Notes from another chat are another agent's words.",
-            ))
+        let row = toggle_row(
+            "linked-chats-enabled",
+            "Let agents start linked chats",
+            "An agent can start a separate chat for part of its work, message it, \
+             and is woken with a short note when that chat finishes a turn. It can \
+             also ask an existing chat you name a question and get the answer back.",
+            Some(settings.linked_chats_enabled),
+            cx,
+            |this, _, cx| {
+                let mut next = this.settings_for_edit();
+                next.linked_chats_enabled = !next.linked_chats_enabled;
+                this.save_global(next, cx);
+            },
+        );
+        feature_page(
+            row,
+            "Off by default. A woken agent runs a turn with nobody watching. Starting a \
+             chat asks for approval unless the chat's permissions are Auto or Full access, \
+             and is refused in Plan mode. A chat never gets more permissions than the chat \
+             that started it. A question to an existing chat is always shown to you before it is \
+             sent. Notes from another chat are another agent's words.",
+        )
     }
 
     pub(super) fn render_settings(

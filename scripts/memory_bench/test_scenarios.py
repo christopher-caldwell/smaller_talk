@@ -19,7 +19,7 @@ from .cli import main, parser
 from .core import Capture
 from .macos import FootprintReader, RUsageV0
 from .report import summarize
-from .scenarios import AppEvents, HarnessFailure, ScenarioFailure, capture_issues, paired_comparison, seed_history, seed_workspace, suite_report, verify_database
+from .scenarios import AppEvents, HarnessFailure, ScenarioFailure, capture_issues, paired_comparison, seed_history, seed_workspace, suite_report, trial_metrics, verify_database
 from .test_memory_bench import process, rows
 
 
@@ -140,6 +140,18 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(metric["exploratory_bootstrap_95_percent_interval_mib"], [5, 5])
         self.assertEqual(result["verdict"], "not_assessed")
         self.assertIsNone(paired_comparison(attempts[:2], 1)["metrics"]["work.total_footprint_sampled_max_mib"]["exploratory_bootstrap_95_percent_interval_mib"])
+
+    def test_history_peak_is_taken_before_the_median_across_launches(self):
+        attempts = []
+        for pair, peaks in enumerate(((10, 90), (80, 10), (10, 10))):
+            phases = [{"name": f"history-{cycle}", "metrics_kib": {"native_rss_kib": None, "total_rss_kib": None},
+                       "footprint_metrics_kib": {"total_footprint_kib": None,
+                                                 "native_footprint_kib": {"median": 0, "sampled_max": peak * 1024}}}
+                      for cycle, peak in enumerate(peaks, 1)]
+            attempts.append({"kind": "playback", "pair": pair, "build": "candidate", "outcome": "completed",
+                             "metrics": trial_metrics({"phases": phases}), "reason": "ok", "directory": str(self.base / str(pair))})
+        suite_report(self.base, attempts, parser().parse_args(["bench", "--offline", "--cycles", "2"]), {})
+        self.assertIn("| candidate | unavailable | 80.00 |", (self.base / "report.md").read_text())
 
     def test_empty_and_interrupted_suites_cannot_report_completion(self):
         args = parser().parse_args(["bench", "--offline"])

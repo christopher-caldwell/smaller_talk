@@ -1,22 +1,29 @@
 use super::*;
+
+#[derive(Default)]
+struct Shortened {
+    text: String,
+    showing: bool,
+}
+
 #[derive(Default)]
 pub(super) struct RewriteUi {
     pub sources: HashMap<Uuid, String>,
-    pub variants: HashMap<Uuid, ResponseVariant>,
-    pub displayed: std::collections::HashSet<Uuid>,
+    variants: HashMap<Uuid, Shortened>,
     pending: std::collections::HashSet<Uuid>,
     errors: HashMap<Uuid, String>,
     pub support: HashMap<Provider, Result<(), String>>,
 }
 impl ChatsView {
-    pub(super) fn release_response_display(&mut self, chat: Uuid) {
-        if let Some(state) = self.states.get(&chat) {
-            for message in &state.messages {
-                self.rewriting.sources.remove(&message.id);
-                self.rewriting.variants.remove(&message.id);
-                self.rewriting.displayed.remove(&message.id);
-                self.rewriting.errors.remove(&message.id);
-            }
+    pub(super) fn clear_variants(&mut self) {
+        self.rewriting.variants.clear();
+    }
+    pub(super) fn release_response_display(&mut self, messages: Vec<Message>) {
+        for message in messages {
+            self.origins.remove(&message.id);
+            self.rewriting.sources.remove(&message.id);
+            self.rewriting.variants.remove(&message.id);
+            self.rewriting.errors.remove(&message.id);
         }
     }
     pub(super) fn load_response_display(&self, chat: Uuid) {
@@ -51,7 +58,11 @@ impl ChatsView {
                 }
                 for variant in variants {
                     if self.variant_matches(&variant) {
-                        self.rewriting.variants.insert(variant.message_id, variant);
+                        self.rewriting
+                            .variants
+                            .entry(variant.message_id)
+                            .or_default()
+                            .text = variant.text;
                     }
                 }
             }
@@ -59,6 +70,7 @@ impl ChatsView {
         }
         cx.notify();
     }
+    // Validate on arrival. Final answers are immutable and changing models clears variants.
     fn variant_matches(&self, v: &ResponseVariant) -> bool {
         v.prompt_version == REWRITE_PROMPT_VERSION
             && self
@@ -73,43 +85,41 @@ impl ChatsView {
                 .is_some_and(|s| s.provider == v.provider && s.model.as_ref() == Some(&v.model))
     }
     pub(crate) fn showing_shortened(&self, message: Uuid) -> bool {
-        self.rewriting.displayed.contains(&message)
-            && self
-                .rewriting
-                .variants
-                .get(&message)
-                .is_some_and(|v| self.variant_matches(v))
+        self.rewriting
+            .variants
+            .get(&message)
+            .is_some_and(|v| v.showing)
     }
-    pub(crate) fn displayed_response_body(&self, message: &Message) -> String {
+    /// The selectable text and optional chip shown instead of a stored payload.
+    pub(crate) fn displayed_response(&self, message: &Message) -> (String, Option<String>) {
         if message.role == MessageRole::User
             && let Some(origin) = self.origins.get(&message.id)
         {
             // An agent's note shows only what that agent wrote; later sections of a merged
             // note are shown under ids of their own.
-            return crate::notes::sections(origin.kind, &message.body)
+            let text = crate::notes::sections(origin.kind, &message.body)
                 .swap_remove(0)
                 .body;
+            return (text, None);
         }
         if message.role == MessageRole::User {
-            // So does a command result, which is never parsed as Markdown.
-            if crate::run::parse_result(&message.body).is_some() {
-                return String::new();
+            if let Some(result) = crate::run::parse_result(&message.body) {
+                return (String::new(), Some(result.label()));
             }
-            // Browser comments go to the model; the transcript shows a chip instead.
-            return crate::browser::split_comments(&message.body).0.to_owned();
+            let (text, comments) = crate::browser::split_comments(&message.body);
+            return (
+                text.to_owned(),
+                (comments > 0).then(|| crate::browser::annotation_count_label(comments)),
+            );
         }
-        if self.rewriting.displayed.contains(&message.id)
-            && let Some(variant) = self
-                .rewriting
-                .variants
-                .get(&message.id)
-                .filter(|v| self.variant_matches(v))
+        if let Some(variant) = self.rewriting.variants.get(&message.id)
+            && variant.showing
             && let Some(source) = self.rewriting.sources.get(&message.id)
             && let Some(prefix) = message.body.strip_suffix(source)
         {
-            return format!("{prefix}{}", variant.text);
+            return (format!("{prefix}{}", variant.text), None);
         }
-        message.body.clone()
+        (message.body.clone(), None)
     }
     pub(super) fn maybe_shorten_latest(&mut self, chat: Uuid, cx: &mut Context<Self>) {
         if !self.app_settings.automatic_shortening {
@@ -140,11 +150,7 @@ impl ChatsView {
         }
     }
     fn request_shorten(&mut self, chat: Uuid, message: Uuid, cx: &mut Context<Self>) {
-        if self
-            .chats
-            .iter()
-            .any(|c| c.id == chat && c.archived_at.is_some())
-        {
+        if self.chat_archived(chat) {
             return;
         }
         if self.rewriting.pending.contains(&message) {
@@ -188,9 +194,11 @@ impl ChatsView {
         cx: &mut Context<Self>,
     ) {
         self.rewriting.pending.remove(&message);
+        if !self.rewriting.sources.contains_key(&message) {
+            return;
+        }
         match result {
-            Ok(variant) if self.variant_matches(&variant) => {
-                self.rewriting.variants.insert(message, variant);
+            Ok(variant) if variant.message_id == message && self.variant_matches(&variant) => {
                 let safe = self.active() == Some(chat)
                     && !self.settings_open
                     && self.states.get(&chat).is_some_and(|s| {
@@ -200,9 +208,15 @@ impl ChatsView {
                             && !s.selection.borrow().has_selection()
                             && !s.rich.values().any(|view| view.read(cx).has_selection())
                     });
+                self.rewriting.variants.insert(
+                    message,
+                    Shortened {
+                        text: variant.text,
+                        showing: safe,
+                    },
+                );
                 if safe {
-                    self.rewriting.displayed.insert(message);
-                    self.reset_response_layout(chat);
+                    self.remeasure_message(chat, message);
                 }
             }
             Ok(_) => {}
@@ -212,46 +226,22 @@ impl ChatsView {
         }
         cx.notify();
     }
-    fn reset_response_layout(&mut self, chat: Uuid) {
-        if let Some(s) = self.states.get_mut(&chat) {
-            let offset = s.list.logical_scroll_top();
-            s.list.reset(s.messages.len());
-            if s.follow {
-                s.list.scroll_to(ListOffset {
-                    item_ix: s.messages.len(),
-                    offset_in_item: px(0.),
-                });
-            } else {
-                s.list.scroll_to(offset);
-            }
-        }
-    }
     pub(crate) fn render_rewrite_controls(
         &self,
         chat: Uuid,
         message: Uuid,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        if self
-            .chats
-            .iter()
-            .any(|c| c.id == chat && c.archived_at.is_some())
-            || !self.rewriting.sources.contains_key(&message)
-        {
+        if self.chat_archived(chat) || !self.rewriting.sources.contains_key(&message) {
             return div().into_any_element();
         }
         let pending = self.rewriting.pending.contains(&message);
-        let variant = self
-            .rewriting
-            .variants
-            .get(&message)
-            .is_some_and(|v| self.variant_matches(v));
-        let showing = self.rewriting.displayed.contains(&message) && variant;
+        let variant = self.rewriting.variants.get(&message);
         let label = if pending {
             "Shortening…"
-        } else if showing {
+        } else if variant.is_some_and(|v| v.showing) {
             "Original"
-        } else if variant {
+        } else if variant.is_some() {
             "Shortened version ready"
         } else if self.rewriting.errors.contains_key(&message) {
             "Retry shortening"
@@ -266,11 +256,9 @@ impl ChatsView {
                     if pending {
                         return;
                     }
-                    if variant {
-                        if !this.rewriting.displayed.remove(&message) {
-                            this.rewriting.displayed.insert(message);
-                        }
-                        this.reset_response_layout(chat);
+                    if let Some(variant) = this.rewriting.variants.get_mut(&message) {
+                        variant.showing = !variant.showing;
+                        this.remeasure_message(chat, message);
                         cx.notify();
                     } else if this.app_settings.rewrite_model.is_none() {
                         this.open_settings(window, cx);
@@ -289,4 +277,37 @@ impl ChatsView {
         }
         controls.into_any_element()
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn closing_a_chat_releases_layouts_and_ignores_late_shortening_errors(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut harness = super::run_blocks::tests::Harness::new();
+    let chat = harness.chat;
+    let (view, cx) = harness.open("Answer", cx);
+    view.update(cx, |v, cx| {
+        let message = v.states[&chat].messages.last().unwrap().id;
+        v.rewriting.sources.insert(message, "Answer".into());
+        v.rewriting.pending.insert(message);
+        assert!(
+            !v.states[&chat]
+                .selection
+                .borrow()
+                .painted_bounds()
+                .is_empty()
+        );
+        v.close_tab(chat, cx);
+        assert!(
+            v.states[&chat]
+                .selection
+                .borrow()
+                .painted_bounds()
+                .is_empty()
+        );
+        v.rewrite_result(chat, message, Err("Provider failed".into()), cx);
+        assert!(!v.rewriting.pending.contains(&message));
+        assert!(!v.rewriting.errors.contains_key(&message));
+    });
 }

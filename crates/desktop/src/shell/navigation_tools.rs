@@ -25,7 +25,7 @@ impl ChatsView {
     pub(super) fn set_management(&mut self, view: Option<ManagementView>, cx: &mut Context<Self>) {
         let left = archived_transcript_left(self.management, view);
         self.management = view;
-        if let Some(id) = left.filter(|id| !self.session.open_tabs.contains(&id.to_string())) {
+        if let Some(id) = left {
             self.release_transcript(id, cx);
         }
     }

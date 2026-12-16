@@ -1,114 +1,7 @@
-//! Wakes a parent when a child it drove finishes a turn. The watcher sits between the queue
-//! coordinator and the desktop: it passes every event on unchanged and acts on a copy of what
-//! it needs, one observation at a time.
 use super::*;
 
-pub(super) enum Observation {
-    Started(Uuid),
-    UserMessage {
-        chat: Uuid,
-        message: Uuid,
-    },
-    /// The user's answer to a question the turn asked them.
-    UserAnswer {
-        chat: Uuid,
-        message: Uuid,
-    },
-    Waiting(Uuid),
-    Resumed(Uuid),
-    Finished {
-        chat: Uuid,
-        outcome: TurnOutcome,
-        error: Option<String>,
-    },
-    Settled(oneshot::Sender<()>),
-}
-
-impl Observation {
-    fn of(event: &QueueEvent) -> Option<Self> {
-        Some(match event {
-            QueueEvent::Started(chat) => Self::Started(*chat),
-            QueueEvent::Conversation(ConversationEvent::UserMessage(message)) => {
-                Self::UserMessage {
-                    chat: message.chat_id,
-                    message: message.id,
-                }
-            }
-            QueueEvent::Conversation(ConversationEvent::UserAnswer(message)) => Self::UserAnswer {
-                chat: message.chat_id,
-                message: message.id,
-            },
-            QueueEvent::Conversation(ConversationEvent::Interaction {
-                chat_id,
-                interaction,
-            }) if !interaction.deferred => Self::Waiting(*chat_id),
-            QueueEvent::Conversation(ConversationEvent::InteractionResolved {
-                chat_id, ..
-            }) => Self::Resumed(*chat_id),
-            QueueEvent::Finished(chat, result) => Self::Finished {
-                chat: *chat,
-                outcome: match result {
-                    Ok(()) => TurnOutcome::Completed,
-                    Err(QueueError::Stopped) => TurnOutcome::Stopped,
-                    Err(_) => TurnOutcome::Failed,
-                },
-                error: result.as_ref().err().map(ToString::to_string),
-            },
-            _ => return None,
-        })
-    }
-}
-
 impl LinkedChatService {
-    /// Pass the coordinator's events on to `output`, watching them for finished turns.
-    pub fn watch(
-        self: &Arc<Self>,
-        mut input: mpsc::UnboundedReceiver<QueueEvent>,
-        output: mpsc::UnboundedSender<QueueEvent>,
-    ) {
-        let (observations, mut pending) = mpsc::unbounded_channel();
-        let _ = self.observations.set(observations.clone());
-        let _ = self.queue_events.set(output.downgrade());
-        let describer = self.clone();
-        tokio::spawn(async move {
-            while let Some(mut event) = input.recv().await {
-                // A start_chat approval says which provider and model the chat would get.
-                if let QueueEvent::Conversation(ConversationEvent::Interaction {
-                    chat_id,
-                    interaction,
-                }) = &mut event
-                    && let InteractionKind::Approval(presentation) = &mut interaction.kind
-                    && let Some(preview) = &mut presentation.linked_chat
-                {
-                    describer.describe_start_chat(*chat_id, preview).await;
-                }
-                if let Some(observation) = Observation::of(&event) {
-                    let _ = observations.send(observation);
-                }
-                if output.send(event).is_err() {
-                    break;
-                }
-            }
-        });
-        let service = self.clone();
-        tokio::spawn(async move {
-            while let Some(observation) = pending.recv().await {
-                service.observe(observation).await;
-            }
-        });
-    }
-
-    /// Wait until every event passed on so far has been acted on.
-    pub async fn settled(&self) {
-        let (done, wait) = oneshot::channel();
-        if let Some(observations) = self.observations.get()
-            && observations.send(Observation::Settled(done)).is_ok()
-        {
-            let _ = wait.await;
-        }
-    }
-
-    async fn observe(&self, observation: Observation) {
+    pub(crate) async fn observe(self: Arc<Self>, observation: Observation) {
         match observation {
             Observation::Started(chat) => {
                 let mut live = self.live();
@@ -171,9 +64,6 @@ impl LinkedChatService {
                         .record();
                 }
             }
-            Observation::Settled(done) => {
-                let _ = done.send(());
-            }
         }
     }
 
@@ -229,13 +119,7 @@ impl LinkedChatService {
         if !parent_driven {
             return skip("user_driven");
         }
-        if !self
-            .ports
-            .settings
-            .app_settings()
-            .await?
-            .linked_chats_enabled
-        {
+        if !self.offered().await? {
             return skip("setting_off");
         }
         match self.ports.chats.find_chat(link.parent).await? {
@@ -253,7 +137,7 @@ impl LinkedChatService {
         else {
             return skip("wakeup_cap");
         };
-        let answer = self.turn_answer(chat, &inputs).await?;
+        let answer = self.ports.store.turn_answer(chat, &inputs).await?;
         let answer = match (outcome, error) {
             (TurnOutcome::Failed, Some(error)) if answer.is_none() => error,
             (TurnOutcome::Failed, Some(error)) => {
@@ -290,30 +174,5 @@ impl LinkedChatService {
             }
             Err(error) => Err(error),
         }
-    }
-
-    /// The original answer of the turn's last reply, if it wrote one.
-    pub(super) async fn turn_answer(
-        &self,
-        chat: Uuid,
-        inputs: &[Uuid],
-    ) -> Result<Option<String>, PersistenceError> {
-        let messages = self.ports.messages.list_messages(chat).await?;
-        let start = messages
-            .iter()
-            .position(|m| inputs.contains(&m.id))
-            .unwrap_or(messages.len());
-        // A later turn may already have been saved by the time this one is looked at.
-        let Some(reply) = messages[start..]
-            .iter()
-            .take_while(|m| m.role != MessageRole::User || inputs.contains(&m.id))
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .find(|m| m.role == MessageRole::Assistant)
-        else {
-            return Ok(None);
-        };
-        Ok(Some(self.original_answer(reply).await?))
     }
 }

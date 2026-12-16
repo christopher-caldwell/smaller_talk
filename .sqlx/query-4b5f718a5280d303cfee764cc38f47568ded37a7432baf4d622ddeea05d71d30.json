@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COALESCE(f.text, m.body) AS \"answer!: String\"\nFROM messages m LEFT JOIN final_answers f ON f.message_id = m.id\nWHERE m.chat_id = ? AND m.role = 'assistant'\nORDER BY m.created_at DESC, m.id DESC LIMIT 1\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "answer!: String",
+        "ordinal": 0,
+        "type_info": "Null"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "4b5f718a5280d303cfee764cc38f47568ded37a7432baf4d622ddeea05d71d30"
+}

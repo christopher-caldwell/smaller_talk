@@ -231,6 +231,21 @@ fn parse_numstat(bytes: &[u8]) -> HashMap<PathBuf, (Option<u64>, Option<u64>)> {
     }
     counts
 }
+/// Regular untracked files need only the preview and a byte to detect truncation.
+async fn read_preview(path: &Path) -> Result<(Vec<u8>, bool), ExecutionError> {
+    let mut bytes = Vec::new();
+    tokio::fs::File::open(path)
+        .await
+        .map_err(|e| ExecutionError::with_source("Could not open file", e))?
+        .take(PREVIEW_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|e| ExecutionError::with_source("Could not read file", e))?;
+    let truncated = bytes.len() > PREVIEW_LIMIT;
+    bytes.truncate(PREVIEW_LIMIT);
+    Ok((bytes, truncated))
+}
+
 #[async_trait]
 impl RepositoryReader for GitRepositoryReader {
     async fn status(
@@ -278,6 +293,7 @@ impl RepositoryReader for GitRepositoryReader {
             ));
         }
         let (branch, mut files) = parse_status(&result.stdout, scope)?;
+        drop(result);
         let mut command = args(&["diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z"]);
         if scope == DiffScope::Staged {
             command.push("--cached".into());
@@ -289,6 +305,7 @@ impl RepositoryReader for GitRepositoryReader {
             ));
         }
         let counts = parse_numstat(&result.stdout);
+        drop(result);
         for file in &mut files {
             if let Some((additions, deletions)) = counts.get(&file.path) {
                 file.additions = *additions;
@@ -302,24 +319,11 @@ impl RepositoryReader for GitRepositoryReader {
                     file.deletions = Some(0);
                 } else if meta.is_file()
                     && meta.len() <= PREVIEW_LIMIT as u64
-                    && let Ok(mut handle) = tokio::fs::File::open(root.join(&file.path)).await
+                    && let Ok((bytes, false)) = read_preview(&root.join(&file.path)).await
+                    && !bytes.contains(&0)
                 {
-                    let mut bytes = Vec::new();
-                    if (&mut handle)
-                        .take(PREVIEW_LIMIT as u64 + 1)
-                        .read_to_end(&mut bytes)
-                        .await
-                        .is_ok()
-                        && bytes.len() <= PREVIEW_LIMIT
-                        && !bytes.contains(&0)
-                    {
-                        file.additions = Some(
-                            bytes.split(|b| *b == b'\n').count() as u64
-                                - u64::from(bytes.ends_with(b"\n"))
-                                - u64::from(bytes.is_empty()),
-                        );
-                        file.deletions = Some(0);
-                    }
+                    file.additions = Some(bytes.split_inclusive(|b| *b == b'\n').count() as u64);
+                    file.deletions = Some(0);
                 }
             }
         }
@@ -358,17 +362,7 @@ impl RepositoryReader for GitRepositoryReader {
                     binary: false,
                 });
             } else {
-                let mut bytes = Vec::new();
-                tokio::fs::File::open(path)
-                    .await
-                    .map_err(|e| ExecutionError::with_source("Could not open file", e))?
-                    .take(PREVIEW_LIMIT as u64 + 1)
-                    .read_to_end(&mut bytes)
-                    .await
-                    .map_err(|e| ExecutionError::with_source("Could not read file", e))?;
-                let truncated = bytes.len() > PREVIEW_LIMIT;
-                bytes.truncate(PREVIEW_LIMIT);
-                (bytes, truncated)
+                read_preview(&path).await?
             }
         } else {
             let mut command = args(&["diff", "--no-ext-diff", "--no-textconv", "--no-color"]);
@@ -383,40 +377,47 @@ impl RepositoryReader for GitRepositoryReader {
             let result = checked(self.git(root, &command, PREVIEW_LIMIT).await?)?;
             (result.stdout, result.truncated)
         };
-        // Git's binary diagnostics are metadata lines in the diff header, not an
-        // arbitrary substring test: a text hunk may legitimately contain these words.
-        let invalid_utf8 = match std::str::from_utf8(&bytes) {
-            Ok(_) => false,
-            Err(error) => !(truncated && error.error_len().is_none()),
+        let binary = || FileDiff {
+            text: "Binary file · preview unavailable".into(),
+            truncated,
+            binary: true,
         };
-        let binary = bytes.contains(&0)
-            || invalid_utf8
+        let mut text = match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(e) if truncated && e.utf8_error().error_len().is_none() => {
+                String::from_utf8_lossy(e.as_bytes()).into_owned()
+            }
+            Err(_) => return Ok(binary()),
+        };
+        // Git's binary diagnostics are header lines. A text hunk can contain the same words.
+        if text.contains('\0')
             || (!file.untracked
-                && String::from_utf8_lossy(&bytes).lines().any(|line| {
+                && text.lines().any(|line| {
                     (line.starts_with("Binary files ") && line.ends_with(" differ"))
                         || line == "GIT binary patch"
-                }));
-        let text = if binary {
-            "Binary file · preview unavailable".into()
-        } else if file.untracked {
-            String::from_utf8_lossy(&bytes)
-                .lines()
-                .map(|l| format!("+{l}\n"))
-                .collect::<String>()
-        } else {
-            String::from_utf8_lossy(&bytes).into_owned()
-        };
-        let mut text = text;
-        let mut end = text.len().min(PREVIEW_LIMIT);
-        while !text.is_char_boundary(end) {
-            end -= 1;
+                }))
+        {
+            return Ok(binary());
         }
+        if file.untracked {
+            let mut added = String::with_capacity(text.len() + 2);
+            for line in text.lines() {
+                added.push('+');
+                added.push_str(line);
+                added.push('\n');
+                if added.len() > PREVIEW_LIMIT {
+                    break;
+                }
+            }
+            text = added;
+        }
+        let end = text.floor_char_boundary(PREVIEW_LIMIT);
         let truncated = truncated || end < text.len();
         text.truncate(end);
         Ok(FileDiff {
             text,
             truncated,
-            binary,
+            binary: false,
         })
     }
     async fn pull_request(&self, root: PathBuf) -> Option<String> {

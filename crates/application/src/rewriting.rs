@@ -88,29 +88,32 @@ impl RewriteService {
             let model = settings.model.clone().ok_or(ShortenError::ModelRequired)?;
             let source = self
                 .queries
-                .final_answers(chat)
+                .final_answer(chat, message)
                 .await
                 .map_err(ShortenError::Storage)?
-                .into_iter()
-                .find(|a| a.message_id == message)
-                .ok_or(ShortenError::FinalAnswerNotFound)?
-                .text;
+                .ok_or(ShortenError::FinalAnswerNotFound)?;
             let hash = source_hash(&source);
-            if let Some(cached) = self
+            let cached = self
                 .queries
-                .variants(chat)
+                .variant_text(
+                    message,
+                    &hash,
+                    settings.provider,
+                    &model,
+                    REWRITE_PROMPT_VERSION,
+                )
                 .await
-                .map_err(ShortenError::Storage)?
-                .into_iter()
-                .find(|v| {
-                    v.message_id == message
-                        && v.source_hash == hash
-                        && v.provider == settings.provider
-                        && v.model == model
-                        && v.prompt_version == REWRITE_PROMPT_VERSION
-                })
-            {
-                return Ok(cached);
+                .map_err(ShortenError::Storage)?;
+            let variant = |text| ResponseVariant {
+                message_id: message,
+                source_hash: hash,
+                provider: settings.provider,
+                model,
+                prompt_version: REWRITE_PROMPT_VERSION,
+                text,
+            };
+            if let Some(text) = cached {
+                return Ok(variant(text));
             }
             let protected = ProtectedAnswer::new(&source).map_err(ShortenError::Capability)?;
             let mut feedback = None;
@@ -136,25 +139,17 @@ impl RewriteService {
                     }
                 }
             };
-            let current = self
+            if self
                 .queries
-                .final_answers(chat)
+                .final_answer(chat, message)
                 .await
-                .map_err(ShortenError::Storage)?;
-            if !current
-                .iter()
-                .any(|a| a.message_id == message && source_hash(&a.text) == hash)
+                .map_err(ShortenError::Storage)?
+                .as_ref()
+                != Some(&source)
             {
                 return Err(ShortenError::SourceChanged);
             }
-            let variant = ResponseVariant {
-                message_id: message,
-                source_hash: hash,
-                provider: settings.provider,
-                model,
-                prompt_version: REWRITE_PROMPT_VERSION,
-                text,
-            };
+            let variant = variant(text);
             self.writes
                 .save_variant(&variant)
                 .await

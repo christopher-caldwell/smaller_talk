@@ -1,11 +1,14 @@
 //! Durable delivery is independent of UI lifetime. One actor serializes claims and completion.
 mod enqueue;
+mod watch;
 use crate::*;
 use async_trait::async_trait;
 pub use enqueue::*;
 use std::{collections::HashMap, error::Error, sync::Arc};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
+pub(crate) use watch::Observation;
+pub use watch::{WatchedQueue, watch_queue};
 
 #[derive(Debug, thiserror::Error)]
 pub enum QueueError {
@@ -175,45 +178,35 @@ pub enum QueueEvent {
 
 #[derive(Clone)]
 pub struct QueueCoordinator {
-    commands: mpsc::UnboundedSender<Command>,
+    commands: mpsc::UnboundedSender<(Uuid, Command)>,
 }
 enum Command {
     Archive(
-        Uuid,
         bool,
         oneshot::Sender<Result<smaller_talk_domain::Chat, crate::ArchiveChatError>>,
     ),
-    Compact(Uuid, oneshot::Sender<Result<(), crate::CompactError>>),
-    Compacted(
-        Uuid,
-        Result<crate::CompactionOutcome, crate::CompactConversationError>,
-    ),
-    Edit(Uuid, Uuid, oneshot::Sender<Result<Draft, QueueError>>),
-    Enqueue(Uuid, Draft, oneshot::Sender<Result<(), EnqueueError>>),
+    Compact(oneshot::Sender<Result<(), crate::CompactError>>),
+    Compacted(Result<crate::CompactionOutcome, crate::CompactConversationError>),
+    Edit(Uuid, oneshot::Sender<Result<Draft, QueueError>>),
+    Enqueue(Draft, oneshot::Sender<Result<(), EnqueueError>>),
     EnqueueLinked(
-        Uuid,
         LinkedEnqueueInput,
         oneshot::Sender<Result<LinkedEnqueueOutcome, EnqueueError>>,
     ),
-    EnqueueFollowUp(
-        Uuid,
-        Uuid,
-        Draft,
-        oneshot::Sender<Result<bool, EnqueueError>>,
-    ),
-    Delete(Uuid, oneshot::Sender<Result<(), crate::DeleteChatError>>),
-    Refresh(Uuid),
-    Ids(Uuid, oneshot::Sender<Result<Vec<Uuid>, ListQueuedIdsError>>),
-    Resume(Uuid),
-    Remove(Uuid, Uuid),
-    Retry(Uuid, Uuid),
-    Steer(Uuid, Uuid),
-    Stop(Uuid, Uuid),
-    StopChat(Uuid),
-    Respond(Uuid, InteractionResponse),
-    Event(Uuid, ConversationEvent),
-    Finished(Uuid, Result<(), QueueError>),
-    SteeringResult(Uuid, Uuid, SteerOutcome),
+    EnqueueFollowUp(Uuid, Draft, oneshot::Sender<Result<bool, EnqueueError>>),
+    Delete(oneshot::Sender<Result<(), crate::DeleteChatError>>),
+    Refresh,
+    Ids(oneshot::Sender<Result<Vec<Uuid>, ListQueuedIdsError>>),
+    Resume,
+    Remove(Uuid),
+    Retry(Uuid),
+    Steer(Uuid),
+    Stop(Uuid),
+    StopChat,
+    Respond(InteractionResponse),
+    Event(ConversationEvent),
+    Finished(Result<(), QueueError>),
+    SteeringResult(Uuid, SteerOutcome),
 }
 struct Running {
     entry: Uuid,
@@ -233,7 +226,7 @@ struct Coordinator<U: UnitOfWork> {
     queries: Arc<dyn QueueQueries>,
     writes: Arc<dyn QueueWrites>,
     service: Arc<ConversationService>,
-    sender: mpsc::UnboundedSender<Command>,
+    sender: mpsc::UnboundedSender<(Uuid, Command)>,
     output: mpsc::UnboundedSender<QueueEvent>,
     running: HashMap<Uuid, Running>,
     compacting: std::collections::HashSet<Uuid>,
@@ -274,7 +267,7 @@ impl QueueCoordinator {
         } = input;
         let (tx, rx) = oneshot::channel();
         self.commands
-            .send(Command::Enqueue(chat, draft, tx))
+            .send((chat, Command::Enqueue(draft, tx)))
             .map_err(|_| EnqueueError::Unavailable)?;
         rx.await.map_err(|_| EnqueueError::Unavailable)?
     }
@@ -285,7 +278,7 @@ impl QueueCoordinator {
     ) -> Result<LinkedEnqueueOutcome, EnqueueError> {
         let (tx, rx) = oneshot::channel();
         self.commands
-            .send(Command::EnqueueLinked(input.chat_id, input, tx))
+            .send((input.chat_id, Command::EnqueueLinked(input, tx)))
             .map_err(|_| EnqueueError::Unavailable)?;
         rx.await.map_err(|_| EnqueueError::Unavailable)?
     }
@@ -299,7 +292,7 @@ impl QueueCoordinator {
     ) -> Result<bool, EnqueueError> {
         let (tx, rx) = oneshot::channel();
         self.commands
-            .send(Command::EnqueueFollowUp(chat, id, draft, tx))
+            .send((chat, Command::EnqueueFollowUp(id, draft, tx)))
             .map_err(|_| EnqueueError::Unavailable)?;
         rx.await.map_err(|_| EnqueueError::Unavailable)?
     }
@@ -312,14 +305,14 @@ impl QueueCoordinator {
             )))
         };
         self.commands
-            .send(Command::Delete(chat, tx))
+            .send((chat, Command::Delete(tx)))
             .map_err(|_| unavailable())?;
         rx.await.map_err(|_| unavailable())?
     }
     pub async fn queued_ids(&self, chat: Uuid) -> Result<Vec<Uuid>, ListQueuedIdsError> {
         let (tx, rx) = oneshot::channel();
         self.commands
-            .send(Command::Ids(chat, tx))
+            .send((chat, Command::Ids(tx)))
             .map_err(|_| QueueError::Unavailable)?;
         rx.await.map_err(|_| QueueError::Unavailable)?
     }
@@ -330,56 +323,56 @@ impl QueueCoordinator {
     ) -> Result<smaller_talk_domain::Chat, crate::ArchiveChatError> {
         let (tx, rx) = oneshot::channel();
         self.commands
-            .send(Command::Archive(chat, archived, tx))
+            .send((chat, Command::Archive(archived, tx)))
             .map_err(|_| crate::ArchiveChatError::Busy)?;
         rx.await.map_err(|_| crate::ArchiveChatError::Busy)?
     }
     pub async fn compact(&self, chat: Uuid) -> Result<(), crate::CompactError> {
         let (tx, rx) = oneshot::channel();
         self.commands
-            .send(Command::Compact(chat, tx))
+            .send((chat, Command::Compact(tx)))
             .map_err(|_| crate::CompactError::Unavailable)?;
         rx.await.map_err(|_| crate::CompactError::Unavailable)?
     }
     pub fn refresh(&self, chat: Uuid) {
-        let _ = self.commands.send(Command::Refresh(chat));
+        let _ = self.commands.send((chat, Command::Refresh));
     }
     pub fn resume(&self, chat: Uuid) {
-        let _ = self.commands.send(Command::Resume(chat));
+        let _ = self.commands.send((chat, Command::Resume));
     }
     pub async fn edit(&self, input: EditQueueInput) -> Result<Draft, QueueError> {
         let (tx, rx) = oneshot::channel();
         self.commands
-            .send(Command::Edit(input.chat_id, input.entry_id, tx))
+            .send((input.chat_id, Command::Edit(input.entry_id, tx)))
             .map_err(|_| QueueError::Unavailable)?;
         rx.await.map_err(|_| QueueError::Unavailable)?
     }
     pub fn remove(&self, input: RemoveQueueInput) {
         let _ = self
             .commands
-            .send(Command::Remove(input.chat_id, input.entry_id));
+            .send((input.chat_id, Command::Remove(input.entry_id)));
     }
     pub fn retry(&self, input: RetryQueueInput) {
         let _ = self
             .commands
-            .send(Command::Retry(input.chat_id, input.entry_id));
+            .send((input.chat_id, Command::Retry(input.entry_id)));
     }
     pub fn steer(&self, input: SteerQueueInput) {
         let _ = self
             .commands
-            .send(Command::Steer(input.chat_id, input.entry_id));
+            .send((input.chat_id, Command::Steer(input.entry_id)));
     }
     pub fn stop(&self, chat: Uuid, entry: Uuid) {
-        let _ = self.commands.send(Command::Stop(chat, entry));
+        let _ = self.commands.send((chat, Command::Stop(entry)));
     }
     /// Stop whatever turn the chat is running, such as a scheduled run at its deadline.
     pub fn stop_chat(&self, chat: Uuid) {
-        let _ = self.commands.send(Command::StopChat(chat));
+        let _ = self.commands.send((chat, Command::StopChat));
     }
     pub fn respond(&self, input: RespondQueueInput) {
         let _ = self
             .commands
-            .send(Command::Respond(input.chat_id, input.response));
+            .send((input.chat_id, Command::Respond(input.response)));
     }
 }
 impl<U: UnitOfWork + 'static> Coordinator<U> {
@@ -416,7 +409,8 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
         if queue.paused.is_some() {
             return Ok(());
         }
-        let Some(entry) = queue.entries.first() else {
+        let queued = queue.entries.len();
+        let Some(entry) = queue.entries.into_iter().next() else {
             return Ok(());
         };
         if entry.state != "pending" {
@@ -452,11 +446,10 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
         DiagnosticEvent::new("queue", "entry_dispatched")
             .chat(chat)
             .fact("entry", entry.id.to_string())
-            .fact("queued", queue.entries.len())
+            .fact("queued", queued)
             .record();
         let service = self.service.clone();
         let sender = self.sender.clone();
-        let entry = entry.clone();
         let follow_up = self.follow_ups.get(&chat) == Some(&entry.id);
         if follow_up {
             self.follow_ups.remove(&chat);
@@ -466,7 +459,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
             let relay = sender.clone();
             let forwarding = tokio::spawn(async move {
                 while let Some(event) = rx.recv().await {
-                    let _ = relay.send(Command::Event(chat, event));
+                    let _ = relay.send((chat, Command::Event(event)));
                 }
             });
             let result = service
@@ -491,36 +484,14 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                     error => QueueError::from_source(error),
                 });
             let _ = forwarding.await;
-            let _ = sender.send(Command::Finished(chat, result));
+            let _ = sender.send((chat, Command::Finished(result)));
         });
         self.publish(chat).await?;
         Ok(())
     }
-    async fn run(mut self, mut commands: mpsc::UnboundedReceiver<Command>) {
-        while let Some(command) = commands.recv().await {
-            let chat = match &command {
-                Command::Archive(c, ..)
-                | Command::Compact(c, _)
-                | Command::Compacted(c, _)
-                | Command::Edit(c, ..)
-                | Command::Enqueue(c, ..)
-                | Command::EnqueueLinked(c, ..)
-                | Command::EnqueueFollowUp(c, ..)
-                | Command::Delete(c, _)
-                | Command::Ids(c, _)
-                | Command::Refresh(c)
-                | Command::Resume(c)
-                | Command::Remove(c, _)
-                | Command::Retry(c, _)
-                | Command::Steer(c, _)
-                | Command::Stop(c, _)
-                | Command::StopChat(c)
-                | Command::Respond(c, _)
-                | Command::Event(c, _)
-                | Command::Finished(c, _)
-                | Command::SteeringResult(c, ..) => *c,
-            };
-            if let Err(error) = self.handle(command).await {
+    async fn run(mut self, mut commands: mpsc::UnboundedReceiver<(Uuid, Command)>) {
+        while let Some((chat, command)) = commands.recv().await {
+            if let Err(error) = self.handle(chat, command).await {
                 let reason = error.to_string();
                 let _ = self.writes.pause_queue(chat, Some(&reason)).await;
                 let _ = self.publish(chat).await;
@@ -528,9 +499,9 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
             }
         }
     }
-    async fn handle(&mut self, command: Command) -> Result<(), QueueError> {
+    async fn handle(&mut self, chat: Uuid, command: Command) -> Result<(), QueueError> {
         match command {
-            Command::Archive(chat, archived, reply) => {
+            Command::Archive(archived, reply) => {
                 let queued = if archived {
                     match self.queries.queue(chat).await {
                         Ok(queue) => !queue.entries.is_empty(),
@@ -553,7 +524,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 };
                 let _ = reply.send(result);
             }
-            Command::Compact(chat, reply) => {
+            Command::Compact(reply) => {
                 let queue = match self.queries.queue(chat).await {
                     Ok(queue) => queue,
                     Err(error) => {
@@ -573,12 +544,12 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                     let sender = self.sender.clone();
                     tokio::spawn(async move {
                         let result = service.compact_conversation(chat).await;
-                        let _ = sender.send(Command::Compacted(chat, result));
+                        let _ = sender.send((chat, Command::Compacted(result)));
                     });
                     let _ = reply.send(Ok(()));
                 }
             }
-            Command::Compacted(chat, result) => {
+            Command::Compacted(result) => {
                 self.compacting.remove(&chat);
                 if let Err(error) = &result {
                     self.writes
@@ -595,7 +566,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                     self.pump(chat).await?;
                 }
             }
-            Command::Enqueue(chat, draft, reply) => {
+            Command::Enqueue(draft, reply) => {
                 let result = self
                     .enqueuer
                     .enqueue(&QueuedMessage {
@@ -613,7 +584,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                     self.pump(chat).await?;
                 }
             }
-            Command::EnqueueLinked(chat, input, reply) => {
+            Command::EnqueueLinked(input, reply) => {
                 if let Some(target) = input.merge_into
                     && !self
                         .running
@@ -647,7 +618,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                     self.pump(chat).await?;
                 }
             }
-            Command::EnqueueFollowUp(chat, id, draft, reply) => {
+            Command::EnqueueFollowUp(id, draft, reply) => {
                 let waiting = match self.follow_ups.get(&chat) {
                     Some(entry) => self
                         .queries
@@ -682,7 +653,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                     self.pump(chat).await?;
                 }
             }
-            Command::Delete(chat, reply) => {
+            Command::Delete(reply) => {
                 if let Some(run) = self.running.get_mut(&chat) {
                     if let Some(stop) = run.stop.take() {
                         let _ = stop.send(());
@@ -692,7 +663,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                     let _ = reply.send(self.service.delete_chat(chat).await);
                 }
             }
-            Command::Ids(chat, reply) => {
+            Command::Ids(reply) => {
                 let result = self
                     .queries
                     .queue(chat)
@@ -702,8 +673,8 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                     .map_err(ListQueuedIdsError::from);
                 let _ = reply.send(result);
             }
-            Command::Refresh(chat) => self.publish(chat).await?,
-            Command::Resume(chat) => {
+            Command::Refresh => self.publish(chat).await?,
+            Command::Resume => {
                 DiagnosticEvent::new("queue", "resumed").chat(chat).record();
                 let queue = self
                     .queries
@@ -729,19 +700,19 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 self.publish(chat).await?;
                 self.pump(chat).await?;
             }
-            Command::Edit(chat, id, reply) => {
+            Command::Edit(id, reply) => {
                 let result = self.writes.edit_queued(chat,id).await.map_err(QueueError::from_source).and_then(|d| d.ok_or_else(|| QueueError::Policy("The entry is sending, or the composer already has a draft. Save or clear that draft first.".into())));
                 let _ = reply.send(result);
                 self.publish(chat).await?;
             }
-            Command::Remove(chat, id) => {
+            Command::Remove(id) => {
                 self.writes
                     .remove_queued(chat, id, false)
                     .await
                     .map_err(QueueError::from_source)?;
                 self.publish(chat).await?;
             }
-            Command::Retry(chat, id) => {
+            Command::Retry(id) => {
                 if !self
                     .queries
                     .queue(chat)
@@ -759,7 +730,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                     .map_err(QueueError::from_source)?;
                 self.publish(chat).await?;
             }
-            Command::Stop(chat, entry) => {
+            Command::Stop(entry) => {
                 if let Some(run) = self.running.get_mut(&chat)
                     && run.entry == entry
                     && let Some(stop) = run.stop.take()
@@ -768,7 +739,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                     self.publish(chat).await?;
                 }
             }
-            Command::StopChat(chat) => {
+            Command::StopChat => {
                 if let Some(run) = self.running.get_mut(&chat)
                     && let Some(stop) = run.stop.take()
                 {
@@ -776,7 +747,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                     self.publish(chat).await?;
                 }
             }
-            Command::Respond(chat, response) => {
+            Command::Respond(response) => {
                 if let Some(run) = self.running.get_mut(&chat)
                     && run.stop.is_some()
                 {
@@ -791,7 +762,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 }
                 self.publish(chat).await?;
             }
-            Command::Event(chat, event) => {
+            Command::Event(event) => {
                 if let ConversationEvent::SteeringAvailable { available, .. } = &event {
                     if let Some(run) = self.running.get_mut(&chat) {
                         run.steering_available = *available;
@@ -851,7 +822,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                     self.publish(chat).await?;
                 }
             }
-            Command::Finished(chat, result) => {
+            Command::Finished(result) => {
                 let mut deleting = None;
                 if let Some(mut run) = self.running.remove(&chat) {
                     deleting = run.delete.take();
@@ -921,7 +892,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 self.publish(chat).await?;
                 self.pump(chat).await?;
             }
-            Command::Steer(chat, id) => {
+            Command::Steer(id) => {
                 self.service
                     .check_provider_enabled(chat)
                     .await
@@ -965,7 +936,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 }
                 let Some(entry) = queue
                     .entries
-                    .iter()
+                    .into_iter()
                     .find(|e| e.id == id && e.state == "pending")
                 else {
                     return Ok(());
@@ -993,9 +964,9 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 let (tx, rx) = oneshot::channel();
                 let input = SteerInput {
                     id,
-                    skills: entry.draft.skills.clone(),
-                    prompt: entry.draft.text.clone(),
-                    attachments: entry.draft.attachments.clone(),
+                    skills: entry.draft.skills,
+                    prompt: entry.draft.text,
+                    attachments: entry.draft.attachments,
                 };
                 if run
                     .controls
@@ -1012,11 +983,11 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 tokio::spawn(async move {
                     let result = tokio::time::timeout(std::time::Duration::from_secs(30), rx).await;
                     let outcome = match result { Ok(Ok(result)) => result, _ => SteerOutcome::Uncertain("Provider did not confirm delivery. Check the conversation before Retry or Remove.".into()) };
-                    let _ = sender.send(Command::SteeringResult(chat, id, outcome));
+                    let _ = sender.send((chat, Command::SteeringResult(id, outcome)));
                 });
                 self.publish(chat).await?;
             }
-            Command::SteeringResult(chat, id, outcome) => {
+            Command::SteeringResult(id, outcome) => {
                 match outcome {
                     SteerOutcome::Accepted => {} // Removal follows persistence of the UserMessage event.
                     SteerOutcome::NotRunning => {

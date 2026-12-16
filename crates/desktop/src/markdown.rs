@@ -61,14 +61,6 @@ impl MarkdownCache {
         );
         blocks
     }
-
-    pub fn retain_messages(&mut self, message_ids: impl IntoIterator<Item = Uuid>) {
-        let message_ids = message_ids
-            .into_iter()
-            .collect::<std::collections::HashSet<_>>();
-        self.entries
-            .retain(|message_id, _| message_ids.contains(message_id));
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -78,31 +70,6 @@ pub struct InlineStyle {
     code: bool,
     link: bool,
     strike: bool,
-}
-
-impl InlineStyle {
-    fn include(&mut self, mark: InlineMark) {
-        match mark {
-            InlineMark::Bold => self.bold = true,
-            InlineMark::Italic => self.italic = true,
-            InlineMark::Code => self.code = true,
-            InlineMark::Link => self.link = true,
-            InlineMark::Strike => self.strike = true,
-        }
-    }
-
-    fn is_empty(self) -> bool {
-        !self.bold && !self.italic && !self.code && !self.link && !self.strike
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum InlineMark {
-    Bold,
-    Italic,
-    Code,
-    Link,
-    Strike,
 }
 
 impl From<InlineStyle> for HighlightStyle {
@@ -137,7 +104,7 @@ struct BlockBuilder {
     kind: Option<MarkdownBlockKind>,
     text: String,
     highlights: Vec<(Range<usize>, InlineStyle)>,
-    marks: Vec<InlineMark>,
+    styles: Vec<InlineStyle>,
     links: Vec<(Range<usize>, String)>,
     open_links: Vec<(usize, String)>,
 }
@@ -149,23 +116,22 @@ impl BlockBuilder {
         }
     }
 
-    fn append(&mut self, text: &str) {
-        self.append_with_mark(text, None);
+    // The parser emits balanced tags. Each nested span inherits its parent's style.
+    fn push_style(&mut self, apply: impl FnOnce(&mut InlineStyle)) {
+        let mut style = self.styles.last().copied().unwrap_or_default();
+        apply(&mut style);
+        self.styles.push(style);
     }
 
-    fn append_with_mark(&mut self, text: &str, additional_mark: Option<InlineMark>) {
+    fn append(&mut self, text: &str) {
         self.begin(MarkdownBlockKind::Paragraph);
         let start = self.text.len();
         self.text.push_str(text);
         let end = self.text.len();
-        let mut style = InlineStyle::default();
-        for mark in &self.marks {
-            style.include(*mark);
-        }
-        if let Some(mark) = additional_mark {
-            style.include(mark);
-        }
-        if style.is_empty() || start == end {
+        let Some(&style) = self.styles.last() else {
+            return;
+        };
+        if start == end {
             return;
         }
         if let Some((previous_range, previous_style)) = self.highlights.last_mut()
@@ -182,7 +148,7 @@ impl BlockBuilder {
         if let Some(kind) = self.kind.take() {
             if self.text.is_empty() && kind != MarkdownBlockKind::Rule {
                 self.highlights.clear();
-                self.marks.clear();
+                self.styles.clear();
                 return;
             }
             blocks.push(MarkdownBlock {
@@ -193,7 +159,7 @@ impl BlockBuilder {
                 links: std::mem::take(&mut self.links),
                 table_rows: Vec::new(),
             });
-            self.marks.clear();
+            self.styles.clear();
         }
     }
 }
@@ -269,19 +235,9 @@ pub fn parse_markdown(source: &str) -> Vec<MarkdownBlock> {
                 current.finish(&mut row);
             }
             Event::End(TagEnd::Table) => {
-                let text = table_rows
-                    .iter()
-                    .map(|row| {
-                        row.iter()
-                            .map(|c| c.text.as_str())
-                            .collect::<Vec<_>>()
-                            .join(" | ")
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
                 blocks.push(MarkdownBlock {
                     kind: MarkdownBlockKind::Table(std::mem::take(&mut table_alignments)),
-                    text,
+                    text: String::new(),
                     highlights: vec![],
                     code_highlights: vec![],
                     links: vec![],
@@ -291,24 +247,20 @@ pub fn parse_markdown(source: &str) -> Vec<MarkdownBlock> {
             Event::End(TagEnd::Item) => current.finish(&mut blocks),
             Event::Start(Tag::BlockQuote(_)) => current.begin(MarkdownBlockKind::Quote),
             Event::End(TagEnd::BlockQuote(_)) => current.finish(&mut blocks),
-            Event::Start(Tag::Strong) => current.marks.push(InlineMark::Bold),
-            Event::End(TagEnd::Strong) => remove_last_mark(&mut current.marks, InlineMark::Bold),
-            Event::Start(Tag::Emphasis) => current.marks.push(InlineMark::Italic),
-            Event::End(TagEnd::Emphasis) => {
-                remove_last_mark(&mut current.marks, InlineMark::Italic);
-            }
-            Event::Start(Tag::Strikethrough) => current.marks.push(InlineMark::Strike),
-            Event::End(TagEnd::Strikethrough) => {
-                remove_last_mark(&mut current.marks, InlineMark::Strike)
+            Event::Start(Tag::Strong) => current.push_style(|s| s.bold = true),
+            Event::Start(Tag::Emphasis) => current.push_style(|s| s.italic = true),
+            Event::Start(Tag::Strikethrough) => current.push_style(|s| s.strike = true),
+            Event::End(TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough) => {
+                current.styles.pop();
             }
             Event::Start(Tag::Link { dest_url, .. }) => {
-                current.marks.push(InlineMark::Link);
+                current.push_style(|s| s.link = true);
                 current
                     .open_links
                     .push((current.text.len(), dest_url.into_string()));
             }
             Event::End(TagEnd::Link) => {
-                remove_last_mark(&mut current.marks, InlineMark::Link);
+                current.styles.pop();
                 if let Some((start, url)) = current.open_links.pop() {
                     current.links.push((start..current.text.len(), url));
                 }
@@ -316,7 +268,11 @@ pub fn parse_markdown(source: &str) -> Vec<MarkdownBlock> {
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
                 current.append(&text);
             }
-            Event::Code(text) => current.append_with_mark(&text, Some(InlineMark::Code)),
+            Event::Code(text) => {
+                current.push_style(|s| s.code = true);
+                current.append(&text);
+                current.styles.pop();
+            }
             Event::SoftBreak | Event::HardBreak => current.append("\n"),
             Event::Rule => {
                 current.begin(MarkdownBlockKind::Rule);
@@ -412,12 +368,6 @@ fn heading_level(level: HeadingLevel) -> u8 {
         HeadingLevel::H4 => 4,
         HeadingLevel::H5 => 5,
         HeadingLevel::H6 => 6,
-    }
-}
-
-fn remove_last_mark(marks: &mut Vec<InlineMark>, style: InlineMark) {
-    if let Some(index) = marks.iter().rposition(|mark| *mark == style) {
-        marks.remove(index);
     }
 }
 
@@ -559,25 +509,20 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &same));
         assert!(!first[0].code_highlights.is_empty());
 
+        let other = cache.get_or_parse(second_id, "**unchanged**");
         let updated = cache.get_or_parse(first_id, "```rust\nfn main() {}\n```");
         assert!(!Arc::ptr_eq(&first, &updated));
         assert_eq!(updated[0].text, "fn main() {}\n");
         assert!(!updated[0].code_highlights.is_empty());
         assert_eq!(first[0].text, "fn main() {\n");
 
-        let other = cache.get_or_parse(second_id, "**unchanged**");
         let other_again = cache.get_or_parse(second_id, "**unchanged**");
         assert!(Arc::ptr_eq(&other, &other_again));
-        let other_after_first_changed = cache.get_or_parse(second_id, "**unchanged**");
-        assert!(Arc::ptr_eq(&other, &other_after_first_changed));
 
         let updated_weak = Arc::downgrade(&updated);
         drop(updated);
-        cache.retain_messages([second_id]);
-        assert_eq!(cache.entries.len(), 1);
+        drop(cache);
         assert!(updated_weak.upgrade().is_none());
-        let reloaded = cache.get_or_parse(first_id, "```rust\nfn main() {}\n```");
-        assert_eq!(reloaded[0].text, "fn main() {}\n");
     }
 }
 

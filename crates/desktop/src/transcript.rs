@@ -14,7 +14,7 @@ use crate::{
     markdown::{MarkdownBlock, MarkdownBlockKind},
     rich_text::{RichText, SharedBlock},
     selection::{self, SharedSelection},
-    shell::{ChatsView, element_id},
+    shell::{ChatViewState, ChatsView, element_id},
     theme::*,
 };
 
@@ -204,10 +204,7 @@ impl ChatsView {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(state) = this.states.get_mut(&id) {
                                         state.follow = true;
-                                        state.list.scroll_to(gpui::ListOffset {
-                                            item_ix: state.messages.len(),
-                                            offset_in_item: px(0.),
-                                        });
+                                        state.list.scroll_to_end();
                                     }
                                     this.save_session();
                                     cx.notify();
@@ -288,7 +285,9 @@ impl ChatsView {
     /// The parsed blocks of a message as the transcript currently displays it.
     fn transcript_blocks(&mut self, chat: Uuid, message: Uuid) -> Option<Arc<[MarkdownBlock]>> {
         let state = self.states.get(&chat)?;
-        let Some(shown) = state.messages.iter().find(|m| m.id == message) else {
+        let body = if let Some(shown) = state.messages.iter().find(|m| m.id == message) {
+            self.displayed_response(shown).0
+        } else {
             // A later section of a note that holds several is shown under an id of its own.
             let section = state.messages.iter().find_map(|m| {
                 let origin = self.origins.get(&m.id)?;
@@ -298,34 +297,21 @@ impl ChatsView {
                     .find(|(index, _)| crate::notes::section_id(m.id, *index) == message)
                     .map(|(_, section)| section.body)
             });
-            if let Some(section) = section {
-                return Some(
-                    self.states
-                        .get_mut(&chat)?
-                        .markdown
-                        .get_or_parse(message, &section),
-                );
-            }
-            // A delegated run's report is shown, and selected, as a message of its own.
-            let report = state.delegations.runs().iter().find_map(|run| {
-                (report_id(run.anchor, &run.id) == message)
-                    .then(|| run.report.clone())
-                    .flatten()
-            })?;
-            return Some(
-                self.states
-                    .get_mut(&chat)?
-                    .markdown
-                    .get_or_parse(message, &report),
-            );
+            // Delegated reports also have their own selectable id.
+            section.or_else(|| {
+                let run = state
+                    .delegations
+                    .runs()
+                    .iter()
+                    .find(|run| report_id(run.anchor, &run.id) == message)?;
+                run.report.clone()
+            })?
         };
-        let mut shown = shown.clone();
-        shown.body = self.displayed_response_body(&shown);
         Some(
             self.states
                 .get_mut(&chat)?
                 .markdown
-                .get_or_parse(message, &shown.body),
+                .get_or_parse(message, &body),
         )
     }
 
@@ -361,6 +347,34 @@ impl ChatsView {
         }
     }
 
+    fn copy_with_feedback<T: Copy + Eq + 'static>(
+        &mut self,
+        chat: Uuid,
+        target: T,
+        copied: fn(&mut ChatViewState) -> &mut Option<T>,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        let Some(state) = self.states.get_mut(&chat) else {
+            return;
+        };
+        *copied(state) = Some(target);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(current) = this.states.get_mut(&chat).map(copied)
+                    && *current == Some(target)
+                {
+                    *current = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn render_message(
         &mut self,
         chat: Uuid,
@@ -368,26 +382,23 @@ impl ChatsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(mut message) = self.states[&chat].messages.get(index).cloned() else {
+        let Some(message) = self.states[&chat].messages.get(index) else {
             return div().into_any_element();
         };
-        // Written by an agent, not the user: shown as a note, from its whole stored text.
-        let note = (message.role == MessageRole::User)
-            .then(|| self.origins.get(&message.id).copied())
-            .flatten()
-            .map(|origin| (origin, message.body.clone()));
-        let (comments, result) = if message.role == MessageRole::User {
-            (
-                crate::browser::split_comments(&message.body).1,
-                crate::run::parse_result(&message.body).map(|r| r.label()),
-            )
+        let (message_id, role) = (message.id, message.role);
+        let note = self
+            .origins
+            .get(&message_id)
+            .copied()
+            .filter(|_| role == MessageRole::User);
+        let (text, chip) = if note.is_some() {
+            (String::new(), None)
         } else {
-            (0, None)
+            self.displayed_response(message)
         };
-        message.body = self.displayed_response_body(&message);
-        let files = self.states[&chat]
+        let mut files = self.states[&chat]
             .files
-            .get(&message.id)
+            .get(&message_id)
             .cloned()
             .unwrap_or_default();
         let mut body = div()
@@ -399,11 +410,11 @@ impl ChatsView {
             .flex_col()
             .gap_2()
             .py_3();
-        if let Some((origin, text)) = note {
-            body = body.child(self.render_note(chat, index, &origin, &text, window, cx));
-        } else if message.role == MessageRole::User {
-            let content = self.render_markdown(chat, message.id, &message.body, window, cx);
-            let has_text = !message.body.trim().is_empty();
+        if let Some(origin) = note {
+            body = body.child(self.render_note(chat, index, &origin, window, cx));
+        } else if role == MessageRole::User {
+            let content = self.render_markdown(chat, message_id, &text, window, cx);
+            let has_text = !text.trim().is_empty();
             body = body.items_end().when(has_text, |body| {
                 body.child(
                     div()
@@ -417,9 +428,6 @@ impl ChatsView {
                         .line_height(px(24.))
                         .child(content),
                 )
-            });
-            let chip = result.or_else(|| {
-                (comments > 0).then(|| crate::browser::annotation_count_label(comments))
             });
             if let Some(chip) = chip {
                 body = body.child(
@@ -436,7 +444,6 @@ impl ChatsView {
                         .child(chip),
                 );
             }
-            let message_id = message.id;
             body = body.child(
                 button(
                     element_id("message-instructions", message_id),
@@ -452,10 +459,10 @@ impl ChatsView {
                 })),
             );
         } else {
-            let content = self.render_markdown(chat, message.id, &message.body, window, cx);
+            let content = self.render_markdown(chat, message_id, &text, window, cx);
             body = body.child(
                 row()
-                    .debug_selector(|| format!("assistant-{}", message.id))
+                    .debug_selector(|| format!("assistant-{}", message_id))
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .text_color(rgb(MUTED))
@@ -464,7 +471,7 @@ impl ChatsView {
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .child("Assistant"),
                     )
-                    .when(self.showing_shortened(message.id), |header| {
+                    .when(self.showing_shortened(message_id), |header| {
                         header.child(
                             div()
                                 .text_size(px(11.))
@@ -476,13 +483,12 @@ impl ChatsView {
             body = body.child(content);
         }
         // Images are small tiles in one row; clicking one opens it over the window.
-        let mut files = files;
         files.sort_by(|a, b| (a.name.len(), &a.name).cmp(&(b.name.len(), &b.name)));
         let (images, others): (Vec<_>, Vec<_>) =
             files.into_iter().partition(|f| f.preview_path.is_some());
         if !images.is_empty() {
             let mut tiles = row().flex_wrap().max_w_full();
-            if message.role == MessageRole::User {
+            if role == MessageRole::User {
                 tiles = tiles.justify_end();
             }
             for file in images {
@@ -495,7 +501,7 @@ impl ChatsView {
                     div()
                         .id(element_id(
                             "sent-image",
-                            format!("{}:{}", message.id, file.id),
+                            format!("{}:{}", message_id, file.id),
                         ))
                         .flex_shrink_0()
                         .rounded_md()
@@ -510,7 +516,7 @@ impl ChatsView {
                             cx.notify();
                         }))
                         .child(thumbnail(
-                            element_id("sent-image-cache", format!("{}:{}", message.id, file.id)),
+                            element_id("sent-image-cache", format!("{}:{}", message_id, file.id)),
                             path,
                             100.,
                             100.,
@@ -540,16 +546,15 @@ impl ChatsView {
                     )),
             );
         }
-        if message.role == MessageRole::Assistant {
-            let source = message.body.clone();
-            let message_id = message.id;
+        if role == MessageRole::Assistant {
+            let source = text;
             let copied = self.states[&chat].copied == Some(message_id);
             body = body.child(
                 row()
                     .gap_1()
                     .flex_wrap()
                     .child(
-                        button(element_id("copy-response", message.id), "")
+                        button(element_id("copy-response", message_id), "")
                             .w(px(28.))
                             .h(px(28.))
                             .px_0()
@@ -564,47 +569,29 @@ impl ChatsView {
                             })
                             .when(!copied, |b| b.child(icon("copy").text_color(rgb(MUTED))))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                    source.clone(),
-                                ));
-                                if let Some(state) = this.states.get_mut(&chat) {
-                                    state.copied = Some(message_id);
-                                }
-                                cx.notify();
-                                cx.spawn(async move |this, cx| {
-                                    cx.background_executor()
-                                        .timer(std::time::Duration::from_secs(2))
-                                        .await;
-                                    let _ = this.update(cx, |this, cx| {
-                                        if let Some(state) = this.states.get_mut(&chat)
-                                            && state.copied == Some(message_id)
-                                        {
-                                            state.copied = None;
-                                        }
-                                        cx.notify();
-                                    });
-                                })
-                                .detach();
+                                this.copy_with_feedback(
+                                    chat,
+                                    message_id,
+                                    |state| &mut state.copied,
+                                    &source,
+                                    cx,
+                                );
                             })),
                     )
-                    .child(self.render_rewrite_controls(chat, message.id, cx)),
+                    .child(self.render_rewrite_controls(chat, message_id, cx)),
             );
         }
-        if let Some(anchor) = turn_ending_at(index, &self.states[&chat].messages) {
-            let runs: Vec<_> = self.states[&chat]
-                .delegations
-                .anchored_to(anchor)
-                .cloned()
-                .collect();
-            if !runs.is_empty() {
-                body = body.child(self.render_delegations(chat, anchor, runs, window, cx));
-            }
+        if !self.states[&chat].delegations.is_empty()
+            && let Some(anchor) = turn_ending_at(index, &self.states[&chat].messages)
+            && let Some(runs) = self.render_delegations(chat, anchor, window, cx)
+        {
+            body = body.child(runs);
         }
         if self.states[&chat].plan_host() == Some(index) {
             body = body.child(self.render_plan(chat));
         }
         div()
-            .id(element_id("message", message.id))
+            .id(element_id("message", message_id))
             .w_full()
             .min_w(px(0.))
             .px(self.content_inset)
@@ -623,7 +610,6 @@ impl ChatsView {
         chat: Uuid,
         item: usize,
         origin: &MessageOrigin,
-        text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -663,6 +649,7 @@ impl ChatsView {
             OriginKind::Question => Some("Question from"),
             OriginKind::Note | OriginKind::BackgroundFollowUp => None,
         };
+        let text = &self.states[&chat].messages[item].body;
         for (index, section) in crate::notes::sections(origin.kind, text)
             .into_iter()
             .enumerate()
@@ -840,10 +827,11 @@ impl ChatsView {
         &mut self,
         chat: Uuid,
         anchor: Uuid,
-        runs: Vec<Delegation>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
+        let runs = self.states[&chat].delegations.runs();
+        let first = runs.iter().position(|run| run.anchor == anchor)?;
         let mut list = div()
             .w_full()
             .flex()
@@ -851,7 +839,11 @@ impl ChatsView {
             .gap_1()
             .text_size(px(13.))
             .line_height(px(20.));
-        for run in runs {
+        for index in first..runs.len() {
+            let run = &self.states[&chat].delegations.runs()[index];
+            if run.anchor != anchor {
+                continue;
+            }
             let expanded = self.states[&chat].expanded_runs.contains(&run.id);
             let ring = div()
                 .size(px(12.))
@@ -883,7 +875,7 @@ impl ChatsView {
             let details = [
                 outcome.map(str::to_owned),
                 run.model.clone(),
-                delegation_figures(&run),
+                delegation_figures(run),
             ]
             .into_iter()
             .flatten()
@@ -957,7 +949,7 @@ impl ChatsView {
             }
             list = list.child(entry);
         }
-        list.into_any_element()
+        Some(list.into_any_element())
     }
 
     /// Fold or unfold an answer card, whose message is item `item` of the list.
@@ -1015,7 +1007,7 @@ impl ChatsView {
                 (Some(MarkdownBlockKind::Quote), MarkdownBlockKind::Quote) => 4.,
                 _ => 10.,
             };
-            let run = runs.iter().find(|(at, _)| *at == index).map(|(_, run)| run);
+            let run = runs.iter().find(|run| run.candidate.block == index);
             content = content.child(div().w_full().min_w(px(0.)).mt(px(gap)).child(
                 self.render_block(
                     chat,
@@ -1168,16 +1160,8 @@ impl ChatsView {
                     .map(|line| {
                         window
                             .text_system()
-                            .shape_text(
-                                line.to_owned().into(),
-                                px(13.),
-                                &[style.to_run(line.len())],
-                                None,
-                                None,
-                            )
-                            .ok()
-                            .and_then(|lines| lines.iter().map(|l| l.size(px(22.)).width).max())
-                            .unwrap_or(px(0.))
+                            .layout_line(line, px(13.), &[style.to_run(line.len())], None)
+                            .width
                     })
                     .max()
                     .unwrap_or(px(0.));
@@ -1224,28 +1208,13 @@ impl ChatsView {
                                     .py_0()
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
-                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                                source.clone(),
-                                            ));
-                                            if let Some(state) = this.states.get_mut(&chat) {
-                                                state.copied_code = Some((message, index));
-                                            }
-                                            cx.notify();
-                                            cx.spawn(async move |this, cx| {
-                                                cx.background_executor()
-                                                    .timer(std::time::Duration::from_secs(2))
-                                                    .await;
-                                                let _ = this.update(cx, |this, cx| {
-                                                    if let Some(state) = this.states.get_mut(&chat)
-                                                        && state.copied_code
-                                                            == Some((message, index))
-                                                    {
-                                                        state.copied_code = None;
-                                                    }
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .detach();
+                                            this.copy_with_feedback(
+                                                chat,
+                                                (message, index),
+                                                |state| &mut state.copied_code,
+                                                &source,
+                                                cx,
+                                            );
                                         },
                                     )),
                                 ),

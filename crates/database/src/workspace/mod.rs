@@ -9,7 +9,7 @@ use smaller_talk_application::{
 use smaller_talk_domain::*;
 use uuid::Uuid;
 
-use crate::SqliteChatStore;
+use crate::{SqliteChatStore, chats::insert_message};
 
 fn encode(value: &impl serde::Serialize) -> Result<String, PersistenceError> {
     serde_json::to_string(value).map_err(PersistenceError::new)
@@ -18,58 +18,27 @@ fn decode<T: serde::de::DeserializeOwned>(value: &str) -> Result<T, PersistenceE
     serde_json::from_str(value).map_err(PersistenceError::new)
 }
 
-struct WorkspaceMessageRow {
-    id: String,
-    chat_id: String,
-    role: String,
-    body: String,
-    created_at: i64,
-}
-
-fn stored_message(row: WorkspaceMessageRow) -> Result<Message, PersistenceError> {
-    Ok(Message {
-        id: Uuid::parse_str(&row.id).map_err(PersistenceError::new)?,
-        chat_id: Uuid::parse_str(&row.chat_id).map_err(PersistenceError::new)?,
-        role: match row.role.as_str() {
-            "user" => MessageRole::User,
-            "assistant" => MessageRole::Assistant,
-            other => {
-                return Err(PersistenceError::new(std::io::Error::other(format!(
-                    "invalid stored message role: {other}"
-                ))));
-            }
-        },
-        body: row.body,
-        created_at: chrono::DateTime::from_timestamp_millis(row.created_at).ok_or_else(|| {
-            PersistenceError::new(std::io::Error::other("invalid message timestamp"))
-        })?,
-    })
-}
-
-pub(crate) async fn insert_transactional_message(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    message: smaller_talk_application::NewMessage,
-) -> Result<Message, PersistenceError> {
-    let id = message.id.to_string();
-    let chat_id = message.chat_id.to_string();
-    let role = match message.role {
-        MessageRole::User => "user",
-        MessageRole::Assistant => "assistant",
-    };
-    let created_at = message.created_at.timestamp_millis();
-    let row = sqlx::query_file_as!(
-        WorkspaceMessageRow,
-        "src/chats/sql/insert_message.sql",
-        id,
-        chat_id,
-        role,
-        message.body,
-        created_at
-    )
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(PersistenceError::new)?;
-    stored_message(row)
+pub(crate) async fn save_attachments(
+    db: &mut sqlx::SqliteConnection,
+    message_id: Uuid,
+    attachments: &[Attachment],
+) -> Result<(), PersistenceError> {
+    let message = message_id.to_string();
+    for a in attachments {
+        let payload = encode(a)?;
+        let path = a.path.to_string_lossy().into_owned();
+        sqlx::query_file!(
+            "src/workspace/sql/save_attachment.sql",
+            a.id,
+            message,
+            path,
+            payload
+        )
+        .execute(&mut *db)
+        .await
+        .map_err(PersistenceError::new)?;
+    }
+    Ok(())
 }
 
 #[async_trait]
@@ -200,68 +169,69 @@ impl WorkspaceQueries for SqliteChatStore {
         &self,
         input: &SearchChatsInput,
     ) -> Result<Vec<SearchHit>, PersistenceError> {
-        let query = &input.text;
-        let needle = query.trim().to_lowercase();
+        let needle = input.text.trim().to_lowercase();
         if needle.is_empty() {
             return Ok(Vec::new());
         }
         // SQLite's built-in lower()/NOCASE only fold ASCII. Stream rows in chat order
         // and match here so Unicode names work without loading history into the UI
         // or requiring a non-portable SQLite extension at build time.
-        let mut rows = sqlx::query_file!("src/workspace/sql/search.sql").fetch(self.pool());
+        let mut rows =
+            sqlx::query_file!("src/workspace/sql/search.sql", input.archived).fetch(self.pool());
         let mut hits: Vec<SearchHit> = Vec::new();
         while let Some(row) = rows.try_next().await.map_err(PersistenceError::new)? {
-            if row.archived_at.is_some() != input.archived
-                || (!input.archived
-                    && row
-                        .project_id
-                        .as_ref()
-                        .and_then(|id| Uuid::parse_str(id).ok())
-                        .is_some_and(|id| input.hidden_projects.contains(&id)))
+            if !input.archived
+                && row
+                    .project_id
+                    .as_ref()
+                    .and_then(|id| Uuid::parse_str(id).ok())
+                    .is_some_and(|id| input.hidden_projects.contains(&id))
             {
                 continue;
             }
             let id = Uuid::parse_str(&row.chat_id).map_err(PersistenceError::new)?;
-            let existing = hits.iter().position(|h| h.chat_id == id);
-            if existing.is_none() && hits.len() == 50 {
+            // The query groups each chat’s messages newest first.
+            let full = hits.len() == 50;
+            let existing = hits.last_mut().filter(|hit| hit.chat_id == id);
+            if existing.is_none() && full {
                 break;
             }
-            if existing.is_some_and(|index| hits[index].message_id.is_some()) {
-                continue;
-            }
-            let message_match = row
-                .body
+            if existing
                 .as_ref()
-                .is_some_and(|body| body.to_lowercase().contains(&needle));
-            if !message_match
-                && !row.title.to_lowercase().contains(&needle)
-                && !row
-                    .project
-                    .as_ref()
-                    .is_some_and(|p| p.to_lowercase().contains(&needle))
+                .is_some_and(|hit| hit.message_id.is_some())
             {
                 continue;
             }
-            let excerpt = if message_match {
-                search_excerpt(row.body.as_deref().unwrap_or_default(), &needle)
+            let excerpt = row
+                .body
+                .as_deref()
+                .and_then(|body| search_excerpt(body, &needle));
+            let (message_id, excerpt) = if let Some(excerpt) = excerpt {
+                let message_id = row
+                    .message_id
+                    .map(|id| Uuid::parse_str(&id).map_err(PersistenceError::new))
+                    .transpose()?;
+                (message_id, excerpt)
+            } else if existing.is_none()
+                && (row.title.to_lowercase().contains(&needle)
+                    || row
+                        .project
+                        .as_ref()
+                        .is_some_and(|p| p.to_lowercase().contains(&needle)))
+            {
+                (None, row.title.clone())
             } else {
-                row.title.clone()
+                continue;
             };
             let hit = SearchHit {
                 chat_id: id,
                 title: row.title,
                 project: row.project,
-                message_id: if message_match {
-                    row.message_id
-                        .map(|id| Uuid::parse_str(&id).map_err(PersistenceError::new))
-                        .transpose()?
-                } else {
-                    None
-                },
+                message_id,
                 excerpt,
             };
-            if let Some(index) = existing {
-                hits[index] = hit;
+            if let Some(previous) = existing {
+                *previous = hit;
             } else {
                 hits.push(hit);
             }
@@ -349,19 +319,7 @@ impl WorkspaceWrites for SqliteChatStore {
         chat_id: Uuid,
         preferences: &ChatPreferences,
     ) -> Result<bool, PersistenceError> {
-        let id = chat_id.to_string();
-        let payload = encode(preferences)?;
-        Ok(sqlx::query_file!(
-            "src/workspace/sql/save_preferences.sql",
-            preferences.project_id,
-            payload,
-            id
-        )
-        .execute(self.pool())
-        .await
-        .map_err(PersistenceError::new)?
-        .rows_affected()
-            > 0)
+        save_preferences(self.pool(), chat_id, preferences).await
     }
     async fn leave_plan_mode(&self, chat_id: Uuid) -> Result<bool, PersistenceError> {
         let id = chat_id.to_string();
@@ -437,33 +395,10 @@ impl WorkspaceWrites for SqliteChatStore {
         message_id: Uuid,
         attachments: &[Attachment],
     ) -> Result<(), PersistenceError> {
-        let message = message_id.to_string();
         // One logical attachment association; either all files are linked or none are.
         let mut tx = self.pool().begin().await.map_err(PersistenceError::new)?;
-        for a in attachments {
-            let payload = encode(a)?;
-            let path = a.path.to_string_lossy().into_owned();
-            sqlx::query_file!(
-                "src/workspace/sql/save_attachment.sql",
-                a.id,
-                message,
-                path,
-                payload
-            )
-            .execute(&mut *tx)
-            .await
-            .map_err(PersistenceError::new)?;
-        }
+        save_attachments(&mut tx, message_id, attachments).await?;
         tx.commit().await.map_err(PersistenceError::new)?;
-        Ok(())
-    }
-    async fn save_turn_input(&self, turn: Uuid, message: Uuid) -> Result<(), PersistenceError> {
-        let turn = turn.to_string();
-        let message = message.to_string();
-        sqlx::query_file!("src/workspace/sql/turn_input.sql", turn, message)
-            .execute(self.pool())
-            .await
-            .map_err(PersistenceError::new)?;
         Ok(())
     }
     async fn save_turn(&self, turn: &TurnRecord) -> Result<(), PersistenceError> {
@@ -483,28 +418,15 @@ impl AcceptedInputWrites for SqliteChatStore {
     ) -> Result<(Option<Message>, Message), PersistenceError> {
         let mut tx = self.pool().begin().await.map_err(PersistenceError::new)?;
         let assistant = match assistant {
-            Some(message) => Some(insert_transactional_message(&mut tx, message).await?),
+            Some(message) => Some(insert_message(&mut *tx, message).await?),
             None => None,
         };
-        let user_message = insert_transactional_message(&mut tx, user).await?;
-        let message_id = user_message.id.to_string();
-        for attachment in attachments {
-            let payload = encode(attachment)?;
-            let path = attachment.path.to_string_lossy().into_owned();
-            sqlx::query_file!(
-                "src/workspace/sql/save_attachment.sql",
-                attachment.id,
-                message_id,
-                path,
-                payload
-            )
-            .execute(&mut *tx)
-            .await
-            .map_err(PersistenceError::new)?;
-        }
+        let user_message = insert_message(&mut *tx, user).await?;
+        save_attachments(&mut tx, user_message.id, attachments).await?;
         crate::skills::save(&mut tx, user_message.id, skills).await?;
         if let Some(turn) = steering_turn {
             let turn_id = turn.to_string();
+            let message_id = user_message.id.to_string();
             sqlx::query_file!("src/workspace/sql/turn_input.sql", turn_id, message_id)
                 .execute(&mut *tx)
                 .await
@@ -515,8 +437,8 @@ impl AcceptedInputWrites for SqliteChatStore {
     }
 }
 
-fn search_excerpt(body: &str, needle: &str) -> String {
-    let offset = body.to_lowercase().find(needle).unwrap_or(0);
+fn search_excerpt(body: &str, needle: &str) -> Option<String> {
+    let offset = body.to_lowercase().find(needle)?;
     let mut folded_bytes = 0;
     let mut character = 0usize;
     for ch in body.chars() {
@@ -526,13 +448,15 @@ fn search_excerpt(body: &str, needle: &str) -> String {
         folded_bytes += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
         character += 1;
     }
-    body.chars()
-        .skip(character.saturating_sub(70))
-        .take(240)
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    Some(
+        body.chars()
+            .skip(character.saturating_sub(70))
+            .take(240)
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 pub(crate) async fn save_turn_record<'e>(
@@ -610,4 +534,24 @@ impl DelegationStore for SqliteChatStore {
             .map_err(PersistenceError::new)?;
         Ok(())
     }
+}
+
+pub(crate) async fn save_preferences<'a>(
+    db: impl sqlx::SqliteExecutor<'a>,
+    chat_id: Uuid,
+    preferences: &ChatPreferences,
+) -> Result<bool, PersistenceError> {
+    let id = chat_id.to_string();
+    let payload = encode(preferences)?;
+    Ok(sqlx::query_file!(
+        "src/workspace/sql/save_preferences.sql",
+        preferences.project_id,
+        payload,
+        id
+    )
+    .execute(db)
+    .await
+    .map_err(PersistenceError::new)?
+    .rows_affected()
+        > 0)
 }

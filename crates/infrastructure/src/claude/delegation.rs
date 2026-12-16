@@ -223,7 +223,6 @@ pub(super) fn closes_follow_up(frame: &Value) -> bool {
 pub(super) struct TurnRuns {
     started: HashSet<String>,
     running: HashSet<String>,
-    ended: HashSet<String>,
     /// Runs the main conversation launched in the background; their ends start follow-ups.
     background: HashSet<String>,
     /// The latest list of background work includes a run or work a run started.
@@ -238,7 +237,7 @@ impl TurnRuns {
     pub(super) fn observe(
         &mut self,
         frame: &Value,
-        changes: Vec<DelegationChange>,
+        mut changes: Vec<DelegationChange>,
     ) -> Vec<DelegationChange> {
         match (frame["type"].as_str(), frame["subtype"].as_str()) {
             (Some("system"), Some("task_started"))
@@ -267,30 +266,28 @@ impl TurnRuns {
             }
             _ => {}
         }
-        let mut kept = Vec::new();
-        for change in changes {
-            match &change {
+        changes.retain(|change| {
+            match change {
                 DelegationChange::Started { id, .. } => {
-                    self.started.insert(id.clone());
-                    if !self.ended.contains(id) {
+                    // Repeated starts may rename a run, but must never reopen it.
+                    if self.started.insert(id.clone()) {
                         self.running.insert(id.clone());
                     }
                 }
                 // Changes for work that never started a run, such as another tool's error or
                 // a shell command's end, are not about runs.
-                change if !self.started.contains(change_id(change)) => continue,
+                change if !self.started.contains(change.id()) => return false,
                 DelegationChange::Finished { id, .. } => {
                     self.running.remove(id);
-                    self.ended.insert(id.clone());
                     if self.background.contains(id) && frame["subtype"] == "task_notification" {
                         self.follow_ups_owed += 1;
                     }
                 }
                 _ => {}
             }
-            kept.push(change);
-        }
-        kept
+            true
+        });
+        changes
     }
 
     /// A follow-up turn ended: one queued end was delivered.
@@ -315,15 +312,6 @@ fn notified_run(frame: &Value) -> Option<&str> {
     let start = content.find("<tool-use-id>")? + "<tool-use-id>".len();
     let length = content[start..].find("</tool-use-id>")?;
     Some(&content[start..start + length])
-}
-
-fn change_id(change: &DelegationChange) -> &str {
-    match change {
-        DelegationChange::Started { id, .. }
-        | DelegationChange::ModelResolved { id, .. }
-        | DelegationChange::Progress { id, .. }
-        | DelegationChange::Finished { id, .. } => id,
-    }
 }
 
 #[cfg(test)]
@@ -554,6 +542,18 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn a_repeated_start_after_the_end_does_not_keep_the_turn_open() {
+        let mut runs = TurnRuns::default();
+        let start = json!({"type":"system", "subtype":"task_started", "tool_use_id":"a"});
+        let end = json!({"type":"system", "subtype":"task_notification", "tool_use_id":"a", "status":"completed"});
+        runs.observe(&start, delegation_changes(&start));
+        assert!(runs.running());
+        runs.observe(&end, delegation_changes(&end));
+        assert_eq!(runs.observe(&start, delegation_changes(&start)).len(), 1);
+        assert!(!runs.running());
     }
 
     /// Another tool's error, or a shell task, is not a run's end or start.

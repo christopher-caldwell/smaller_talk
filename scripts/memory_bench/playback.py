@@ -62,7 +62,7 @@ def main():
             send({"method": "item/completed", "params": {"threadId": thread,
                   "item": {"type": "agentMessage", "phase": "final_answer", "id": "answer", "text": response}}})
             send({"method": "turn/completed", "params": {"threadId": thread, "turn": {"status": "completed"}}})
-            continue
+            return
         else:
             if "id" in request:
                 send({"id": request["id"], "error": {"code": -32601, "message": "Unsupported playback method"}})

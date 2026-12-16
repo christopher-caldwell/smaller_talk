@@ -122,6 +122,24 @@ fn flag(value: &Yaml) -> Option<bool> {
                 })
         })
 }
+fn frontmatter(text: &str) -> Option<Yaml> {
+    let text = text.trim_start_matches('\u{feff}');
+    let Some(rest) = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))
+    else {
+        return Some(Yaml::Null);
+    };
+    let (header, _) = rest.split_once("\n---")?;
+    Some(
+        YamlLoader::load_from_str(header)
+            .ok()?
+            .into_iter()
+            .next()
+            .unwrap_or(Yaml::Null),
+    )
+}
+
 fn scan(
     root: &Path,
     source: &str,
@@ -133,27 +151,14 @@ fn scan(
     for path in documents(root, commands)? {
         let text = std::fs::read_to_string(&path)
             .map_err(|e| ExecutionError::with_source("Could not read skill metadata", e))?;
-        let text = text.trim_start_matches('\u{feff}');
-        let frontmatter = text
-            .strip_prefix("---\n")
-            .or_else(|| text.strip_prefix("---\r\n"));
-        let metadata = match frontmatter {
-            Some(rest) => {
-                let end = rest.find("\n---").ok_or_else(|| {
-                    ExecutionError::new(format!("Unclosed skill frontmatter: {}", path.display()))
-                })?;
-                YamlLoader::load_from_str(&rest[..end])
-                    .map_err(|e| {
-                        ExecutionError::with_source(
-                            format!("Invalid skill metadata: {}", path.display()),
-                            e,
-                        )
-                    })?
-                    .into_iter()
-                    .next()
-                    .unwrap_or(Yaml::Null)
+        // Keep malformed sources in precedence checks without allowing invocation.
+        let (metadata, unavailable) = match frontmatter(&text) {
+            Some(metadata) => {
+                let reason = (flag(&metadata["user-invocable"]) == Some(false))
+                    .then(|| "This skill is not user-invocable".to_owned());
+                (metadata, reason)
             }
-            None => Yaml::Null,
+            None => (Yaml::Null, Some("Invalid skill YAML frontmatter".into())),
         };
         let fallback = if commands {
             path.strip_prefix(root)
@@ -173,8 +178,6 @@ fn scan(
             .filter(|n| !n.is_empty())
             .unwrap_or(&fallback);
         let command = format!("{prefix}{name}");
-        let unavailable = (flag(&metadata["user-invocable"]) == Some(false))
-            .then(|| "This skill is not user-invocable".to_owned());
         result.push(SkillDescriptor {
             reference: SkillReference {
                 provider: Provider::Claude,
@@ -316,23 +319,23 @@ pub(crate) fn claude_skills(
             false,
         )?);
     }
-    let mut seen_sources = HashSet::new();
+    // Visit highest precedence first, keeping one descriptor per command and path.
     entries.reverse();
-    entries.retain(|d| seen_sources.insert((d.command.clone(), d.reference.path.clone())));
-    entries.reverse();
-    let mut winners = BTreeMap::new();
-    for (i, entry) in entries.iter().enumerate() {
-        winners.insert(entry.command.clone(), i);
-    }
-    for (i, entry) in entries.iter_mut().enumerate() {
-        if winners[&entry.command] != i {
+    let mut sources = HashSet::new();
+    let mut commands = HashSet::new();
+    entries.retain_mut(|entry| {
+        if !sources.insert((entry.command.clone(), entry.reference.path.clone())) {
+            return false;
+        }
+        if !commands.insert(entry.command.clone()) {
             entry.unavailable =
                 Some("Another source takes precedence for this Claude command".into());
         }
         if entry.source != "Plugin" && overrides.get(&entry.command) == Some(&true) {
             entry.unavailable = Some("This skill is disabled in Claude settings".into());
         }
-    }
+        true
+    });
     entries.sort_by(|a, b| {
         a.reference
             .name
@@ -430,6 +433,11 @@ mod tests {
                 config.join("skills/hidden"),
                 "---\nname: hidden\nuser-invocable: false\n---\nHidden body",
             ),
+            (
+                config.join("skills/broken"),
+                "---\nname: broken\ndescription: Work: example\n---\nBody",
+            ),
+            (workspace.join(".claude/skills/broken"), "Project fallback"),
             (config.join("skills/off"), "---\nname: off\n---\nOff body"),
             (
                 root.join("plugin/skills/check"),
@@ -482,6 +490,9 @@ mod tests {
                 .iter()
                 .any(|e| e.reference.name == "sample:check" && e.unavailable.is_none())
         );
+        let broken: Vec<_> = entries.iter().filter(|e| e.command == "broken").collect();
+        assert_eq!(broken.len(), 2);
+        assert!(broken.iter().all(|e| e.unavailable.is_some()));
         assert!(!workspace.join("should-not-exist").exists());
     }
 }

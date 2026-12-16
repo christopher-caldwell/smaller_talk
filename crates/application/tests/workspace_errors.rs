@@ -1,14 +1,8 @@
+mod sqlite;
 use smaller_talk_application::*;
-use smaller_talk_database::*;
 use smaller_talk_domain::*;
-use std::{error::Error, path::Path, sync::Arc};
+use std::error::Error;
 use uuid::Uuid;
-
-async fn store(path: &Path) -> Arc<SqliteChatStore> {
-    create_empty_database(path).await.unwrap();
-    migrate_existing(path).await.unwrap();
-    Arc::new(SqliteChatStore::new(open_existing(path).await.unwrap()))
-}
 
 fn sqlite_source<'a>(error: &'a (dyn Error + 'static)) -> &'a sqlx::Error {
     error
@@ -25,7 +19,7 @@ fn sqlite_source<'a>(error: &'a (dyn Error + 'static)) -> &'a sqlx::Error {
 #[tokio::test]
 async fn workspace_validation_and_missing_targets_have_operation_specific_errors() {
     let temp = tempfile::tempdir().unwrap();
-    let db = store(&temp.path().join("db.sqlite3")).await;
+    let db = sqlite::store(&temp.path().join("db.sqlite3")).await;
     let service = WorkspaceService::new(db.clone(), db.clone());
     let mut project = Project {
         id: Uuid::new_v4(),
@@ -79,7 +73,7 @@ async fn workspace_validation_and_missing_targets_have_operation_specific_errors
 #[tokio::test]
 async fn independent_query_and_write_errors_keep_the_original_adapter_source() {
     let temp = tempfile::tempdir().unwrap();
-    let db = store(&temp.path().join("db.sqlite3")).await;
+    let db = sqlite::store(&temp.path().join("db.sqlite3")).await;
     let service = WorkspaceService::new(db.clone(), db.clone());
     db.pool().close().await;
 
@@ -98,7 +92,7 @@ async fn independent_query_and_write_errors_keep_the_original_adapter_source() {
 #[tokio::test]
 async fn project_write_failure_preserves_sqlite_diagnostics_and_does_not_save_project() {
     let temp = tempfile::tempdir().unwrap();
-    let db = store(&temp.path().join("db.sqlite3")).await;
+    let db = sqlite::store(&temp.path().join("db.sqlite3")).await;
     sqlx::query("CREATE TRIGGER fail_project BEFORE INSERT ON projects BEGIN SELECT RAISE(FAIL, 'project write rejected'); END")
         .execute(db.pool())
         .await

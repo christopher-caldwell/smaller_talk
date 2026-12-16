@@ -51,7 +51,13 @@ pub trait ScheduleStore: Send + Sync {
         detail: Option<&str>,
     ) -> Result<(), PersistenceError>;
     /// A schedule's runs, newest first.
-    async fn runs_of(&self, schedule: Uuid) -> Result<Vec<ScheduleRun>, PersistenceError>;
+    async fn runs_of(
+        &self,
+        schedule: Uuid,
+        limit: Option<u32>,
+    ) -> Result<Vec<ScheduleRun>, PersistenceError>;
+    /// Existing run chats after skipping the newest `keep`.
+    async fn older_chats(&self, schedule: Uuid, keep: u32) -> Result<Vec<Uuid>, PersistenceError>;
     /// Record every run that has no outcome as interrupted; how many there were.
     async fn interrupt_unfinished(&self, at: DateTime<Utc>) -> Result<u64, PersistenceError>;
     /// Every chat a schedule started that still exists.
@@ -230,7 +236,6 @@ pub struct SchedulerService {
     /// One look at the clock, or one finished run, is handled at a time.
     work: tokio::sync::Mutex<()>,
     wake: Notify,
-    observations: std::sync::OnceLock<mpsc::UnboundedSender<watch::Observation>>,
 }
 
 impl SchedulerService {
@@ -241,7 +246,6 @@ impl SchedulerService {
             state: Default::default(),
             work: Default::default(),
             wake: Notify::new(),
-            observations: Default::default(),
         }
     }
 
@@ -454,7 +458,7 @@ impl SchedulerService {
     }
 
     async fn drop_pending(&self, reason: &str) -> Result<bool, PersistenceError> {
-        let pending: Vec<PendingRun> = self.state().pending.drain(..).collect();
+        let pending = std::mem::take(&mut self.state().pending);
         for run in &pending {
             self.record(run.schedule, run.due_at, RunOutcome::Skipped, Some(reason))
                 .await?;
@@ -497,10 +501,10 @@ impl SchedulerService {
             detail: None,
         };
         let preferences = ChatPreferences {
-            project_id: schedule.project_id.clone(),
+            project_id: schedule.project_id,
             execution: ExecutionSettings {
                 plan_mode: false,
-                ..schedule.execution.clone()
+                ..schedule.execution
             },
             binding_workspace: None,
             new_session: false,
@@ -531,7 +535,7 @@ impl SchedulerService {
                 chat_id,
                 preferences: preferences.clone(),
                 draft: Draft {
-                    text: schedule.prompt.clone(),
+                    text: schedule.prompt,
                     ..Default::default()
                 },
                 title: Some(title),
@@ -572,7 +576,7 @@ impl SchedulerService {
                 schedule: ScheduledChat {
                     chat_id,
                     schedule_id: schedule.id,
-                    schedule_title: schedule.title.clone(),
+                    schedule_title: schedule.title,
                 },
             })));
         // As for a chat the user starts: deliver the first message now.
@@ -612,21 +616,17 @@ impl SchedulerService {
     async fn run_finished(
         &self,
         chat: Uuid,
-        result: Result<(), String>,
-        stopped: bool,
+        outcome: TurnOutcome,
+        error: Option<String>,
     ) -> Result<(), ScheduleError> {
         let Some(active) = self.state().active.remove(&chat) else {
             return Ok(());
         };
-        let outcome = match (&result, stopped) {
-            (Ok(()), _) => RunOutcome::Completed,
-            (Err(_), true) if active.timed_out => RunOutcome::TimedOut,
-            (Err(_), true) => RunOutcome::Stopped,
-            (Err(_), false) => RunOutcome::Failed,
-        };
-        let detail = match (&result, outcome) {
-            (Err(error), RunOutcome::Failed) => Some(error.as_str()),
-            _ => None,
+        let (outcome, detail) = match outcome {
+            TurnOutcome::Completed => (RunOutcome::Completed, None),
+            TurnOutcome::Stopped if active.timed_out => (RunOutcome::TimedOut, None),
+            TurnOutcome::Stopped => (RunOutcome::Stopped, None),
+            TurnOutcome::Failed => (RunOutcome::Failed, error.as_deref()),
         };
         self.ports
             .store
@@ -663,16 +663,12 @@ impl SchedulerService {
         let Some(schedule) = self.ports.store.find_schedule(schedule).await? else {
             return Ok(());
         };
-        let chats: Vec<Uuid> = self
+        let chats = self
             .ports
             .store
-            .runs_of(schedule.id)
-            .await?
-            .into_iter()
-            .filter_map(|run| run.chat_id)
-            .collect();
-        let keep = usize::try_from(schedule.keep_runs.max(1)).unwrap_or(usize::MAX);
-        for chat in chats.into_iter().skip(keep) {
+            .older_chats(schedule.id, schedule.keep_runs.max(1))
+            .await?;
+        for chat in chats {
             if self.state().active.contains_key(&chat)
                 || self.ports.store.user_messages_in(chat).await? > 1
             {
@@ -712,7 +708,7 @@ impl SchedulerService {
             let last_run = self
                 .ports
                 .store
-                .runs_of(schedule.id)
+                .runs_of(schedule.id, Some(1))
                 .await?
                 .into_iter()
                 .next();
@@ -774,6 +770,7 @@ impl SchedulerService {
         let _one = self.work.lock().await;
         self.state().pending.retain(|run| run.schedule != id);
         self.ports.store.delete_schedule(id).await?;
+        self.state().titles.remove(&id);
         drop(_one);
         self.changed();
         self.wake();

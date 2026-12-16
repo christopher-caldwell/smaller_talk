@@ -106,7 +106,7 @@ pub enum DelegationChange {
 }
 
 impl DelegationChange {
-    fn id(&self) -> &str {
+    pub fn id(&self) -> &str {
         match self {
             Self::Started { id, .. }
             | Self::ModelResolved { id, .. }

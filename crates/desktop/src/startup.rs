@@ -1,4 +1,5 @@
 use anyhow::Context as _;
+use smaller_talk_domain::{AppSettings, Provider};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -20,57 +21,66 @@ pub fn login_shell() -> PathBuf {
         .map_or_else(|| PathBuf::from("/bin/zsh"), PathBuf::from)
 }
 
-pub fn codex_executable() -> PathBuf {
-    resolve_codex_executable_from(
-        std::env::var_os("SMALLER_TALK_CODEX_BIN"),
+/// Resolve user-controlled paths at the desktop composition boundary.
+pub fn provider_config(provider: Provider, settings: &AppSettings) -> (PathBuf, bool) {
+    let key = match provider {
+        Provider::Codex => "SMALLER_TALK_CODEX_BIN",
+        Provider::Claude => "SMALLER_TALK_CLAUDE_BIN",
+    };
+    let prefs = settings.provider(provider);
+    let explicit = std::env::var_os(key)
+        .map(PathBuf::from)
+        .or_else(|| prefs.executable.clone());
+    let path = resolve_executable(
+        provider,
+        explicit,
         std::env::var_os("PATH"),
         std::env::var_os("HOME"),
-    )
+    );
+    (path, prefs.enabled)
 }
 
-fn resolve_codex_executable_from(
-    explicit: Option<OsString>,
+fn resolve_executable(
+    provider: Provider,
+    explicit: Option<PathBuf>,
     path: Option<OsString>,
     home: Option<OsString>,
 ) -> PathBuf {
     if let Some(path) = explicit {
-        return PathBuf::from(path);
+        return path;
     }
-
-    if let Some(path) = path {
-        for directory in std::env::split_paths(&path) {
-            let candidate = directory.join("codex");
-            if is_executable_file(&candidate) {
-                return candidate;
-            }
-        }
+    let name = provider.key();
+    if let Some(path) = path
+        && let Some(found) = std::env::split_paths(&path)
+            .map(|p| p.join(name))
+            .find(|p| is_executable_file(p))
+    {
+        return found;
     }
-
     if let Some(home) = home {
         let home = PathBuf::from(home);
-        for candidate in [
-            home.join(".local/bin/codex"),
-            PathBuf::from("/opt/homebrew/bin/codex"),
-            PathBuf::from("/usr/local/bin/codex"),
-        ] {
-            if is_executable_file(&candidate) {
-                return candidate;
-            }
+        let local = home.join(".local/bin").join(name);
+        if is_executable_file(&local) {
+            return local;
         }
-        let nvm_bins = home.join(".nvm/versions/node");
-        if let Ok(entries) = std::fs::read_dir(nvm_bins) {
-            let mut candidates = entries
-                .filter_map(Result::ok)
-                .map(|entry| entry.path().join("bin/codex"))
-                .filter(|path| is_executable_file(path))
-                .collect::<Vec<_>>();
-            candidates.sort();
-            if let Some(candidate) = candidates.pop() {
-                return candidate;
+        if provider == Provider::Codex {
+            for path in ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"] {
+                if is_executable_file(Path::new(path)) {
+                    return path.into();
+                }
+            }
+            if let Ok(entries) = std::fs::read_dir(home.join(".nvm/versions/node"))
+                && let Some(path) = entries
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.path().join("bin/codex"))
+                    .filter(|path| is_executable_file(path))
+                    .max()
+            {
+                return path;
             }
         }
     }
-    PathBuf::from("codex")
+    name.into()
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -84,48 +94,6 @@ fn is_executable_file(path: &Path) -> bool {
     #[cfg(not(unix))]
     {
         path.is_file()
-    }
-}
-
-pub fn claude_executable() -> PathBuf {
-    if let Some(path) = std::env::var_os("SMALLER_TALK_CLAUDE_BIN") {
-        return path.into();
-    }
-    let name = "claude";
-    if let Some(path) = std::env::var_os("PATH")
-        && let Some(found) = std::env::split_paths(&path)
-            .map(|p| p.join(name))
-            .find(|p| is_executable_file(p))
-    {
-        return found;
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        let path = PathBuf::from(home).join(".local/bin/claude");
-        if is_executable_file(&path) {
-            return path;
-        }
-    }
-    PathBuf::from(name)
-}
-
-/// Resolve user-controlled paths at the desktop composition boundary.
-pub fn provider_executable(
-    provider: smaller_talk_domain::Provider,
-    prefs: &smaller_talk_domain::ProviderPreferences,
-) -> PathBuf {
-    let key = match provider {
-        smaller_talk_domain::Provider::Codex => "SMALLER_TALK_CODEX_BIN",
-        smaller_talk_domain::Provider::Claude => "SMALLER_TALK_CLAUDE_BIN",
-    };
-    if let Some(value) = std::env::var_os(key) {
-        return value.into();
-    }
-    if let Some(value) = &prefs.executable {
-        return value.clone();
-    }
-    match provider {
-        smaller_talk_domain::Provider::Codex => codex_executable(),
-        smaller_talk_domain::Provider::Claude => claude_executable(),
     }
 }
 
@@ -143,7 +111,8 @@ mod tests {
     #[test]
     fn explicit_executable_wins_over_path_search() {
         assert_eq!(
-            super::resolve_codex_executable_from(
+            super::resolve_executable(
+                super::Provider::Codex,
                 Some("/explicit/codex".into()),
                 Some("/bin".into()),
                 None

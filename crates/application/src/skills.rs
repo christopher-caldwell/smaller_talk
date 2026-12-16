@@ -35,6 +35,8 @@ pub enum SkillError {
     Unresolved(String),
 }
 
+const CATALOG_TTL: Duration = Duration::from_secs(60);
+
 type CatalogKey = (Provider, u64, PathBuf);
 type CachedCatalog = (Instant, Vec<SkillDescriptor>);
 #[derive(Default)]
@@ -80,7 +82,7 @@ impl SkillService {
                 .map_err(|_| SkillError::Unresolved("Skill cache unavailable".into()))?;
             if !refresh
                 && let Some((at, entries)) = cache.entries.get(&key)
-                && at.elapsed() < Duration::from_secs(60)
+                && at.elapsed() < CATALOG_TTL
             {
                 return Ok(entries.clone());
             }
@@ -102,9 +104,9 @@ impl SkillService {
                 "Provider configuration or skills changed during discovery".into(),
             ));
         }
-        cache
-            .entries
-            .retain(|(p, r, _), _| *p != provider || *r == key.1);
+        cache.entries.retain(|(p, r, _), (at, _)| {
+            at.elapsed() < CATALOG_TTL && (*p != provider || *r == key.1)
+        });
         cache.entries.insert(key, (Instant::now(), entries.clone()));
         Ok(entries)
     }
@@ -209,22 +211,18 @@ pub enum SkillNameResolution {
     Unavailable(String),
 }
 pub fn resolve_skill_name(entries: &[SkillDescriptor], name: &str) -> SkillNameResolution {
-    let known: Vec<_> = entries
-        .iter()
-        .filter(|d| d.reference.name == name)
-        .collect();
-    let mut available: Vec<_> = known.iter().filter(|d| d.unavailable.is_none()).collect();
-    available.dedup_by(|a, b| a.reference == b.reference);
-    match available.as_slice() {
-        [entry] => SkillNameResolution::Selected(entry.reference.clone()),
-        [] if known.is_empty() => SkillNameResolution::Unknown,
-        [] => SkillNameResolution::Unavailable(
-            known[0]
-                .unavailable
-                .clone()
-                .unwrap_or_else(|| "This skill is unavailable".into()),
-        ),
-        _ => SkillNameResolution::Ambiguous,
+    let mut known = entries.iter().filter(|d| d.reference.name == name);
+    let mut available = known.clone().filter(|d| d.unavailable.is_none());
+    let Some(first) = available.next() else {
+        return known.next().and_then(|d| d.unavailable.clone()).map_or(
+            SkillNameResolution::Unknown,
+            SkillNameResolution::Unavailable,
+        );
+    };
+    if available.any(|d| d.reference != first.reference) {
+        SkillNameResolution::Ambiguous
+    } else {
+        SkillNameResolution::Selected(first.reference.clone())
     }
 }
 
@@ -492,5 +490,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(catalog.calls.load(Ordering::SeqCst), before + 2);
+
+        // An unrelated lookup releases old workspaces after expiry.
+        for (time, _) in service.cache.lock().unwrap().entries.values_mut() {
+            *time -= CATALOG_TTL;
+        }
+        service
+            .list(Provider::Claude, Path::new("/other"), false)
+            .await
+            .unwrap();
+        assert_eq!(service.cache.lock().unwrap().entries.len(), 1);
     }
 }

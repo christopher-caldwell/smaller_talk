@@ -188,7 +188,9 @@ impl LinkedChatService {
             let answer = if mixed || outcome != TurnOutcome::Completed {
                 None
             } else {
-                self.turn_answer(chat, inputs)
+                self.ports
+                    .store
+                    .turn_answer(chat, inputs)
                     .await?
                     .filter(|answer| !answer.trim().is_empty())
             };

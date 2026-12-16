@@ -1,25 +1,15 @@
-use std::{path::PathBuf, sync::Arc};
-
-use async_trait::async_trait;
-use smaller_talk_application::{
-    ChatService, ConversationEvent, ConversationService, DelegationStore, ExecutionAdapter,
-    ExecutionError, ExecutionEvent, ExecutionRequest, SendMessageInput, SteerInput,
-};
-use smaller_talk_database::{
-    SqliteChatStore, create_empty_database, migrate_existing, open_existing,
-};
+mod sqlite;
+mod turns;
+use smaller_talk_application::*;
+use smaller_talk_database::{SqliteChatStore, open_existing};
 use smaller_talk_domain::{
     ChatDelegations, DelegationChange, DelegationOutcome, DelegationStatus, DelegationUsage,
 };
-use tokio::sync::mpsc;
+use turns::{Turn, send, setup};
 use uuid::Uuid;
 
 /// The steered message in the "steer" script, so the test can find it again.
 const STEER_ID: Uuid = Uuid::from_u128(88);
-
-/// Plays the events a provider sends for each prompt. Prompts starting with "fail" end in
-/// an error.
-struct Scripted;
 
 fn started(id: &str, label: &str) -> DelegationChange {
     DelegationChange::Started {
@@ -42,11 +32,11 @@ fn finished(id: &str, report: &str) -> DelegationChange {
     }
 }
 
-fn script(prompt: &str) -> Vec<ExecutionEvent> {
+fn script(request: &ExecutionRequest) -> Vec<ExecutionEvent> {
     let runs =
         |changes: Vec<DelegationChange>| changes.into_iter().map(ExecutionEvent::DelegationChanged);
     let text = |t: &str| ExecutionEvent::TextDelta(t.into());
-    match prompt {
+    match request.prompt.as_str() {
         "delegate" => runs(vec![
             started("a", "Read the config"),
             DelegationChange::Progress {
@@ -102,59 +92,15 @@ fn script(prompt: &str) -> Vec<ExecutionEvent> {
     }
 }
 
-#[async_trait]
-impl ExecutionAdapter for Scripted {
-    async fn execute(
-        &self,
-        request: ExecutionRequest,
-        events: mpsc::UnboundedSender<ExecutionEvent>,
-    ) -> Result<(), ExecutionError> {
-        for event in script(&request.prompt) {
-            let _ = events.send(event);
-        }
-        if request.prompt.starts_with("fail") {
-            return Err(ExecutionError::new("Provider disconnected"));
-        }
-        Ok(())
-    }
-}
-
-struct Turn {
-    user: Uuid,
-    /// Each shown set of runs, in order.
-    shown: Vec<ChatDelegations>,
-}
-
 impl Turn {
-    fn last(&self) -> ChatDelegations {
-        self.shown.last().cloned().unwrap_or_default()
-    }
-}
-
-async fn send(service: &Arc<ConversationService>, chat_id: Uuid, prompt: &str) -> Turn {
-    let (sender, mut receiver) = mpsc::unbounded_channel();
-    let task = {
-        let service = service.clone();
-        let prompt = prompt.to_owned();
-        tokio::spawn(async move {
-            service
-                .send_message(SendMessageInput { chat_id, prompt }, sender)
-                .await
+    fn shown(&self) -> impl DoubleEndedIterator<Item = &ChatDelegations> {
+        self.events.iter().filter_map(|event| match event {
+            ConversationEvent::Delegations { delegations, .. } => Some(delegations),
+            _ => None,
         })
-    };
-    let (mut user, mut shown) = (None, Vec::new());
-    while let Some(event) = receiver.recv().await {
-        match event {
-            ConversationEvent::UserMessage(message) if user.is_none() => user = Some(message.id),
-            ConversationEvent::Delegations { delegations, .. } => shown.push(delegations),
-            _ => {}
-        }
     }
-    let result = task.await.expect("turn joins");
-    assert_eq!(result.is_err(), prompt.starts_with("fail"), "{prompt}");
-    Turn {
-        user: user.expect("user message"),
-        shown,
+    fn last(&self) -> ChatDelegations {
+        self.shown().next_back().unwrap().clone()
     }
 }
 
@@ -164,39 +110,9 @@ fn labels(runs: &ChatDelegations, anchor: Uuid) -> Vec<(String, DelegationStatus
         .collect()
 }
 
-async fn setup() -> (
-    tempfile::TempDir,
-    PathBuf,
-    Arc<SqliteChatStore>,
-    Arc<ConversationService>,
-    Uuid,
-) {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("chats.sqlite3");
-    create_empty_database(&path).await.unwrap();
-    migrate_existing(&path).await.unwrap();
-    let store = Arc::new(SqliteChatStore::new(open_existing(&path).await.unwrap()));
-    let chat = ChatService::new(store.clone(), store.clone())
-        .create_empty_chat()
-        .await
-        .unwrap();
-    let service = Arc::new(
-        ConversationService::new(
-            store.clone(),
-            store.clone(),
-            store.clone(),
-            store.clone(),
-            Arc::new(Scripted),
-            PathBuf::from("/tmp/smaller-talk-test-workspace"),
-        )
-        .with_delegations(store.clone()),
-    );
-    (directory, path, store, service, chat.id)
-}
-
 #[tokio::test]
 async fn runs_show_live_under_their_turn_and_survive_reopening() {
-    let (_dir, path, store, service, chat) = setup().await;
+    let (dir, store, service, chat) = setup(script).await;
 
     let first = send(&service, chat, "delegate").await;
     let live = first.last();
@@ -208,9 +124,9 @@ async fn runs_show_live_under_their_turn_and_survive_reopening() {
     assert_eq!(run.usage.tokens, Some(1200));
     assert!(live.get("ghost").is_none(), "a run that never started");
     // Shown as it started, as it changed, and as it reported; the unstarted change is not.
-    assert_eq!(first.shown.len(), 4);
+    assert_eq!(first.shown().count(), 4);
     assert_eq!(
-        first.shown[0].get("a").unwrap().status,
+        first.shown().next().unwrap().get("a").unwrap().status,
         DelegationStatus::Running
     );
 
@@ -229,19 +145,23 @@ async fn runs_show_live_under_their_turn_and_survive_reopening() {
 
     // A turn without runs neither shows nor saves a change.
     let quiet = send(&service, chat, "just chat").await;
-    assert!(quiet.shown.is_empty());
+    assert!(quiet.shown().next().is_none());
 
     // Reopening the app reads the same runs back.
     drop(service);
     drop(store);
-    let reopened = SqliteChatStore::new(open_existing(&path).await.unwrap());
+    let reopened = SqliteChatStore::new(
+        open_existing(&dir.path().join("chats.sqlite3"))
+            .await
+            .unwrap(),
+    );
     let restored = reopened.delegations(chat).await.unwrap();
     assert_eq!(restored.runs(), live.runs());
 }
 
 #[tokio::test]
 async fn a_run_stays_with_the_message_current_when_it_started() {
-    let (_dir, _path, store, service, chat) = setup().await;
+    let (_dir, store, service, chat) = setup(script).await;
     let turn = send(&service, chat, "steer").await;
     let saved = store.delegations(chat).await.unwrap();
     assert_eq!(
@@ -258,7 +178,7 @@ async fn a_run_stays_with_the_message_current_when_it_started() {
 
 #[tokio::test]
 async fn no_run_outlives_its_turn() {
-    let (_dir, _path, store, service, chat) = setup().await;
+    let (_dir, store, service, chat) = setup(script).await;
 
     let abandoned = send(&service, chat, "abandon").await;
     let live = abandoned.last();
@@ -271,8 +191,7 @@ async fn no_run_outlives_its_turn() {
     let failed = send(&service, chat, "fail midway").await;
     assert_eq!(
         failed
-            .shown
-            .iter()
+            .shown()
             .map(|runs| labels(runs, failed.user))
             .collect::<Vec<_>>(),
         [

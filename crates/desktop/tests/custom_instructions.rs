@@ -145,6 +145,21 @@ impl ExecutionAdapter for Agent {
     }
 }
 
+fn conversation(
+    temp: &tempfile::TempDir,
+    db: &Arc<SqliteChatStore>,
+    agent: &Arc<Agent>,
+) -> ConversationService {
+    ConversationService::new(
+        db.clone(),
+        db.clone(),
+        db.clone(),
+        db.clone(),
+        agent.clone(),
+        temp.path().into(),
+    )
+}
+
 async fn send(
     service: &ConversationService,
     chat: Uuid,
@@ -173,17 +188,10 @@ async fn edits_clearing_and_retries_use_the_correct_snapshot_and_native_session(
     let (temp, db) = database().await;
     let instructions = instruction_service(&db);
     let agent = Arc::new(Agent::default());
-    let service = ConversationService::new(
-        db.clone(),
-        db.clone(),
-        db.clone(),
-        db.clone(),
-        agent.clone(),
-        temp.path().into(),
-    )
-    .with_workspace(db.clone(), db.clone())
-    .with_settings(db.clone())
-    .with_instructions(instructions.clone(), db.clone());
+    let service = conversation(&temp, &db, &agent)
+        .with_workspace(db.clone(), db.clone())
+        .with_settings(db.clone())
+        .with_instructions(instructions.clone(), db.clone());
     let chat = ChatService::new(db.clone(), db.clone())
         .create_empty_chat()
         .await
@@ -247,15 +255,8 @@ async fn failed_snapshot_recording_rolls_back_the_user_message_before_execution(
         .unwrap()
         .id;
     sqlx::query("CREATE TRIGGER fail_instruction_turn BEFORE INSERT ON turns BEGIN SELECT RAISE(ABORT, 'snapshot failure'); END;").execute(db.pool()).await.unwrap();
-    let service = ConversationService::new(
-        db.clone(),
-        db.clone(),
-        db.clone(),
-        db.clone(),
-        agent.clone(),
-        temp.path().into(),
-    )
-    .with_instructions(instruction_service(&db), db.clone());
+    let service =
+        conversation(&temp, &db, &agent).with_instructions(instruction_service(&db), db.clone());
     assert!(send(&service, chat, None).await.is_err());
     assert!(db.list_messages(chat).await.unwrap().is_empty());
     assert!(agent.requests.lock().unwrap().is_empty());
@@ -359,17 +360,10 @@ async fn the_run_button_setting_adds_guidance_apart_from_the_saved_preferences()
     let (temp, db) = database().await;
     let instructions = instruction_service(&db);
     let agent = Arc::new(Agent::default());
-    let service = ConversationService::new(
-        db.clone(),
-        db.clone(),
-        db.clone(),
-        db.clone(),
-        agent.clone(),
-        temp.path().into(),
-    )
-    .with_workspace(db.clone(), db.clone())
-    .with_settings(db.clone())
-    .with_instructions(instructions.clone(), db.clone());
+    let service = conversation(&temp, &db, &agent)
+        .with_workspace(db.clone(), db.clone())
+        .with_settings(db.clone())
+        .with_instructions(instructions.clone(), db.clone());
     let chat = ChatService::new(db.clone(), db.clone())
         .create_empty_chat()
         .await
@@ -423,16 +417,9 @@ async fn the_run_button_setting_adds_guidance_apart_from_the_saved_preferences()
 async fn a_retry_keeps_its_preferences_and_follows_the_run_button_setting() {
     let (temp, db) = database().await;
     let agent = Arc::new(Agent::default());
-    let service = ConversationService::new(
-        db.clone(),
-        db.clone(),
-        db.clone(),
-        db.clone(),
-        agent.clone(),
-        temp.path().into(),
-    )
-    .with_settings(db.clone())
-    .with_instructions(instruction_service(&db), db.clone());
+    let service = conversation(&temp, &db, &agent)
+        .with_settings(db.clone())
+        .with_instructions(instruction_service(&db), db.clone());
     let chat = ChatService::new(db.clone(), db.clone())
         .create_empty_chat()
         .await
@@ -473,14 +460,7 @@ async fn a_retry_keeps_its_preferences_and_follows_the_run_button_setting() {
 async fn a_new_message_follows_a_reply_stamped_at_or_after_the_present() {
     let (temp, db) = database().await;
     let agent = Arc::new(Agent::default());
-    let service = ConversationService::new(
-        db.clone(),
-        db.clone(),
-        db.clone(),
-        db.clone(),
-        agent.clone(),
-        temp.path().into(),
-    );
+    let service = conversation(&temp, &db, &agent);
     let chat = ChatService::new(db.clone(), db.clone())
         .create_empty_chat()
         .await

@@ -63,6 +63,19 @@ impl SettingsService {
 
 #[async_trait]
 pub trait DisplayQueries: Send + Sync {
+    async fn final_answer(
+        &self,
+        chat: uuid::Uuid,
+        message: uuid::Uuid,
+    ) -> Result<Option<String>, PersistenceError>;
+    async fn variant_text(
+        &self,
+        message: uuid::Uuid,
+        hash: &str,
+        provider: Provider,
+        model: &str,
+        version: i64,
+    ) -> Result<Option<String>, PersistenceError>;
     async fn final_answers(&self, chat: uuid::Uuid) -> Result<Vec<FinalAnswer>, PersistenceError>;
     async fn variants(&self, chat: uuid::Uuid) -> Result<Vec<ResponseVariant>, PersistenceError>;
 }

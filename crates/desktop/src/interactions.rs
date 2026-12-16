@@ -15,18 +15,14 @@ impl ChatsView {
         max_height: gpui::Pixels,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (request, answers, editors, expanded, interaction_scroll, submitted_user) = {
-            let state = self.states.get(&id)?;
-            let pending = state.pending.as_ref()?;
-            (
-                pending.request.clone(),
-                pending.answers.clone(),
-                pending.editors.clone(),
-                pending.details,
-                state.interaction_scroll.clone(),
-                state.submitted_user.unwrap_or_default(),
-            )
-        };
+        let pending = self.visible_request(id)?;
+        let request = pending.request.clone();
+        let answers = pending.answers.clone();
+        let editors = pending.editors.clone();
+        let expanded = pending.details;
+        let state = &self.states[&id];
+        let interaction_scroll = state.interaction_scroll.clone();
+        let submitted_user = state.submitted_user.unwrap_or_default();
         let start_chat = match &request.kind {
             InteractionKind::Approval(presentation) => presentation.linked_chat.clone(),
             _ => None,
@@ -273,21 +269,24 @@ impl ChatsView {
                         ),
                     ));
                 }
+                let answer = |approved| {
+                    let card = request.id.clone();
+                    cx.listener(move |this, _, _, cx| {
+                        this.answer_offer(id, &card, approved);
+                        cx.notify();
+                    })
+                };
                 actions = actions
                     .child(
                         compact_button("approve-request", presentation.allow_label.clone())
                             .debug_selector(|| "approve-request".into())
                             .bg(rgb(PANEL_HOVER))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.respond(id, true, cx)),
-                            ),
+                            .on_click(answer(true)),
                     )
                     .child(
                         compact_button("decline-request", "Decline")
                             .text_color(rgb(MUTED))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.respond(id, false, cx)),
-                            ),
+                            .on_click(answer(false)),
                     )
                     .child(div().flex_1())
                     .child(details_toggle(id, expanded, None, cx));
@@ -491,14 +490,11 @@ fn details_toggle(
         .child(icon(if expanded { "chevron-down" } else { "chevron" }).size(px(12.)))
         .child(if expanded { "Hide details" } else { "Details" })
         .on_click(cx.listener(move |this, _, _, cx| {
-            let opened =
-                if let Some(pending) = this.states.get_mut(&id).and_then(|s| s.pending.as_mut()) {
-                    pending.details = !pending.details;
-                    pending.details
-                } else {
-                    false
-                };
-            if opened
+            let Some(pending) = this.visible_request(id) else {
+                return;
+            };
+            pending.details = !pending.details;
+            if pending.details
                 && let Some(item) = reveal
                 && let Some(state) = this.states.get(&id)
             {

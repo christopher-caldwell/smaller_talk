@@ -60,6 +60,9 @@ pub(crate) fn children_caption(activities: &[Activity]) -> Option<(String, bool)
 impl ChatsView {
     /// What a chat's turn is doing now, whether or not the chat has a view.
     pub(crate) fn chat_activity(&self, id: Uuid) -> Option<Activity> {
+        if self.offers.contains_key(&id) {
+            return Some(Activity::Waiting);
+        }
         match self.states.get(&id) {
             Some(s) => match s.activity {
                 Some(a) if s.pending.is_none() || a == Activity::Waiting => Some(a),

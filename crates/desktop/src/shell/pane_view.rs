@@ -262,11 +262,7 @@ impl ChatsView {
         let working = chat
             .and_then(|id| self.states.get(&id))
             .is_some_and(|s| s.activity.is_some());
-        let waiting = chat
-            .and_then(|id| self.states.get(&id))
-            .is_some_and(|state| {
-                state.pending.is_some() || state.activity == Some(Activity::Waiting)
-            });
+        let waiting = chat.and_then(|id| self.chat_activity(id)) == Some(Activity::Waiting);
         row()
             .h(px(28.))
             .flex_shrink_0()
@@ -339,7 +335,7 @@ impl ChatsView {
         let height =
             window.viewport_size().height - (self.panes_area.height - size.height).max(px(0.));
         let mut detail = div().flex_1().min_w(px(0.)).min_h(px(0.)).flex().flex_col();
-        let pending = self.states[&id].pending.is_some();
+        let pending = self.states[&id].pending.is_some() || self.offers.contains_key(&id);
         if focused && self.focus_composer && self.states[&id].loaded && !self.settings_open {
             if pending && height < px(600.) {
                 self.focus.focus(window, cx);

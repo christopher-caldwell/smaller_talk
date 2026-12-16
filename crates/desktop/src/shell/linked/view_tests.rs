@@ -173,7 +173,7 @@ fn an_answer_in_a_chat_with_no_links_is_a_card(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_reply_to_a_question_is_not_shown_in_the_asked_chat(cx: &mut TestAppContext) {
+fn an_undelivered_reply_stays_visible_in_the_asked_chat(cx: &mut TestAppContext) {
     let mut harness = Harness::new();
     let chat = harness.chat;
     let question = Uuid::new_v4();
@@ -208,7 +208,7 @@ fn the_reply_to_a_question_is_not_shown_in_the_asked_chat(cx: &mut TestAppContex
     assert!(cx.debug_bounds("linked-note").is_some());
     assert!(
         cx.debug_bounds(Box::leak(format!("assistant-{reply}").into_boxed_str()))
-            .is_none()
+            .is_some()
     );
 }
 
@@ -312,4 +312,66 @@ fn starting_a_chat_has_its_own_card(cx: &mut TestAppContext) {
     );
     click("approval-details", cx);
     assert!(cx.debug_bounds("start-chat-tool").is_some());
+}
+
+#[gpui::test]
+fn ask_cards_survive_background_turns_messages_and_provider_prompts(cx: &mut TestAppContext) {
+    let mut harness = Harness::new();
+    let chat = linked_child(&harness);
+    let (view, cx) = harness.open("Answer", cx);
+    let first = "smaller-talk-approval-first";
+    let second = "smaller-talk-approval-second";
+    let card = |id: &str, action| ConversationEvent::Interaction {
+        chat_id: chat,
+        interaction: Interaction {
+            id: id.into(),
+            title: "Approve?".into(),
+            deferred: action == ApprovalAction::AskChat,
+            kind: InteractionKind::Approval(ApprovalPresentation {
+                action,
+                fields: vec![],
+                explanation: None,
+                raw_arguments: "{}".into(),
+                allow_label: "Approve".into(),
+                linked_chat: None,
+            }),
+        },
+    };
+    view.update(cx, |v, cx| {
+        assert!(!v.states.contains_key(&chat));
+        v.apply_event(UiEvent::Queue(QueueEvent::Started(chat)), cx);
+        for id in [first, second] {
+            v.apply_conversation(card(id, ApprovalAction::AskChat), cx);
+        }
+        v.apply_event(UiEvent::Queue(QueueEvent::Finished(chat, Ok(()))), cx);
+        assert_eq!(v.chat_activity(chat), Some(Activity::Waiting));
+        v.open_chat(chat, None, cx);
+    });
+    wait(&view, cx, |v| v.states[&chat].loaded);
+    view.update(cx, |v, cx| {
+        v.apply_conversation(
+            ConversationEvent::UserMessage(Message {
+                id: Uuid::new_v4(),
+                chat_id: chat,
+                role: MessageRole::User,
+                body: "Another message".into(),
+                created_at: chrono::Utc::now(),
+            }),
+            cx,
+        );
+        v.apply_conversation(card("provider", ApprovalAction::Tool), cx);
+        v.respond(chat, false, cx);
+        assert_eq!(v.offers[&chat].len(), 2);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ask-chat-question").is_some());
+    click("approval-details", cx);
+    assert!(view.read_with(cx, |v, _| v.offers[&chat][0].details));
+    click("approve-request", cx);
+    view.update(cx, |v, _| {
+        v.answer_offer(chat, first, true);
+        assert_eq!(v.visible_request(chat).unwrap().request.id, second);
+        v.answer_offer(chat, second, false);
+        assert!(v.visible_request(chat).is_none());
+    });
 }

@@ -677,8 +677,7 @@ impl ChatsView {
             };
             let active = self.active() == Some(id);
             let state = self.states.get(&id);
-            let waiting =
-                state.is_some_and(|s| s.pending.is_some() || s.activity == Some(Activity::Waiting));
+            let waiting = self.chat_activity(id) == Some(Activity::Waiting);
             let working = waiting || state.is_some_and(|s| s.activity.is_some());
             if waiting {
                 tooltip.push_str("\nWaiting for your input");

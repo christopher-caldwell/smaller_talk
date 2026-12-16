@@ -178,7 +178,13 @@ impl LinkedChatService {
             let Some(target) = self.ports.chats.find_chat(chat).await? else {
                 return Ok(());
             };
-            let mixed = inputs.len() > 1;
+            // A retry replays accepted steering without another UserMessage event.
+            let workspace = &self.ports.workspace;
+            let mixed = inputs.len() > 1
+                || !workspace
+                    .accepted_turn_inputs(chat, *input)
+                    .await?
+                    .is_empty();
             let answer = if mixed || outcome != TurnOutcome::Completed {
                 None
             } else {

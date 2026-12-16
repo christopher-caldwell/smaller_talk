@@ -5,7 +5,7 @@ use gpui::{
 };
 use smaller_talk_domain::{
     ChatDelegations, ChatPlan, Delegation, DelegationStatus, Message, MessageOrigin, MessageRole,
-    OriginKind, READ_ANSWER_BYTES, StepStatus,
+    OriginKind, StepStatus,
 };
 use std::{ops::Range, sync::Arc, time::Duration};
 use uuid::Uuid;
@@ -384,15 +384,6 @@ impl ChatsView {
         } else {
             (0, None)
         };
-        // A reply to another chat's question goes to that chat, so it is not repeated here.
-        // One too long to be sent whole stays, since the asker is told to read it here.
-        let sent_elsewhere = message.role == MessageRole::Assistant
-            && message.body.len() <= READ_ANSWER_BYTES
-            && index
-                .checked_sub(1)
-                .and_then(|before| self.states[&chat].messages.get(before))
-                .and_then(|before| self.origins.get(&before.id))
-                .is_some_and(|origin| origin.kind == OriginKind::Question);
         message.body = self.displayed_response_body(&message);
         let files = self.states[&chat]
             .files
@@ -407,10 +398,8 @@ impl ChatsView {
             .flex()
             .flex_col()
             .gap_2()
-            .when(!sent_elsewhere, |body| body.py_3());
-        if sent_elsewhere {
-            // Only what hangs off the turn, below, is shown.
-        } else if let Some((origin, text)) = note {
+            .py_3();
+        if let Some((origin, text)) = note {
             body = body.child(self.render_note(chat, index, &origin, &text, window, cx));
         } else if message.role == MessageRole::User {
             let content = self.render_markdown(chat, message.id, &message.body, window, cx);
@@ -551,7 +540,7 @@ impl ChatsView {
                     )),
             );
         }
-        if message.role == MessageRole::Assistant && !sent_elsewhere {
+        if message.role == MessageRole::Assistant {
             let source = message.body.clone();
             let message_id = message.id;
             let copied = self.states[&chat].copied == Some(message_id);

@@ -1266,6 +1266,40 @@ async fn a_mixed_failed_or_stopped_answer_shares_no_text() {
 }
 
 #[tokio::test]
+async fn retrying_a_steered_question_shares_neither_attempt() {
+    let mut s = setup(true).await;
+    let a = s.named("Chat A").await;
+    let b = s.named("Chat B").await;
+    let run = s.turn(b, "go").await;
+    s.asked(&run, "Chat A").await;
+    run.answer("asked");
+
+    let Run { events, finish, .. } = s.next_run().await;
+    events
+        .send(ExecutionEvent::TextDelta("private segment".into()))
+        .unwrap();
+    let steer = SteerInput {
+        id: Uuid::new_v4(),
+        prompt: "private steer".into(),
+        attachments: vec![],
+        skills: vec![],
+    };
+    events.send(ExecutionEvent::InputAccepted(steer)).unwrap();
+    drop(events);
+    finish.send(Err("failed".into())).unwrap();
+    s.next_run().await.answer("ok");
+    s.finished(&[a, b]).await;
+
+    s.queue.resume(a);
+    s.next_run().await.answer("private retry");
+    let status = s.next_run().await;
+    assert_eq!(status.chat(), b);
+    assert!(status.request.prompt.contains("Other messages joined"));
+    assert!(!status.request.prompt.contains("private"));
+    status.answer("ok");
+}
+
+#[tokio::test]
 async fn an_answer_is_dropped_for_an_archived_asker_or_with_the_tools_off() {
     let mut s = setup(true).await;
     s.named("Chat A").await;

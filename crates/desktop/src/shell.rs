@@ -24,7 +24,7 @@ use polish::*;
 pub(crate) use run_blocks::RunBlock;
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::Arc,
     time::Duration,
@@ -376,6 +376,8 @@ pub struct ChatsView {
     pub(crate) chats: Vec<Chat>,
     pub(crate) projects: Vec<Project>,
     pub(crate) states: HashMap<Uuid, ChatViewState>,
+    /// Ask cards survive turns and can arrive before the chat is opened.
+    pub(crate) offers: HashMap<Uuid, VecDeque<PendingInteraction>>,
     /// What a turn is doing in a chat with no view state, such as a linked chat nobody has
     /// opened: its activity, and the request it waits on, kept for when it is opened.
     pub(crate) background: HashMap<Uuid, BackgroundTurn>,
@@ -737,6 +739,7 @@ impl ChatsView {
             chats,
             projects,
             states: HashMap::new(),
+            offers: HashMap::new(),
             background: HashMap::new(),
             parents: HashMap::new(),
             origins: HashMap::new(),
@@ -1696,6 +1699,11 @@ impl ChatsView {
                 }
             }
             UiEvent::Deleted(id) => {
+                if let Some(cards) = self.offers.remove(&id) {
+                    for card in cards {
+                        self.resolve_offer(id, card.request.id, false);
+                    }
+                }
                 self.background.remove(&id);
                 self.schedule_ui.chats.remove(&id);
                 // The link rows cascade; a deleted parent's children become ordinary chats.
@@ -1892,6 +1900,21 @@ impl ChatsView {
             self.refresh_project_activity();
         }
         let id = conversation_chat(&event);
+        if let ConversationEvent::Interaction { interaction, .. } = &event
+            && interaction.deferred
+            && AppApprovals::owns(&interaction.id)
+        {
+            self.offers
+                .entry(id)
+                .or_default()
+                .push_back(PendingInteraction {
+                    request: interaction.clone(),
+                    editors: vec![],
+                    answers: BTreeMap::new(),
+                    details: false,
+                });
+            return;
+        }
         let Some(state) = self.states.get_mut(&id) else {
             return;
         };
@@ -2518,6 +2541,39 @@ impl ChatsView {
         cx.notify();
     }
 
+    pub(crate) fn visible_request(&mut self, id: Uuid) -> Option<&mut PendingInteraction> {
+        self.states
+            .get_mut(&id)?
+            .pending
+            .as_mut()
+            .or_else(|| self.offers.get_mut(&id)?.front_mut())
+    }
+
+    pub(crate) fn answer_offer(&mut self, id: Uuid, card: &str, approved: bool) {
+        let Some(offers) = self.offers.get_mut(&id) else {
+            return;
+        };
+        let Some(offer) = offers.pop_front_if(|p| p.request.id == card) else {
+            return;
+        };
+        if offers.is_empty() {
+            self.offers.remove(&id);
+        }
+        self.resolve_offer(id, offer.request.id, approved);
+    }
+
+    fn resolve_offer(&self, chat: Uuid, id: String, approved: bool) {
+        if let Some(app) = &self.services.app_approvals {
+            let _runtime = self.services.runtime.enter();
+            let response = InteractionResponse {
+                id,
+                approved,
+                answers: Default::default(),
+            };
+            app.answer(chat, &response);
+        }
+    }
+
     pub(crate) fn respond(&mut self, id: Uuid, approved: bool, cx: &mut Context<Self>) {
         if self
             .states
@@ -2589,32 +2645,6 @@ impl ChatsView {
     /// Send the chosen answers to a deferred question as the next message, or dismiss it.
     fn answer_deferred(&mut self, id: Uuid, send: bool, cx: &mut Context<Self>) {
         self.focus_composer = true;
-        // The app's own cards are answered to the app, not sent to the provider.
-        if let Some(card) = self
-            .states
-            .get(&id)
-            .and_then(|s| s.pending.as_ref())
-            .map(|p| p.request.id.clone())
-            .filter(|card| AppApprovals::owns(card))
-        {
-            if let Some(approvals) = self.services.app_approvals.clone() {
-                self.services.runtime.spawn(async move {
-                    approvals.answer(
-                        id,
-                        &InteractionResponse {
-                            id: card,
-                            approved: send,
-                            answers: Default::default(),
-                        },
-                    );
-                });
-            }
-            if let Some(state) = self.states.get_mut(&id) {
-                dismiss_deferred(state);
-            }
-            cx.notify();
-            return;
-        }
         if send {
             let Some(pending) = self.states.get(&id).and_then(|s| s.pending.as_ref()) else {
                 return;

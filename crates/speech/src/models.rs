@@ -156,7 +156,8 @@ impl SpeechModelStore for ModelStore {
     fn install(&self, id: &str, progress: &dyn Fn(u64, u64)) -> Result<(), ModelError> {
         let spec = self.spec(id)?.clone();
         let _guard = self.installing.try_lock().map_err(|_| ModelError::Busy)?;
-        fs::create_dir_all(&self.root).map_err(|e| failed(format!("Could not prepare storage: {e}")))?;
+        fs::create_dir_all(&self.root)
+            .map_err(|e| failed(format!("Could not prepare storage: {e}")))?;
         // Earlier attempts that were cut off leave only staging directories behind.
         clear_staging(&self.root);
         let staging = self.root.join(format!(".staging-{}", std::process::id()));
@@ -194,15 +195,19 @@ impl ModelStore {
         progress: &dyn Fn(u64, u64),
     ) -> Result<(), ModelError> {
         let extract = staging.join("extract");
-        fs::create_dir_all(&extract).map_err(|e| failed(format!("Could not prepare storage: {e}")))?;
+        fs::create_dir_all(&extract)
+            .map_err(|e| failed(format!("Could not prepare storage: {e}")))?;
         let archive = staging.join("model.tar.bz2");
         self.fetcher
             .fetch(&spec.url, &archive, &|done| progress(done, spec.size_bytes))
             .map_err(failed)?;
-        if sha256_of(&archive).map_err(|e| failed(format!("The download could not be read: {e}")))?
+        if sha256_of(&archive)
+            .map_err(|e| failed(format!("The download could not be read: {e}")))?
             != spec.sha256
         {
-            return Err(failed("The download did not match its expected checksum and was discarded."));
+            return Err(failed(
+                "The download did not match its expected checksum and was discarded.",
+            ));
         }
         check_archive_listing(&archive, &spec.id)?;
         let status = Command::new("/usr/bin/tar")
@@ -217,19 +222,24 @@ impl ModelStore {
             .status()
             .map_err(|e| failed(format!("The archive could not be opened: {e}")))?;
         if !status.success() {
-            return Err(failed("The archive could not be unpacked and was discarded."));
+            return Err(failed(
+                "The archive could not be unpacked and was discarded.",
+            ));
         }
         let unpacked = extract.join(&spec.id);
         reject_links(&unpacked)?;
         if !has_assets(&unpacked) {
-            return Err(failed("The download is missing required model files and was discarded."));
+            return Err(failed(
+                "The download is missing required model files and was discarded.",
+            ));
         }
         // Publish by renaming, so a working install is only replaced by a complete one.
         let target = self.model_path(&spec.id);
         let backup = staging.join("previous");
         let replaced = target.exists();
         if replaced {
-            fs::rename(&target, &backup).map_err(|e| failed(format!("The old copy could not be replaced: {e}")))?;
+            fs::rename(&target, &backup)
+                .map_err(|e| failed(format!("The old copy could not be replaced: {e}")))?;
         }
         if let Err(e) = fs::rename(&unpacked, &target) {
             if replaced {
@@ -270,7 +280,9 @@ fn check_archive_listing(archive: &Path, id: &str) -> Result<(), ModelError> {
         .output()
         .map_err(|e| failed(format!("The archive could not be opened: {e}")))?;
     if !output.status.success() {
-        return Err(failed("The download is not a readable archive and was discarded."));
+        return Err(failed(
+            "The download is not a readable archive and was discarded.",
+        ));
     }
     let listing = String::from_utf8(output.stdout)
         .map_err(|_| failed("The archive has unreadable file names and was discarded."))?;
@@ -313,7 +325,8 @@ fn parse_listing_line(line: &str) -> Option<(char, &str)> {
 
 /// After unpacking, nothing but plain files and directories may exist.
 fn reject_links(dir: &Path) -> Result<(), ModelError> {
-    let entries = fs::read_dir(dir).map_err(|_| failed("The download did not contain the model and was discarded."))?;
+    let entries = fs::read_dir(dir)
+        .map_err(|_| failed("The download did not contain the model and was discarded."))?;
     for entry in entries {
         let entry = entry.map_err(|e| failed(e.to_string()))?;
         let kind = entry.file_type().map_err(|e| failed(e.to_string()))?;
@@ -387,7 +400,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let requests = Arc::new(AtomicUsize::new(0));
         let spec_hash = archive.map_or("0".repeat(64), |(path, good)| {
-            if good { sha256_of(path).unwrap() } else { "f".repeat(64) }
+            if good {
+                sha256_of(path).unwrap()
+            } else {
+                "f".repeat(64)
+            }
         });
         let fixture = Fixture {
             archive: Mutex::new(archive.map(|(p, _)| p.to_owned())),
@@ -396,10 +413,20 @@ mod tests {
         let shared = Arc::new(Mutex::new(fixture.archive.lock().unwrap().clone()));
         let store = ModelStore::with_fetcher(
             dir.path(),
-            vec![ModelSpec { id: ID.into(), url: "https://example.invalid/m.tar.bz2".into(), sha256: spec_hash, size_bytes: 1 }],
+            vec![ModelSpec {
+                id: ID.into(),
+                url: "https://example.invalid/m.tar.bz2".into(),
+                sha256: spec_hash,
+                size_bytes: 1,
+            }],
             Box::new(fixture),
         );
-        Rig { dir, store, requests, archive: shared }
+        Rig {
+            dir,
+            store,
+            requests,
+            archive: shared,
+        }
     }
 
     fn scratch() -> tempfile::TempDir {
@@ -418,7 +445,11 @@ mod tests {
         assert_eq!(r.requests.load(Ordering::SeqCst), 1);
         assert!(r.store.directory(ID).is_some());
         // Staging is gone, and looking again or restarting asks for nothing.
-        assert!(!fs::read_dir(r.dir.path().join("speech-models")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with('.')));
+        assert!(
+            !fs::read_dir(r.dir.path().join("speech-models"))
+                .unwrap()
+                .any(|e| e.unwrap().file_name().to_string_lossy().starts_with('.'))
+        );
         assert_eq!(r.requests.load(Ordering::SeqCst), 1);
         r.store.remove(ID).unwrap();
         assert!(r.store.directory(ID).is_none());
@@ -442,21 +473,43 @@ mod tests {
                 vec![ModelSpec {
                     id: ID.into(),
                     url: "https://example.invalid/m".into(),
-                    sha256: if good_hash { sha256_of(archive).unwrap() } else { "e".repeat(64) },
+                    sha256: if good_hash {
+                        sha256_of(archive).unwrap()
+                    } else {
+                        "e".repeat(64)
+                    },
                     size_bytes: 1,
                 }],
-                Box::new(Fixture { archive: Mutex::new(Some(archive.to_owned())), requests: r.requests.clone() }),
+                Box::new(Fixture {
+                    archive: Mutex::new(Some(archive.to_owned())),
+                    requests: r.requests.clone(),
+                }),
             );
             store.install(ID, &|_, _| {})
         };
-        assert!(attempt(&good, false).unwrap_err().to_string().contains("checksum"));
+        assert!(
+            attempt(&good, false)
+                .unwrap_err()
+                .to_string()
+                .contains("checksum")
+        );
         let garbage = work.path().join("garbage.tar.bz2");
         fs::write(&garbage, b"not an archive").unwrap();
-        assert!(attempt(&garbage, true).unwrap_err().to_string().contains("archive"));
+        assert!(
+            attempt(&garbage, true)
+                .unwrap_err()
+                .to_string()
+                .contains("archive")
+        );
         let sparse = scratch();
         model_tree(sparse.path(), Some("model.onnx"));
         let missing = tar(work.path(), "missing.tar.bz2", sparse.path(), &[ID]);
-        assert!(attempt(&missing, true).unwrap_err().to_string().contains("missing"));
+        assert!(
+            attempt(&missing, true)
+                .unwrap_err()
+                .to_string()
+                .contains("missing")
+        );
         assert_eq!(fs::read_to_string(&marker).unwrap(), "installed");
         assert!(r.store.directory(ID).is_some());
         // A later good attempt replaces it completely.
@@ -491,9 +544,16 @@ mod tests {
         assert!(r.store.install(ID, &|_, _| {}).is_err());
         assert_eq!(r.requests.load(Ordering::SeqCst), 1);
         assert!(r.store.install(ID, &|_, _| {}).is_err());
-        assert_eq!(r.requests.load(Ordering::SeqCst), 2, "one request per deliberate attempt");
+        assert_eq!(
+            r.requests.load(Ordering::SeqCst),
+            2,
+            "one request per deliberate attempt"
+        );
         let _held = r.store.installing.lock().unwrap();
-        assert!(matches!(r.store.install(ID, &|_, _| {}), Err(ModelError::Busy)));
+        assert!(matches!(
+            r.store.install(ID, &|_, _| {}),
+            Err(ModelError::Busy)
+        ));
         assert_eq!(r.requests.load(Ordering::SeqCst), 2);
         assert!(r.store.install("unknown", &|_, _| {}).is_err());
     }
@@ -501,7 +561,10 @@ mod tests {
     #[test]
     fn listing_lines_parse_names_with_spaces_and_reject_odd_lines() {
         let line = "-rw-r--r--  0 user  staff  12 Sep 10 13:43 tiny-model/a file.txt";
-        assert_eq!(parse_listing_line(line), Some(('-', "tiny-model/a file.txt")));
+        assert_eq!(
+            parse_listing_line(line),
+            Some(('-', "tiny-model/a file.txt"))
+        );
         assert_eq!(parse_listing_line("garbage"), None);
     }
 }

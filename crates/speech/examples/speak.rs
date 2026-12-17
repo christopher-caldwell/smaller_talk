@@ -63,8 +63,17 @@ fn main() {
             first = Some(started.elapsed());
             println!("first audio after {:?}", first.unwrap());
         }
-        let done = matches!(event, EngineEvent::Finished { .. } | EngineEvent::Failed { .. });
-        if let EngineEvent::Progress { position, generated, generation_done, .. } = &event {
+        let done = matches!(
+            event,
+            EngineEvent::Finished { .. } | EngineEvent::Failed { .. }
+        );
+        if let EngineEvent::Progress {
+            position,
+            generated,
+            generation_done,
+            ..
+        } = &event
+        {
             println!("progress {position:.1}s of {generated:.1}s done={generation_done}");
         } else {
             println!("{event:?}");

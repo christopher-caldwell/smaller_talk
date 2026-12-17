@@ -60,7 +60,9 @@ extern "C" fn deliver(
         String::new()
     } else {
         // SAFETY: Swift passes a NUL-terminated string valid for the duration of this call.
-        unsafe { CStr::from_ptr(message) }.to_string_lossy().into_owned()
+        unsafe { CStr::from_ptr(message) }
+            .to_string_lossy()
+            .into_owned()
     };
     let event = match kind {
         1 => EngineEvent::Playing { session },

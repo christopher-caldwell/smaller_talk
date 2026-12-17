@@ -32,7 +32,10 @@ fn main() {
         libs.join("libsherpa-onnx-c-api.a").is_file(),
         "The speech libraries are missing. Run `just deps` first."
     );
-    println!("cargo:rerun-if-changed={}", sherpa.join(".pinned").display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        sherpa.join(".pinned").display()
+    );
 
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let swift = manifest.join("swift");

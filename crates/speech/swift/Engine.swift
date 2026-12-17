@@ -288,8 +288,10 @@ final class SpeechEngine {
         }
     }
 
+    /// Blocks until the model is released, so the caller may then delete its files. Call it
+    /// from a background thread.
     func unload() {
-        worker.async { self.kokoro = nil }
+        worker.sync { self.kokoro = nil }
     }
 
     // MARK: State (only on `control`)

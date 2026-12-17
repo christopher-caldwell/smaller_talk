@@ -111,7 +111,7 @@ impl ChatsView {
             self.open_settings(window, cx);
         }
         self.popup = None;
-        self.settings_section = settings::SettingsSection::Instructions;
+        self.select_settings_section(settings::SettingsSection::Instructions);
         self.instructions.scope = scope;
         self.instructions.read_only = false;
         self.instructions.preview = false;

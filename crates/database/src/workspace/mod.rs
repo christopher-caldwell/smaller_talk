@@ -468,6 +468,7 @@ pub(crate) async fn save_turn_record<'e>(
     let message = turn.user_message_id.to_string();
     let settings = encode(&turn.settings)?;
     let instructions = encode(&turn.instructions)?;
+    let completed = turn.completed_message_id.map(|id| id.to_string());
     let workspace = turn.workspace.to_string_lossy().into_owned();
     sqlx::query_file!(
         "src/workspace/sql/save_turn.sql",
@@ -478,7 +479,8 @@ pub(crate) async fn save_turn_record<'e>(
         workspace,
         turn.status,
         turn.error,
-        instructions
+        instructions,
+        completed
     )
     .execute(executor)
     .await

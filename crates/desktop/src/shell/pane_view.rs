@@ -466,6 +466,19 @@ impl ChatsView {
                     .child(queue),
             );
         }
+        // One shared player, above whichever pane has focus, outside the scrolling transcript.
+        if focused && let Some(player) = self.render_read_player(cx) {
+            detail = detail.child(
+                div()
+                    .flex_shrink_0()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .px(self.content_inset)
+                    .pt_2()
+                    .child(player),
+            );
+        }
         // Keep a compact composer available for queuing while an approval is pending.
         detail = detail.child(
             div()
@@ -568,6 +581,12 @@ impl ChatsView {
                 button("empty-new-chat", "+  New chat")
                     .on_click(cx.listener(|this, _, _, cx| this.new_chat(cx))),
             )
+            .when(focused, |view| {
+                view.children(
+                    self.render_read_player(cx)
+                        .map(|p| div().px_3().w_full().max_w(px(800.)).child(p)),
+                )
+            })
             .into_any_element()
     }
 

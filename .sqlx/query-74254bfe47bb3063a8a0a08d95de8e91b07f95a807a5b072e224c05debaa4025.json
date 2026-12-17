@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT completed_message_id AS \"message_id!: String\" FROM turns WHERE chat_id = ? AND completed_message_id IS NOT NULL\nUNION\nSELECT f.message_id FROM final_answers f JOIN messages m ON m.id = f.message_id WHERE m.chat_id = ?\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "message_id!: String",
+        "ordinal": 0,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "74254bfe47bb3063a8a0a08d95de8e91b07f95a807a5b072e224c05debaa4025"
+}

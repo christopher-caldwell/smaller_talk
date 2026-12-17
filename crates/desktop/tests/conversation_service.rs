@@ -124,9 +124,13 @@ async fn streamed_transcript_and_codex_binding_survive_restart_and_stay_per_chat
     assert!(streamed.contains("bold"));
     assert!(matches!(
         first_events.last(),
-        Some(ConversationEvent::AssistantMessage(message))
-            if message.body.contains("```rust") && message.role == MessageRole::Assistant
+        Some(ConversationEvent::ReplyCompleted { .. })
     ));
+    assert!(first_events.iter().any(|event| matches!(
+        event,
+        ConversationEvent::AssistantMessage(message)
+            if message.body.contains("```rust") && message.role == MessageRole::Assistant
+    )));
 
     let first_messages = chats
         .list_chats()
@@ -182,11 +186,11 @@ async fn streamed_transcript_and_codex_binding_survive_restart_and_stay_per_chat
         "continue after restart",
     )
     .await;
-    assert!(matches!(
-        follow_up.last(),
-        Some(ConversationEvent::AssistantMessage(message))
+    assert!(follow_up.iter().any(|event| matches!(
+        event,
+        ConversationEvent::AssistantMessage(message)
             if message.body == "Follow-up completed."
-    ));
+    )));
     {
         let requests = executor.requests.lock().expect("request list lock");
         assert_eq!(requests.len(), 2);

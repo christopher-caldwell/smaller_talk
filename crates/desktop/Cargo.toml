@@ -18,6 +18,7 @@ serde_json.workspace = true
 smaller-talk-application = { path = "../application" }
 smaller-talk-database = { path = "../database" }
 smaller-talk-infrastructure = { path = "../infrastructure" }
+smaller-talk-speech = { path = "../speech" }
 smaller-talk-domain = { path = "../domain" }
 tokio = { workspace = true, features = ["time"] }
 uuid.workspace = true

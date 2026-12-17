@@ -5,7 +5,8 @@
 application's changes, their notes, and pinned checksums live here.
 
 Run `just deps` or `python3 scripts/prepare_dependencies.py` to restore the sources.
-Python 3, `curl`, and `patch` are required. The setup script uses cached Cargo archives or
+Python 3, `curl`, and `patch` are required. On Apple silicon Macs it also restores the pinned
+sherpa-onnx static libraries for Read aloud into `vendor/sherpa-onnx` (see [Read aloud](../docs/read-aloud.md)). The setup script uses cached Cargo archives or
 downloads exact versions from crates.io, verifies archive SHA-256 checksums,
 applies these patches, and verifies the resulting source tree. It preserves the
 upstream licenses and copies the patch notes to each restored directory.

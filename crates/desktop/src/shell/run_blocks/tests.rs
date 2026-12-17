@@ -199,6 +199,7 @@ impl Harness {
                 mpsc::unbounded_channel().0,
             )),
             app_approvals: None,
+            speech: crate::shell::SpeechServices::unavailable(),
         };
         Self {
             runtime,

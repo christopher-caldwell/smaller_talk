@@ -382,6 +382,10 @@ fn main() -> anyhow::Result<()> {
         links: store.clone(),
         scheduler,
         app_approvals: Some(app_approvals),
+        speech: shell::SpeechServices {
+            models: Arc::new(smaller_talk_speech::ModelStore::new(&data_dir)),
+            engine: Arc::new(smaller_talk_speech::start_engine),
+        },
     };
     let app = gpui_platform::application().with_assets(theme::Icons);
     app.on_reopen(|cx| {

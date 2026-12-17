@@ -1,1 +1,1 @@
-INSERT INTO turns (id, chat_id, user_message_id, settings, workspace, status, error, instructions) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status = excluded.status, error = excluded.error;
+INSERT INTO turns (id, chat_id, user_message_id, settings, workspace, status, error, instructions, completed_message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status = excluded.status, error = excluded.error, completed_message_id = excluded.completed_message_id;

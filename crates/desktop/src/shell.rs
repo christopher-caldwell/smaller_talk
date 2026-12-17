@@ -17,12 +17,14 @@ use navigation_tools::ManagementView;
 mod pane_view;
 mod panes;
 mod polish;
+mod read_aloud;
 mod repository;
 mod rewriting;
 mod run_blocks;
 mod settings;
 mod skills;
 use polish::*;
+pub(crate) use read_aloud::SpeechServices;
 pub(crate) use run_blocks::RunBlock;
 
 use std::{
@@ -73,6 +75,7 @@ pub struct Services {
     pub links: Arc<dyn LinkStore>,
     pub scheduler: Arc<SchedulerService>,
     pub app_approvals: Option<Arc<AppApprovals>>,
+    pub speech: SpeechServices,
 }
 
 /// What the services report to the window.
@@ -136,6 +139,7 @@ fn conversation_chat(event: &ConversationEvent) -> Uuid {
         | ConversationEvent::Permissions { chat_id, .. }
         | ConversationEvent::Activity { chat_id, .. }
         | ConversationEvent::FinalAnswer { chat_id, .. }
+        | ConversationEvent::ReplyCompleted { chat_id, .. }
         | ConversationEvent::Interaction { chat_id, .. }
         | ConversationEvent::InteractionResolved { chat_id, .. }
         | ConversationEvent::Notice { chat_id, .. }
@@ -417,10 +421,11 @@ enum UiEvent {
     RepositoryDiff(u64, PathBuf, Result<FileDiff, String>),
     PullRequest(u64, Option<String>),
     RewriteSupport(Provider, u64, Result<(), String>),
-    DisplayLoaded(
-        Uuid,
-        Result<(Vec<FinalAnswer>, Vec<ResponseVariant>), String>,
-    ),
+    DisplayLoaded(Uuid, Result<rewriting::DisplayData, String>),
+    Speech(EngineEvent),
+    ModelProgress(u64, u64),
+    ModelInstalled(String, Result<(), String>),
+    ModelRemoved(String, Result<(), String>),
     Rewritten(Uuid, Uuid, Result<ResponseVariant, String>),
     Search(u64, Result<Vec<SearchHit>, String>),
     Started(Uuid, Draft, Result<Chat, String>),
@@ -485,10 +490,12 @@ pub struct ChatsView {
     pub(crate) popup: Option<Popup>,
     pub(crate) catalogs: HashMap<Provider, Result<ProviderCapabilities, String>>,
     rewriting: rewriting::RewriteUi,
+    read_aloud: read_aloud::ReadAloudUi,
     repository: repository::RepositoryUi,
     app_settings: AppSettings,
     settings_open: bool,
     settings_section: settings::SettingsSection,
+    settings_tabs_scroll: ScrollHandle,
     global_settings_save: settings::GlobalSettingsSave,
     settings_focus: Option<FocusHandle>,
     model_search: Entity<Composer>,
@@ -540,6 +547,7 @@ impl ChatsView {
     ) -> Self {
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let (persist, mut writes) = mpsc::unbounded_channel();
+        let read_aloud = read_aloud::ReadAloudUi::new(&services.speech, sender.clone(), cx);
         let storage = services.clone();
         let notices = sender.clone();
         services.runtime.spawn(async move {
@@ -792,10 +800,12 @@ impl ChatsView {
             skill_ui: Default::default(),
             catalogs: HashMap::new(),
             rewriting: Default::default(),
+            read_aloud,
             repository: Default::default(),
             app_settings,
             settings_open: false,
             settings_section: settings::SettingsSection::default(),
+            settings_tabs_scroll: ScrollHandle::new(),
             global_settings_save: settings::GlobalSettingsSave::default(),
             settings_focus: None,
             model_search: cx.new(Composer::new_single_line),
@@ -903,6 +913,12 @@ impl ChatsView {
                 }
             },
         )
+        .detach();
+        // Silence and release the speech engine as the app quits.
+        cx.on_app_quit(|this, _| {
+            this.read_aloud.shutdown();
+            async {}
+        })
         .detach();
         for provider in PROVIDERS {
             let editor = cx.new(Composer::new_single_line);
@@ -1545,6 +1561,18 @@ impl ChatsView {
                 }
             }
             UiEvent::DisplayLoaded(chat, result) => self.response_display_loaded(chat, result, cx),
+            UiEvent::Speech(event) => self.speech_event(event, cx),
+            UiEvent::ModelProgress(done, total) => {
+                if let read_aloud::Install::Running {
+                    done: d, total: t, ..
+                } = &mut self.read_aloud.install
+                {
+                    (*d, *t) = (done, total);
+                    cx.notify();
+                }
+            }
+            UiEvent::ModelInstalled(id, result) => self.model_installed(id, result, cx),
+            UiEvent::ModelRemoved(id, result) => self.model_removed(id, result, cx),
             UiEvent::Rewritten(chat, message, result) => {
                 self.rewrite_result(chat, message, result, cx)
             }
@@ -1890,6 +1918,10 @@ impl ChatsView {
             ConversationEvent::SkillsChanged { .. }
             | ConversationEvent::CatalogUpdated { .. }
             | ConversationEvent::SteeringAvailable { .. } => return,
+            ConversationEvent::ReplyCompleted { message_id, .. } => {
+                self.rewriting.completed.insert(message_id);
+                return;
+            }
             ConversationEvent::FinalAnswer { answer, .. } => {
                 self.rewriting
                     .sources
@@ -3133,7 +3165,7 @@ impl Render for ChatsView {
                     if matches!(this.popup, Some(Popup::Settings(_))) {
                         this.dismiss_popup(window, cx);
                     }
-                    this.settings_section = settings::SettingsSection::Providers;
+                    this.select_settings_section(settings::SettingsSection::Providers);
                     cx.notify();
                 }
                 if matches!(this.popup, Some(Popup::Models | Popup::Skills)) || this.settings_open {
@@ -3199,4 +3231,28 @@ fn long_histories_render_on_demand_and_keep_the_reader_in_place(cx: &mut gpui::T
         list.logical_scroll_top().offset_in_item,
         anchor.offset_in_item
     );
+}
+
+#[gpui::test]
+fn settings_tabs_scroll_horizontally_in_one_row(cx: &mut gpui::TestAppContext) {
+    let mut harness = run_blocks::tests::Harness::new();
+    let (view, cx) = harness.open("First", cx);
+    let tabs = view.update_in(cx, |v, window, cx| {
+        v.open_settings(window, cx);
+        v.settings_tabs_scroll.clone()
+    });
+    cx.run_until_parked();
+    let first = tabs.bounds_for_item(0).unwrap();
+    let last = tabs
+        .bounds_for_item(settings::SettingsSection::ReadAloud as usize)
+        .unwrap();
+    assert_eq!(first.top(), last.top());
+    assert!(last.right() > tabs.bounds().right());
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: tabs.bounds().center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(-tabs.max_offset().x, px(0.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert!(last.right() + tabs.offset().x <= tabs.bounds().right());
 }

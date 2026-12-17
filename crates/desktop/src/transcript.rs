@@ -578,6 +578,7 @@ impl ChatsView {
                                 );
                             })),
                     )
+                    .children(self.render_read_aloud_button(chat, message_id, cx))
                     .child(self.render_rewrite_controls(chat, message_id, cx)),
             );
         }

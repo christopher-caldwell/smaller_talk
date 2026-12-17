@@ -7,6 +7,8 @@ mod workspace;
 pub use workspace::*;
 mod settings;
 pub use settings::*;
+mod speech;
+pub use speech::*;
 mod repository;
 pub use repository::*;
 mod instructions;

@@ -360,6 +360,8 @@ pub struct TurnRecord {
     pub workspace: PathBuf,
     pub status: String,
     pub error: Option<String>,
+    /// The last assistant message of a successful turn; set only when the turn completes.
+    pub completed_message_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug)]

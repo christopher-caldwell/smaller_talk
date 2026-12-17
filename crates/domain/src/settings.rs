@@ -45,6 +45,8 @@ pub struct AppSettings {
     /// The opt-in scheduled tasks: saved prompts the app runs as new chats on a cadence.
     /// Off by default; when off, no scheduler timer runs.
     pub scheduled_tasks_enabled: bool,
+    /// Read aloud: the installed local model, voice and pronunciations.
+    pub read_aloud: crate::ReadAloudSettings,
 }
 impl AppSettings {
     pub fn validate(&self) -> Result<(), AppSettingsValidationError> {
@@ -52,6 +54,8 @@ impl AppSettings {
             Err(AppSettingsValidationError::InvalidInstructions)
         } else if self.automatic_shortening && self.rewrite_model.is_none() {
             Err(AppSettingsValidationError::RewriteModelRequired)
+        } else if !self.read_aloud.is_valid() {
+            Err(AppSettingsValidationError::InvalidReadAloud)
         } else {
             Ok(())
         }
@@ -71,6 +75,7 @@ impl AppSettings {
 pub enum AppSettingsValidationError {
     InvalidInstructions,
     RewriteModelRequired,
+    InvalidReadAloud,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

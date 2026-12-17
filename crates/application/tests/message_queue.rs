@@ -136,6 +136,7 @@ async fn retry_after_restart_finds_original_input_before_accepted_steering() {
         workspace: s._temp.path().into(),
         status: "running".into(),
         error: None,
+        completed_message_id: None,
     })
     .await
     .unwrap();

@@ -5350,6 +5350,7 @@ dependencies = [
  "smaller-talk-database",
  "smaller-talk-domain",
  "smaller-talk-infrastructure",
+ "smaller-talk-speech",
  "sqlx",
  "syntect",
  "taffy",
@@ -5390,6 +5391,19 @@ dependencies = [
  "uuid",
  "vt100",
  "yaml-rust",
+]
+
+[[package]]
+name = "smaller-talk-speech"
+version = "0.1.0"
+dependencies = [
+ "pulldown-cmark",
+ "serde_json",
+ "sha2",
+ "smaller-talk-application",
+ "smaller-talk-domain",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]

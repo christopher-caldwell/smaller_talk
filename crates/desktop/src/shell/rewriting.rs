@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) type DisplayData = (Vec<FinalAnswer>, Vec<ResponseVariant>, Vec<Uuid>);
+
 #[derive(Default)]
 struct Shortened {
     text: String,
@@ -9,6 +11,8 @@ struct Shortened {
 #[derive(Default)]
 pub(super) struct RewriteUi {
     pub sources: HashMap<Uuid, String>,
+    /// Assistant messages that ended a successful turn, the only replies Read aloud accepts.
+    pub completed: std::collections::HashSet<Uuid>,
     variants: HashMap<Uuid, Shortened>,
     pending: std::collections::HashSet<Uuid>,
     errors: HashMap<Uuid, String>,
@@ -22,6 +26,7 @@ impl ChatsView {
         for message in messages {
             self.origins.remove(&message.id);
             self.rewriting.sources.remove(&message.id);
+            self.rewriting.completed.remove(&message.id);
             self.rewriting.variants.remove(&message.id);
             self.rewriting.errors.remove(&message.id);
         }
@@ -34,6 +39,10 @@ impl ChatsView {
                 Ok((
                     store.final_answers(chat).await.map_err(|e| e.to_string())?,
                     store.variants(chat).await.map_err(|e| e.to_string())?,
+                    store
+                        .completed_replies(chat)
+                        .await
+                        .map_err(|e| e.to_string())?,
                 ))
             }
             .await;
@@ -43,14 +52,15 @@ impl ChatsView {
     pub(super) fn response_display_loaded(
         &mut self,
         chat: Uuid,
-        result: Result<(Vec<FinalAnswer>, Vec<ResponseVariant>), String>,
+        result: Result<DisplayData, String>,
         cx: &mut Context<Self>,
     ) {
         if !self.states.get(&chat).is_some_and(|s| s.loaded) {
             return;
         }
         match result {
-            Ok((sources, variants)) => {
+            Ok((sources, variants, completed)) => {
+                self.rewriting.completed.extend(completed);
                 for source in sources {
                     self.rewriting
                         .sources
@@ -83,6 +93,20 @@ impl ChatsView {
                 .rewrite_model
                 .as_ref()
                 .is_some_and(|s| s.provider == v.provider && s.model.as_ref() == Some(&v.model))
+    }
+    /// Show a shortened version of a saved final answer, as a click on Show shortened does.
+    #[cfg(test)]
+    pub(super) fn show_shortened_for_test(&mut self, message: &Message, text: &str) {
+        self.rewriting
+            .sources
+            .insert(message.id, message.body.clone());
+        self.rewriting.variants.insert(
+            message.id,
+            Shortened {
+                text: text.into(),
+                showing: true,
+            },
+        );
     }
     pub(crate) fn showing_shortened(&self, message: Uuid) -> bool {
         self.rewriting

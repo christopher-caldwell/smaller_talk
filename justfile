@@ -45,14 +45,16 @@ dmg: build
 
 # Launch the desktop app in debug mode.
 run: deps
+    cargo build --locked -p smaller-talk-speech-helper
     cargo run --locked -p smaller-talk-desktop
 
 # Restart the app on source changes (install with cargo install cargo-watch --locked).
 dev: deps
-    cargo watch -w crates -w Cargo.toml -w Cargo.lock -w .sqlx -x 'run --locked -p smaller-talk-desktop'
+    cargo watch -w crates -w Cargo.toml -w Cargo.lock -w .sqlx -x 'build --locked -p smaller-talk-speech-helper' -x 'run --locked -p smaller-talk-desktop'
 
 # Launch the optimized desktop app.
 run-release: deps
+    cargo build --release --locked -p smaller-talk-speech-helper
     cargo run --release --locked -p smaller-talk-desktop
 
 # Create the local SQLite database file.

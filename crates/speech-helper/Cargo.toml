@@ -1,0 +1,20 @@
+[package]
+name = "smaller-talk-speech-helper"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[dependencies]
+smaller-talk-application = { path = "../application" }
+smaller-talk-domain = { path = "../domain" }
+pulldown-cmark = "0.13"
+serde_json.workspace = true
+smaller-talk-speech = { path = "../speech" }
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+loqui-g2p = "=0.4.0"
+
+[dev-dependencies]
+uuid.workspace = true

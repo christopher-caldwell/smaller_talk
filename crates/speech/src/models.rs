@@ -27,7 +27,7 @@ pub trait Fetcher: Send + Sync {
     fn fetch(&self, url: &str, destination: &Path, progress: &dyn Fn(u64)) -> Result<(), String>;
 }
 
-/// Streams with the system `curl` over HTTPS only, so the app carries no HTTP stack for one call.
+/// Stream the speech downloads over HTTPS only.
 pub struct CurlFetcher;
 impl Fetcher for CurlFetcher {
     fn fetch(&self, url: &str, destination: &Path, progress: &dyn Fn(u64)) -> Result<(), String> {
@@ -36,6 +36,15 @@ impl Fetcher for CurlFetcher {
         }
         let mut child = Command::new("/usr/bin/curl")
             .args([
+                "--disable",
+                "--max-filesize",
+                if url.ends_with(".minisig") {
+                    "16384"
+                } else if url.ends_with(".gz") {
+                    "134217728"
+                } else {
+                    "536870912"
+                },
                 "--fail",
                 "--silent",
                 "--show-error",

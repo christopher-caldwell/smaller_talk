@@ -1,30 +1,23 @@
-//! Read aloud adapters: the in-process speech engine and the local model store.
+//! The desktop side of Read Aloud. Only the helper links the native speech engine.
 mod models;
 pub use models::{CurlFetcher, Fetcher, ModelSpec, ModelStore};
 
-use smaller_talk_application::{EngineEvent, SpeechEngine};
-use std::sync::Arc;
+use serde::{Deserialize, Serialize};
+use smaller_talk_application::{PreviewRequest, ReadRequest};
 
-mod code_blocks;
-#[cfg(speech_native)]
-mod native;
-#[cfg(speech_native)]
-mod phonemes;
-#[cfg(speech_native)]
-pub use native::prepared_text;
-
-/// Create the engine. It loads no model and opens no audio until a reading or preview starts.
-/// `sink` receives every report, from a thread of the engine's own.
-#[cfg(speech_native)]
-pub fn start_engine(
-    sink: Box<dyn Fn(EngineEvent) + Send + Sync>,
-) -> Result<Arc<dyn SpeechEngine>, String> {
-    Ok(native::NativeEngine::new(sink))
+/// One JSON line per command on the helper's private stdin. Stdout carries EngineEvent lines.
+#[derive(Serialize, Deserialize)]
+pub enum Command {
+    Read(ReadRequest),
+    Pause(u64),
+    Resume(u64),
+    Seek(u64, f64),
+    Stop(u64),
+    Preview(PreviewRequest),
+    StopPreview(u64),
 }
 
-#[cfg(not(speech_native))]
-pub fn start_engine(
-    _sink: Box<dyn Fn(EngineEvent) + Send + Sync>,
-) -> Result<Arc<dyn SpeechEngine>, String> {
-    Err("Read aloud needs an Apple silicon Mac.".into())
-}
+mod client;
+mod pack;
+pub use client::start_engine;
+pub use pack::{Helper, RELEASE_KEY, SpeechPack};

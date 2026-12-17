@@ -151,6 +151,14 @@ impl ChatsView {
             && !self.displayed_response(found).0.trim().is_empty()
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn read_aloud_enabled(&self) -> bool {
+        !self.read_aloud.removing
+            && self
+                .read_voice(&self.settings_for_edit().read_aloud)
+                .is_some()
+    }
+
     /// Everything needed to speak, or None until a model is chosen and installed.
     fn read_voice(&self, settings: &ReadAloudSettings) -> Option<Voice> {
         let model = settings.model.as_deref()?;
@@ -191,8 +199,9 @@ impl ChatsView {
         let settings = self.settings_for_edit().read_aloud;
         let Some(voice) = self.read_voice(&settings) else {
             // No usable model: point to Settings. Nothing is downloaded or left waiting.
-            self.read_aloud.feedback =
-                Some("Choose and install a speech model, then click Read aloud again.".into());
+            self.read_aloud.feedback = Some(
+                "Enable Read Aloud or select an installed voice model, then try again.".into(),
+            );
             self.open_settings(window, cx);
             self.select_settings_section(settings::SettingsSection::ReadAloud);
             return;
@@ -526,6 +535,7 @@ impl ChatsView {
         self.read_aloud.removing = false;
         match result {
             Ok(()) => {
+                self.read_aloud.install = Install::Idle;
                 let mut next = self.settings_for_edit();
                 if next.read_aloud.model.as_deref() == Some(id.as_str()) {
                     next.read_aloud.model = None;
@@ -663,13 +673,22 @@ impl ChatsView {
         for model in &SPEECH_MODELS {
             let installed = self.services.speech.models.directory(model.id).is_some();
             let id = model.id;
+            let partial = !installed && self.services.speech.models.has_files(id);
             let state = match &self.read_aloud.install {
                 Install::Running {
                     id: running,
                     done,
                     total,
                 } if running == id => {
-                    format!("Downloading… {} of {}", mebibytes(*done), mebibytes(*total))
+                    if *total == 0 {
+                        format!("Downloading speech engine… {}", mebibytes(*done))
+                    } else {
+                        format!(
+                            "Downloading model… {} of {}",
+                            mebibytes(*done),
+                            mebibytes(*total)
+                        )
+                    }
                 }
                 Install::Failed {
                     id: failed,
@@ -678,44 +697,49 @@ impl ChatsView {
                     format!("Download failed: {message}")
                 }
                 _ if installed => "Installed".to_owned(),
-                _ => format!("Not installed · {} download", mebibytes(model.size_bytes)),
+                _ if partial => "Setup incomplete · Resume to reuse existing files".to_owned(),
+                _ => "Not installed".to_owned(),
             };
             let mut actions = row().flex_shrink_0();
             if installed {
-                actions = actions
-                    .child(self.choice_button(
-                        element_id("read-model-use", id),
-                        read.model.as_deref() == Some(id),
-                        if read.model.as_deref() == Some(id) {
-                            "Selected"
+                actions = actions.child(self.choice_button(
+                    element_id("read-model-use", id),
+                    read.model.as_deref() == Some(id),
+                    if read.model.as_deref() == Some(id) {
+                        "Selected"
+                    } else {
+                        "Use"
+                    },
+                    cx,
+                    move |this, cx| {
+                        let mut next = this.settings_for_edit();
+                        next.read_aloud.model = Some(id.into());
+                        this.save_global(next, cx);
+                    },
+                ));
+            }
+            if installed || partial {
+                actions = actions.child(
+                    compact_button(element_id("read-model-remove", id), "Remove Read Aloud")
+                        .when(in_use, |b| b.opacity(0.4))
+                        .tooltip(hint(if in_use {
+                            "Stop reading and previews before removing the model"
                         } else {
-                            "Use"
-                        },
-                        cx,
-                        move |this, cx| {
-                            let mut next = this.settings_for_edit();
-                            next.read_aloud.model = Some(id.into());
-                            this.save_global(next, cx);
-                        },
-                    ))
-                    .child(
-                        compact_button(element_id("read-model-remove", id), "Remove")
-                            .when(in_use, |b| b.opacity(0.4))
-                            .tooltip(hint(if in_use {
-                                "Stop reading and previews before removing the model"
-                            } else {
-                                "Delete the downloaded model from this Mac"
-                            }))
-                            .on_click(cx.listener(move |this, _, _, cx| this.remove_model(id, cx))),
-                    );
-            } else {
+                            "Delete the downloaded engine and model from this Mac"
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| this.remove_model(id, cx))),
+                );
+            }
+            if !installed {
                 actions = actions.child(
                     compact_button(
                         element_id("read-model-download", id),
                         if matches!(self.read_aloud.install, Install::Failed { .. }) {
                             "Retry download"
+                        } else if partial {
+                            "Resume setup"
                         } else {
-                            "Download"
+                            "Enable Read Aloud"
                         },
                     )
                     .when(busy, |b| b.opacity(0.4))
@@ -941,7 +965,7 @@ impl ChatsView {
             .when_some(self.read_aloud.unavailable.clone(), |d, reason| d.child(caption(reason)))
             .child(models)
             .child(caption(format!(
-                "Read aloud speaks completed replies on this Mac, offline. Kokoro 82M is a one-time download of {} from github.com/k2-fsa/sherpa-onnx, stored in Smaller Talk's data folder. Nothing is downloaded until you click Download, and it never reads a reply on its own.",
+                "Enabling Read Aloud downloads the signed speech engine (about 18 MiB) and Kokoro voices ({}) from GitHub. Existing voices are reused. Playback runs offline on this Mac only when you ask.",
                 mebibytes(size)
             )))
             .child(voice)

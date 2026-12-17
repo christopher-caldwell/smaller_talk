@@ -9,12 +9,16 @@ use std::{cell::Cell, rc::Rc};
 
 pub type EngineSink = Box<dyn Fn(EngineEvent) + Send + Sync>;
 
+/// Creates the engine, given where to send its reports.
+pub type EngineFactory =
+    Arc<dyn Fn(EngineSink) -> Result<Arc<dyn SpeechEngine>, String> + Send + Sync>;
+
 /// The speech capabilities, composed at startup.
 #[derive(Clone)]
 pub struct SpeechServices {
     pub models: Arc<dyn SpeechModelStore>,
     /// Creates the engine, given where to send its reports. It loads nothing until used.
-    pub engine: Arc<dyn Fn(EngineSink) -> Result<Arc<dyn SpeechEngine>, String> + Send + Sync>,
+    pub engine: EngineFactory,
 }
 
 impl SpeechServices {

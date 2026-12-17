@@ -12,9 +12,14 @@ Choose **Set Up** to create your local database. Use **Smaller Talk → Check fo
 
 ## Publish a release
 
-On an Apple Silicon Mac with the [local build tools](#local-setup), run `just dmg`. Test the resulting `target/Smaller-Talk-<version>-macos-arm64.dmg` before publishing. To test independently, launch the copied app’s `Contents/MacOS/Smaller Talk` executable with `SMALLER_TALK_DATA_DIR` set to an empty temporary directory.
+**Only pushing a version tag such as `v0.1.2` starts the [release workflow](.github/workflows/release.yml).** Merging a PR or pushing to `main` alone does not publish an update. This lets several changes ship together under one version.
 
-The version comes from `[workspace.package]` in `Cargo.toml`. When bumping it, refresh and commit `Cargo.lock` too. Push a matching `vMAJOR.MINOR.PATCH` tag on the release commit to trigger the [release workflow](.github/workflows/release.yml). The workflow builds the DMG and the separate speech helper on macOS ARM64. It signs both, verifies them against `release.pub`, then publishes the DMG, compressed speech helper and two Minisign signatures together. The speech signature covers the decompressed executable. The app requires a matching signed version for each download.
+1. Choose a new `MAJOR.MINOR.PATCH` version. Set `version` under `[workspace.package]` in `Cargo.toml`. Run `just deps` and `cargo metadata --format-version 1 > /dev/null` to refresh `Cargo.lock`, then commit both files. The app, speech helper and signatures must agree on the version.
+2. On an Apple Silicon Mac with the [local build tools](#local-setup), run `just dmg` and test `target/Smaller-Talk-<version>-macos-arm64.dmg`. To isolate the test, launch the copied app’s `Contents/MacOS/Smaller Talk` executable with `SMALLER_TALK_DATA_DIR` set to an empty temporary directory.
+3. Once the changes are on `main`, tag the exact release commit with the version prefixed by `v`. For example, if you have checked out the release commit for `0.1.2`, run `git tag v0.1.2` and then `git push origin refs/tags/v0.1.2`.
+4. Check the [workflow run](https://github.com/christopher-caldwell/smaller_talk/actions/workflows/release.yml) and confirm [GitHub Releases](https://github.com/christopher-caldwell/smaller_talk/releases) lists the DMG, compressed speech helper and two Minisign signatures. From an older installed version, use **Smaller Talk → Check for Updates…** to verify discovery.
+
+GitHub Actions builds both components on macOS ARM64, signs them and verifies them against `release.pub` before publishing. The speech signature covers the decompressed executable. Users approve installation from the app.
 
 The GitHub Actions secret `SMALLER_TALK_SIGNING_KEY` holds the complete unencrypted Minisign private key file corresponding to the public key in `release.pub`. Keep a secure backup outside the repository. Changing this key without a transition breaks updates for existing installations. To check a local build with the same signing script, run `bash scripts/sign_release.sh <version> <private-key-path>` after `just dmg` with Minisign installed.
 

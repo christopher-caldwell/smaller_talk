@@ -560,7 +560,11 @@ impl CodexAdapter {
                 {
                     continue;
                 }
-                let interaction = read_interaction(stdin, &value, linked_server.as_deref()).await?;
+                let Some(interaction) =
+                    read_interaction(stdin, &value, linked_server.as_deref(), &events).await?
+                else {
+                    continue;
+                };
                 interactions.push_back((interaction, value));
                 if interactions.len() == 1 {
                     crate::approvals::show_interaction(
@@ -1152,7 +1156,8 @@ async fn read_interaction(
     stdin: &mut ChildStdin,
     request: &Value,
     linked_server: Option<&str>,
-) -> Result<Interaction, ExecutionError> {
+    events: &mpsc::UnboundedSender<ExecutionEvent>,
+) -> Result<Option<Interaction>, ExecutionError> {
     let method = request["method"].as_str().unwrap_or_default();
     let params = &request["params"];
     let id = request["id"].to_string();
@@ -1190,11 +1195,29 @@ async fn read_interaction(
             InteractionKind::Approval(presentation)
         }
         "mcpServer/elicitation/request" => {
-            write_message(stdin, &json!({ "id": request["id"], "error": { "code": -32601, "message": "Smaller Talk can only answer tool approvals from MCP servers" } })).await?;
-            return Err(ExecutionError::new(format!(
-                "Codex relayed a request for input from the MCP server {}, which Smaller Talk cannot answer yet.",
-                params["serverName"]
-            )));
+            let elicitation = crate::elicitation::Elicitation {
+                server: &params["serverName"],
+                message: &params["message"],
+                mode: &params["mode"],
+                url: &params["url"],
+                elicitation_id: &params["elicitationId"],
+                schema: &params["requestedSchema"],
+                property_order: &Value::Null,
+            };
+            return match crate::elicitation::interaction(id, &elicitation) {
+                Ok(interaction) => Ok(Some(interaction)),
+                Err(reason) => {
+                    write_message(
+                        stdin,
+                        &json!({ "id": request["id"], "result": crate::elicitation::cancel() }),
+                    )
+                    .await?;
+                    let _ = events.send(ExecutionEvent::Notice(format!(
+                        "Smaller Talk cancelled a request from an MCP server: {reason}."
+                    )));
+                    Ok(None)
+                }
+            };
         }
         _ => {
             write_message(stdin, &json!({ "id": request["id"], "error": { "code": -32601, "message": "Smaller Talk does not support this interaction" } })).await?;
@@ -1206,7 +1229,7 @@ async fn read_interaction(
     if matches!(&kind, InteractionKind::Questions(questions) if questions.is_empty()) {
         return Err(ExecutionError::new("Codex sent an empty question request"));
     }
-    Ok(Interaction {
+    Ok(Some(Interaction {
         id,
         title: if matches!(kind, InteractionKind::Questions(_)) {
             "A question from Codex"
@@ -1216,7 +1239,7 @@ async fn read_interaction(
         .into(),
         kind,
         deferred: false,
-    })
+    }))
 }
 
 async fn write_interaction_response(
@@ -1229,6 +1252,11 @@ async fn write_interaction_response(
     let params = &request["params"];
     let transcript_answer = interaction.answered_questions(&answer);
     let result = match method {
+        "mcpServer/elicitation/request"
+            if crate::elicitation::is_elicitation(&interaction.kind) =>
+        {
+            crate::elicitation::reply(&answer)
+        }
         "item/tool/requestUserInput" => {
             let answers: serde_json::Map<String, Value> = answer
                 .answers

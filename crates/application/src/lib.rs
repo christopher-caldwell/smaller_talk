@@ -213,6 +213,8 @@ pub enum ExecutionEvent {
     Activity(Activity),
     Interaction(Interaction),
     InteractionResolved(String),
+    /// A short note for the user about something the provider asked that was not shown.
+    Notice(String),
     /// The provider changed its step-by-step list.
     PlanChanged(PlanChange),
     /// Something happened to work the agent handed to another agent.
@@ -350,6 +352,10 @@ pub enum ConversationEvent {
     InteractionResolved {
         chat_id: Uuid,
         id: String,
+    },
+    Notice {
+        chat_id: Uuid,
+        text: String,
     },
     /// The chat's list after a change, already saved.
     Plan {
@@ -1433,6 +1439,9 @@ impl ConversationService {
                             delegations: delegations.clone(),
                         });
                     }
+                }
+                ExecutionEvent::Notice(text) => {
+                    let _ = output.send(ConversationEvent::Notice { chat_id, text });
                 }
                 ExecutionEvent::Interaction(interaction) => {
                     let _ = output.send(ConversationEvent::Interaction {

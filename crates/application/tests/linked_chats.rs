@@ -731,6 +731,7 @@ impl Setup {
                 id: card.id.clone(),
                 approved,
                 answers: Default::default(),
+                elicitation: None,
             },
         );
     }

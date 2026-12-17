@@ -97,6 +97,16 @@ impl DisplayQueries for SqliteChatStore {
             })
             .collect()
     }
+    async fn completed_replies(&self, chat: Uuid) -> Result<Vec<Uuid>, PersistenceError> {
+        let chat = chat.to_string();
+        sqlx::query_file_scalar!("src/settings/sql/completed_replies.sql", chat, chat)
+            .fetch_all(self.pool())
+            .await
+            .map_err(PersistenceError::new)?
+            .into_iter()
+            .map(|id| Uuid::parse_str(&id).map_err(PersistenceError::new))
+            .collect()
+    }
     async fn variants(&self, chat: Uuid) -> Result<Vec<ResponseVariant>, PersistenceError> {
         let chat = chat.to_string();
         sqlx::query_file_as!(VariantRow, "src/settings/sql/variants.sql", chat)

@@ -130,6 +130,7 @@ async fn archive_rechecks_queue_and_running_turn_and_failed_write_does_not_archi
         workspace: temp.path().into(),
         status: "running".into(),
         error: None,
+        completed_message_id: None,
         instructions: Default::default(),
     };
     db.save_turn(&turn).await.unwrap();

@@ -336,6 +336,11 @@ pub enum ConversationEvent {
         chat_id: Uuid,
         answer: FinalAnswer,
     },
+    /// A successful turn ended with this assistant message, and the fact is saved.
+    ReplyCompleted {
+        chat_id: Uuid,
+        message_id: Uuid,
+    },
     AssistantSnapshot {
         chat_id: Uuid,
         message_id: Uuid,
@@ -1061,6 +1066,7 @@ impl ConversationService {
             workspace: workspace.clone(),
             status: "running".into(),
             error: None,
+            completed_message_id: None,
         };
         let user_message = if let Some((_, starts)) = &self.instructions {
             starts
@@ -1492,6 +1498,7 @@ impl ConversationService {
         }
         let response_chars = response.chars().count();
         let final_answer = final_text.is_some();
+        let mut completed_reply = None;
         // Preserve partial output on provider failure; it remains part of the visible transcript.
         if !response.is_empty() {
             let message = self
@@ -1505,6 +1512,10 @@ impl ConversationService {
                 })
                 .await
                 .map_err(SendMessageError::Storage)?;
+            // Only a turn that succeeded makes its last message a finished reply.
+            if result.is_ok() {
+                completed_reply = Some(message.id);
+            }
             if result.is_ok()
                 && !turn.settings.plan_mode
                 && let Some(text) = final_text
@@ -1555,11 +1566,19 @@ impl ConversationService {
                 .await
                 .map_err(SendMessageError::Storage)?;
         }
+        turn.completed_message_id = completed_reply;
         if let Some((_, writes)) = &self.workspace_data {
             writes
                 .save_turn(&turn)
                 .await
                 .map_err(SendMessageError::Storage)?;
+        }
+        // Announce it only once it would survive a restart.
+        if let Some(message_id) = completed_reply {
+            let _ = output.send(ConversationEvent::ReplyCompleted {
+                chat_id,
+                message_id,
+            });
         }
         result
     }

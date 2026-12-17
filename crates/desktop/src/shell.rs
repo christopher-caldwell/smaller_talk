@@ -136,6 +136,7 @@ fn conversation_chat(event: &ConversationEvent) -> Uuid {
         | ConversationEvent::Permissions { chat_id, .. }
         | ConversationEvent::Activity { chat_id, .. }
         | ConversationEvent::FinalAnswer { chat_id, .. }
+        | ConversationEvent::ReplyCompleted { chat_id, .. }
         | ConversationEvent::Interaction { chat_id, .. }
         | ConversationEvent::InteractionResolved { chat_id, .. }
         | ConversationEvent::Notice { chat_id, .. }
@@ -417,10 +418,7 @@ enum UiEvent {
     RepositoryDiff(u64, PathBuf, Result<FileDiff, String>),
     PullRequest(u64, Option<String>),
     RewriteSupport(Provider, u64, Result<(), String>),
-    DisplayLoaded(
-        Uuid,
-        Result<(Vec<FinalAnswer>, Vec<ResponseVariant>), String>,
-    ),
+    DisplayLoaded(Uuid, Result<rewriting::DisplayData, String>),
     Rewritten(Uuid, Uuid, Result<ResponseVariant, String>),
     Search(u64, Result<Vec<SearchHit>, String>),
     Started(Uuid, Draft, Result<Chat, String>),
@@ -1890,6 +1888,10 @@ impl ChatsView {
             ConversationEvent::SkillsChanged { .. }
             | ConversationEvent::CatalogUpdated { .. }
             | ConversationEvent::SteeringAvailable { .. } => return,
+            ConversationEvent::ReplyCompleted { message_id, .. } => {
+                self.rewriting.completed.insert(message_id);
+                return;
+            }
             ConversationEvent::FinalAnswer { answer, .. } => {
                 self.rewriting
                     .sources

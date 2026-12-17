@@ -13,6 +13,9 @@ pulldown-cmark = "0.13"
 serde_json.workspace = true
 sha2 = "0.10"
 
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+loqui-g2p = "=0.4.0"
+
 [dev-dependencies]
 tempfile = "3"
 uuid.workspace = true

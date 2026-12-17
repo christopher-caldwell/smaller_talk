@@ -106,11 +106,11 @@ def prepare(package, vendor, reset=False):
 
 
 SHERPA = {
-    "archive": "sherpa-onnx-v1.13.8-osx-arm64-static-lib",
-    "archive_sha256": "9091bf160dc7fdacedbc906b212badf53c2993f4e5277a0e03998e96c31d60da",
-    "archive_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-osx-arm64-static-lib.tar.bz2",
-    "header_sha256": "2a1b95084be8fd1deb3228fcad2fd3f7f0258b64582f7402281ec174c7b7f4ce",
-    "header_url": "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v1.13.8/sherpa-onnx/c-api/c-api.h",
+    "archive": "sherpa-onnx-v2.0.4-osx-arm64-static-lib",
+    "archive_sha256": "9ad41dac6b0dec78a6750a494eb596c9eadce91e0f232bfe1b361b1ced7cd25e",
+    "archive_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-osx-arm64-static-lib.tar.bz2",
+    "header_sha256": "584fab7e0a2e5efc2655fcf181f5949bf2fb506fbec0994c042cdf57b3ed277b",
+    "header_url": "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v2.0.4/sherpa-onnx/c-api/c-api.h",
 }
 
 
@@ -149,12 +149,12 @@ def prepare_sherpa(vendor):
     pin = f"{SHERPA['archive_sha256']}\n{SHERPA['header_sha256']}\n"
     marker = destination / ".pinned"
     if marker.is_file() and marker.read_text() == pin:
-        print("Ready: sherpa-onnx 1.13.8")
+        print("Ready: sherpa-onnx 2.0.4")
         return
     archive = cached_download(
         SHERPA["archive"] + ".tar.bz2", SHERPA["archive_url"], SHERPA["archive_sha256"]
     )
-    header = cached_download("c-api-1.13.8.h", SHERPA["header_url"], SHERPA["header_sha256"])
+    header = cached_download("c-api-2.0.4.h", SHERPA["header_url"], SHERPA["header_sha256"])
     vendor.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".prepare-", dir=vendor) as temporary:
         staging = Path(temporary) / "sherpa-onnx"
@@ -180,7 +180,7 @@ def prepare_sherpa(vendor):
         if destination.exists():
             shutil.rmtree(destination)
         staging.rename(destination)
-    print("Prepared: sherpa-onnx 1.13.8")
+    print("Prepared: sherpa-onnx 2.0.4")
 
 
 def main():

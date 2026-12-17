@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x2="0.35" y2="1">
+      <stop stop-color="#544098"/>
+      <stop offset=".54" stop-color="#302360"/>
+      <stop offset="1" stop-color="#1e1739"/>
+    </linearGradient>
+    <linearGradient id="reply" x2=".45" y2="1">
+      <stop stop-color="#dcffed"/>
+      <stop offset="1" stop-color="#73df9c"/>
+    </linearGradient>
+    <linearGradient id="back" x2=".5" y2="1">
+      <stop stop-color="#e4deff"/>
+      <stop offset="1" stop-color="#a597ff"/>
+    </linearGradient>
+    <path id="shape" d="M512 100H390C184 100 100 184 100 390v244c0 206 84 290 290 290h244c206 0 290-84 290-290V390c0-206-84-290-290-290Z"/>
+  </defs>
+  <use href="#shape" y="10" fill="#120c28" opacity=".2"/>
+  <use href="#shape" fill="url(#tile)" stroke="#442e76" stroke-width="4"/>
+  <path fill="url(#back)" d="M364 266h182q118 0 118 118v38H510q-146 0-146 146v22l-68 50q-16 11-16-10v-61q-47-30-47-101v-84q0-118 131-118Z"/>
+  <path fill="url(#reply)" d="M510 456h176q104 0 104 104v60q0 65-55 92v70q0 19-17 8l-94-66H510q-112 0-112-104v-60q0-104 112-104Z"/>
+  <path d="m505 539 55 50-55 50m107 0h70" fill="none" stroke="#251c49" stroke-width="36" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

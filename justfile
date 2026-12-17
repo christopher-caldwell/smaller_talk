@@ -39,6 +39,10 @@ test: deps
 build: deps
     cargo build --workspace --release --locked
 
+# Create a versioned Apple Silicon disk image in target/.
+dmg: build
+    python3 scripts/package_macos.py
+
 # Launch the desktop app in debug mode.
 run: deps
     cargo run --locked -p smaller-talk-desktop

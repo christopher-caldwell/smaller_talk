@@ -62,3 +62,30 @@ pub async fn migrate_existing(path: &Path) -> Result<(), DatabaseSetupError> {
     pool.close().await;
     Ok(())
 }
+
+/// Inspect the bundled migration history without creating a file or applying changes.
+pub async fn needs_setup(path: &Path) -> Result<bool, DatabaseSetupError> {
+    use sqlx::{Connection, migrate::Migrate};
+
+    if !path.try_exists()? || path.metadata()?.len() == 0 {
+        return Ok(true);
+    }
+    let options = SqliteConnectOptions::new().filename(path).read_only(true);
+    let mut connection = sqlx::SqliteConnection::connect_with(&options).await?;
+    if let Some(version) = connection.dirty_version().await? {
+        return Err(sqlx::migrate::MigrateError::Dirty(version).into());
+    }
+    let applied = connection.list_applied_migrations().await?;
+    let mut expected = MIGRATOR
+        .iter()
+        .filter(|m| !m.migration_type.is_down_migration());
+    for row in applied {
+        let Some(migration) = expected.next().filter(|m| m.version == row.version) else {
+            return Err(sqlx::migrate::MigrateError::VersionMissing(row.version).into());
+        };
+        if row.checksum != migration.checksum {
+            return Err(sqlx::migrate::MigrateError::VersionMismatch(row.version).into());
+        }
+    }
+    Ok(expected.next().is_some())
+}

@@ -1,5 +1,21 @@
 # Smaller Talk
 
+## Install on Mac
+
+Download the Apple Silicon DMG from [GitHub Releases](https://github.com/christopher-caldwell/smaller_talk/releases). Open the disk image, drag **Smaller Talk** to **Applications**, eject the image and open the installed app. You still need the local Codex or Claude CLI installed and signed in. If the app cannot find it, select its executable in Settings.
+
+The app is ad-hoc signed without Apple notarization. macOS may block the first launch. Only if you trust the download, follow [Apple’s instructions for opening an unverified app](https://support.apple.com/en-us/102445).
+
+Choose **Set Up** to create your local database. To upgrade, quit all copies, replace the app in Applications, then choose **Update Database** if prompted. Quit cancels setup. The app uses the same `~/Library/Application Support/SmallerTalk/chats.sqlite3` as a source build. Back it up with the app closed before upgrading. When Finder starts the app in `/`, chats without a project use the `Workspace` folder beside the database.
+
+## Publish a release
+
+On an Apple Silicon Mac with the [local build tools](#local-setup), run `just dmg`. Test the resulting `target/Smaller-Talk-<version>-macos-arm64.dmg` before publishing. To test independently, launch the copied app’s `Contents/MacOS/Smaller Talk` executable with `SMALLER_TALK_DATA_DIR` set to an empty temporary directory.
+
+The version comes from `[workspace.package]` in `Cargo.toml`. When bumping it, refresh and commit `Cargo.lock` too. Push a matching `vMAJOR.MINOR.PATCH` tag on the release commit to trigger the [release workflow](.github/workflows/release.yml). It builds and verifies the DMG on a macOS ARM64 runner and publishes it with generated release notes. No updater is bundled.
+
+## Project notes
+
 The project-local [Obsidian backlog](<vault/Smaller Talk.md>) contains Jira-style candidate tickets, a Kanban Base, and triage views. Open `vault/` as an Obsidian vault; see the [backlog guide](<vault/Backlog Guide.md>) for setup and workflow.
 
 For input editing, framework versions, and retained memory fixes, see [GPUI Kit migration](docs/gpui-kit-migration.md).
@@ -28,7 +44,7 @@ cargo run -p smaller-talk-desktop -- db-migrate
 cargo run -p smaller-talk-desktop
 ```
 
-Set `SMALLER_TALK_DATA_DIR` to choose another directory, including a temporary directory for local evaluation. `db-create` creates the SQLite file; `db-migrate` applies the versioned schema. Ordinary startup does not create or migrate the database. SQLite has no PostgreSQL role/bootstrap machinery, while the two local setup responsibilities remain separate.
+Set `SMALLER_TALK_DATA_DIR` to choose another directory, including a temporary directory for local evaluation. `db-create` creates the SQLite file; `db-migrate` applies the versioned schema. Source builds require explicit setup. The packaged app offers these commands through a confirmation dialog. SQLite has no PostgreSQL role/bootstrap machinery, while the two local setup responsibilities remain separate.
 
 The SQLx query macros validate external SQL files against the schema. Checked query metadata is committed under `.sqlx`, so normal builds do not require a live development database. To refresh that metadata after changing SQL or migrations, use SQLx CLI 0.8.6 with the local database selected:
 

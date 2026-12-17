@@ -1,0 +1,31 @@
+name: macOS release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: brew install just
+      - run: just dmg
+      - name: Publish the tagged build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          image="target/Smaller-Talk-$version-macos-arm64.dmg"
+          if [[ ! -f "$image" ]]; then
+            echo "::error::Release tag $GITHUB_REF_NAME must match the Cargo workspace version"
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" "$image" \
+            --verify-tag --title "Smaller Talk $version" --generate-notes \
+            --notes "Apple Silicon only. This build is ad-hoc signed and not notarized. [Installation and upgrades]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#install-on-mac)."

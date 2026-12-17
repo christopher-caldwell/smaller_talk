@@ -63,3 +63,61 @@ fn overrides_are_literal_and_removing_one_restores_the_built_in() {
     let restored = custom.without_pronunciation("API");
     assert!(prepared_text("The API", false, &rules(&restored)).contains("ay, pee, eye"));
 }
+
+#[test]
+fn a_longer_or_quoted_or_unclosed_fence_hides_exactly_its_code() {
+    let rules = rules(&ReadAloudSettings::default());
+    // A four-backtick fence is not closed by a three-backtick line.
+    let spoken = prepared_text(
+        "Before.\n\n````md\ninner one\n```\ninner two\n````\n\nAfter prose.",
+        false,
+        &rules,
+    );
+    assert_eq!(spoken.matches("Code block.").count(), 1, "{spoken}");
+    assert!(!spoken.contains("inner"), "{spoken}");
+    assert!(
+        spoken.contains("Before.") && spoken.contains("After prose."),
+        "{spoken}"
+    );
+    // A tilde fence is not closed by backticks, and a short closer does not close a long one.
+    let spoken = prepared_text(
+        "~~~~\nhidden\n```\n~~~\nstill hidden\n~~~~\n\nBack.",
+        false,
+        &rules,
+    );
+    assert_eq!(spoken.matches("Code block.").count(), 1, "{spoken}");
+    assert!(!spoken.contains("hidden"), "{spoken}");
+    assert!(spoken.contains("Back."), "{spoken}");
+    // A closer may not carry text, so this stays inside the code.
+    let spoken = prepared_text(
+        "```\nhidden\n``` trailing\nalso hidden\n```\nDone.",
+        false,
+        &rules,
+    );
+    assert_eq!(spoken.matches("Code block.").count(), 1, "{spoken}");
+    assert!(
+        !spoken.contains("hidden") && !spoken.contains("trailing"),
+        "{spoken}"
+    );
+    assert!(spoken.contains("Done."), "{spoken}");
+    // A fence inside a quote is a fence.
+    let spoken = prepared_text(
+        "> ```\n> quotedsecret\n> ```\n\nAfter quote.",
+        false,
+        &rules,
+    );
+    assert_eq!(spoken.matches("Code block.").count(), 1, "{spoken}");
+    assert!(!spoken.contains("quotedsecret"), "{spoken}");
+    assert!(spoken.contains("After quote."), "{spoken}");
+    // An unclosed fence hides the rest.
+    let spoken = prepared_text("Intro.\n\n~~~\nrest hidden", false, &rules);
+    assert_eq!(spoken.matches("Code block.").count(), 1, "{spoken}");
+    assert!(
+        spoken.contains("Intro.") && !spoken.contains("hidden"),
+        "{spoken}"
+    );
+    // Backticks on one line are inline code, not a fence.
+    let spoken = prepared_text("Use ```x``` here.\n\nNext.", false, &rules);
+    assert!(!spoken.contains("Code block."), "{spoken}");
+    assert!(spoken.contains("Next."), "{spoken}");
+}

@@ -56,6 +56,8 @@ pub(super) struct ReadAloudUi {
     engine: Option<Arc<dyn SpeechEngine>>,
     pub unavailable: Option<String>,
     pub install: Install,
+    /// A model removal is under way; reading, previewing, installing and removing wait for it.
+    pub removing: bool,
     pub term: Entity<Composer>,
     pub speak_as: Entity<Composer>,
     /// The term being edited; None while adding a new one.
@@ -92,6 +94,7 @@ impl ReadAloudUi {
             engine,
             unavailable,
             install: Install::Idle,
+            removing: false,
             term,
             speak_as,
             editing: None,
@@ -169,7 +172,7 @@ impl ChatsView {
         cx: &mut Context<Self>,
     ) {
         // The row may have changed since it was drawn; check again, by identity.
-        if !self.reply_readable(chat, message_id) {
+        if self.read_aloud.removing || !self.reply_readable(chat, message_id) {
             return;
         }
         let Some(message) = self
@@ -447,7 +450,7 @@ impl ChatsView {
     // MARK: Models
 
     pub(super) fn install_model(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        if matches!(self.read_aloud.install, Install::Running { .. }) {
+        if self.read_aloud.removing || matches!(self.read_aloud.install, Install::Running { .. }) {
             return;
         }
         let Some(model) = speech_model(id) else {
@@ -500,6 +503,7 @@ impl ChatsView {
         if let Some(player) = &mut self.read_aloud.player {
             player.stop();
         }
+        self.read_aloud.removing = true;
         let models = self.services.speech.models.clone();
         let engine = self.read_aloud.engine.clone();
         let sender = self.sender.clone();
@@ -519,6 +523,7 @@ impl ChatsView {
         result: Result<(), String>,
         cx: &mut Context<Self>,
     ) {
+        self.read_aloud.removing = false;
         match result {
             Ok(()) => {
                 let mut next = self.settings_for_edit();
@@ -538,12 +543,16 @@ impl ChatsView {
             .player
             .as_ref()
             .is_some_and(|p| p.is_using_model())
+            || self.read_aloud.removing
             || matches!(self.read_aloud.install, Install::Running { .. })
     }
 
     // MARK: Previews and pronunciations
 
     fn preview(&mut self, text: String, prepare_as_reply: bool, cx: &mut Context<Self>) {
+        if self.read_aloud.removing {
+            return;
+        }
         let settings = self.settings_for_edit().read_aloud;
         let Some(voice) = self.read_voice(&settings) else {
             self.read_aloud.feedback = Some("Install and choose a model to preview.".into());
@@ -633,7 +642,8 @@ impl ChatsView {
         cx: &Context<Self>,
     ) -> gpui::Div {
         let read = &settings.read_aloud;
-        let busy = matches!(self.read_aloud.install, Install::Running { .. });
+        let busy =
+            self.read_aloud.removing || matches!(self.read_aloud.install, Install::Running { .. });
         let in_use = self.model_in_use();
         let mut models = surface().child(
             setting_row()

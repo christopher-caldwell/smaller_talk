@@ -13,6 +13,9 @@ struct Models {
     installed: Mutex<bool>,
     installs: AtomicUsize,
     removals: AtomicUsize,
+    /// When set, `remove` waits for this to be released, then fails if `fail_remove` is set.
+    hold_remove: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    fail_remove: std::sync::atomic::AtomicBool,
 }
 impl SpeechModelStore for Models {
     fn directory(&self, _: &str) -> Option<std::path::PathBuf> {
@@ -26,6 +29,12 @@ impl SpeechModelStore for Models {
     }
     fn remove(&self, _: &str) -> Result<(), ModelError> {
         self.removals.fetch_add(1, Ordering::SeqCst);
+        if let Some(gate) = self.hold_remove.lock().unwrap().take() {
+            let _ = gate.recv();
+        }
+        if self.fail_remove.load(Ordering::SeqCst) {
+            return Err(ModelError::Failed("Could not delete the model.".into()));
+        }
         *self.installed.lock().unwrap() = false;
         Ok(())
     }
@@ -314,4 +323,68 @@ fn the_shortened_and_original_readings_each_use_what_is_displayed(cx: &mut TestA
     let reads = r.engine.reads.lock().unwrap();
     assert_eq!(reads[0].text, REPLY);
     assert_eq!(reads[1].text, "Short version.");
+}
+
+fn select_model(view: &Entity<ChatsView>, cx: &mut gpui::VisualTestContext) {
+    view.update(cx, |v, cx| {
+        let mut next = v.settings_for_edit();
+        next.read_aloud.model = Some("kokoro-multi-lang-v1_0".into());
+        v.save_global(next, cx);
+    });
+    wait(view, cx, |v| v.app_settings.read_aloud.model.is_some());
+}
+
+#[gpui::test]
+fn a_slow_removal_blocks_every_conflicting_action_and_a_failure_clears_it(cx: &mut TestAppContext) {
+    let mut r = rig(true);
+    let (view, cx) = r.harness.open(REPLY, cx);
+    let chat = r.harness.chat;
+    let message = view.read_with(cx, |v, _| v.states[&chat].messages.last().unwrap().id);
+    complete(&view, chat, message, cx);
+    select_model(&view, cx);
+    let (release, gate) = std::sync::mpsc::channel();
+    *r.models.hold_remove.lock().unwrap() = Some(gate);
+    r.models.fail_remove.store(true, Ordering::SeqCst);
+
+    view.update(cx, |v, cx| v.remove_model("kokoro-multi-lang-v1_0", cx));
+    assert!(
+        view.read_with(cx, |v, _| v.read_aloud.removing),
+        "marked at once"
+    );
+    // While the removal waits, nothing else may start or load the model.
+    view.update_in(cx, |v, window, cx| v.read_aloud(chat, message, window, cx));
+    view.update(cx, |v, cx| {
+        v.preview("Hello".into(), false, cx);
+        v.install_model("kokoro-multi-lang-v1_0", cx);
+        v.remove_model("kokoro-multi-lang-v1_0", cx);
+    });
+    assert!(r.engine.reads.lock().unwrap().is_empty(), "no reading");
+    assert!(
+        !r.engine
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.starts_with("preview")),
+        "no preview"
+    );
+    assert_eq!(r.models.installs.load(Ordering::SeqCst), 0, "no install");
+    release.send(()).unwrap();
+    wait(&view, cx, |v| !v.read_aloud.removing);
+    assert_eq!(
+        r.models.removals.load(Ordering::SeqCst),
+        1,
+        "one removal only"
+    );
+    assert!(
+        view.read_with(cx, |v, _| v.read_aloud.feedback.is_some()),
+        "error shown"
+    );
+    assert!(
+        view.read_with(cx, |v, _| v.app_settings.read_aloud.model.is_some()),
+        "kept"
+    );
+    // A failed removal leaves everything usable again.
+    view.update_in(cx, |v, window, cx| v.read_aloud(chat, message, window, cx));
+    assert_eq!(r.engine.reads.lock().unwrap().len(), 1);
 }

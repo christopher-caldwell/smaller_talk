@@ -9,6 +9,7 @@ license.workspace = true
 chrono.workspace = true
 uuid = { workspace = true, features = ["serde"] }
 serde.workspace = true
+url = "2"
 
 [dev-dependencies]
 serde_json.workspace = true

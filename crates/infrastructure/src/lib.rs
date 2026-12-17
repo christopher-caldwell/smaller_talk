@@ -2,6 +2,7 @@ mod attachments;
 mod catalog;
 mod claude;
 mod codex;
+mod elicitation;
 mod live_processes;
 
 pub use attachments::LocalAttachments;

@@ -218,6 +218,7 @@ mod tests {
             id: id.into(),
             approved,
             answers: Default::default(),
+            elicitation: None,
         }
     }
 

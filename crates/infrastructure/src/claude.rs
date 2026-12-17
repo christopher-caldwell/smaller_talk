@@ -636,7 +636,10 @@ impl ClaudeAdapter {
                     if allow_linked_chat_tool(stdin, &value, &startup, &request.settings).await? {
                         continue;
                     }
-                    let mut interaction = read_interaction(stdin, &value).await?;
+                    let Some(mut interaction) = read_interaction(stdin, &value, &events).await?
+                    else {
+                        continue;
+                    };
                     mark_start_chat(&mut interaction, &value, &startup);
                     interactions.push_back((interaction, value));
                     if interactions.len() == 1 {
@@ -1003,12 +1006,38 @@ fn mark_start_chat(interaction: &mut Interaction, value: &Value, startup: &Start
 async fn read_interaction(
     stdin: &mut ChildStdin,
     value: &Value,
-) -> Result<Interaction, ExecutionError> {
+    events: &mpsc::UnboundedSender<ExecutionEvent>,
+) -> Result<Option<Interaction>, ExecutionError> {
     let id = value["request_id"]
         .as_str()
         .ok_or_else(|| ExecutionError::new("Claude interaction has no request ID"))?
         .to_owned();
     let request = &value["request"];
+    if request["subtype"] == "elicitation" {
+        let elicitation = crate::elicitation::Elicitation {
+            server: &request["mcp_server_name"],
+            message: &request["message"],
+            mode: &request["mode"],
+            url: &request["url"],
+            elicitation_id: &request["elicitation_id"],
+            schema: &request["requested_schema"],
+            property_order: &request["property_order"],
+        };
+        return match crate::elicitation::interaction(id.clone(), &elicitation) {
+            Ok(interaction) => Ok(Some(interaction)),
+            Err(reason) => {
+                write(
+                    stdin,
+                    &elicitation_response(&id, crate::elicitation::cancel()),
+                )
+                .await?;
+                let _ = events.send(ExecutionEvent::Notice(format!(
+                    "Smaller Talk cancelled a request from an MCP server: {reason}."
+                )));
+                Ok(None)
+            }
+        };
+    }
     if request["subtype"] != "can_use_tool" {
         write(stdin, &json!({ "type": "control_response", "response": { "subtype": "error", "request_id": id, "error": "Unsupported interaction" } })).await?;
         return Err(ExecutionError::new(format!(
@@ -1033,7 +1062,7 @@ async fn read_interaction(
     if matches!(&kind, InteractionKind::Questions(questions) if questions.is_empty()) {
         return Err(ExecutionError::new("Claude sent an empty question request"));
     }
-    Ok(Interaction {
+    Ok(Some(Interaction {
         id,
         title: if matches!(kind, InteractionKind::Questions(_)) {
             "A question from Claude".into()
@@ -1042,7 +1071,11 @@ async fn read_interaction(
         },
         kind,
         deferred: false,
-    })
+    }))
+}
+
+fn elicitation_response(id: &str, result: Value) -> Value {
+    json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": result } })
 }
 
 async fn write_interaction_response(
@@ -1053,6 +1086,13 @@ async fn write_interaction_response(
 ) -> Result<(), ExecutionError> {
     let input = &value["request"]["input"];
     let id = &interaction.id;
+    if crate::elicitation::is_elicitation(&interaction.kind) {
+        return write(
+            stdin,
+            &elicitation_response(id, crate::elicitation::reply(&answer)),
+        )
+        .await;
+    }
     let questions = matches!(interaction.kind, InteractionKind::Questions(_));
     let response = if answer.approved || questions {
         let mut updated = input.clone();

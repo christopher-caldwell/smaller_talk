@@ -1605,34 +1605,437 @@ async fn codex_starts_chats_without_asking_in_auto_and_full_access() {
     }
 }
 
-#[tokio::test]
-async fn codex_other_elicitations_fail_the_turn_cleanly() {
-    let temp = tempfile::tempdir().unwrap();
-    let script = executable(
-        temp.path(),
-        "codex-url-elicitation",
-        r##"#!/usr/bin/env python3
-import json,sys
+// MCP elicitations, with synthetic servers only. Each case is the frame the provider sends and
+// the exact frame it must get back. The fake provider then streams text and completes the turn.
+
+const CODEX_ELICITING: &str = r##"#!/usr/bin/env python3
+import json,os,sys
 send=lambda value:print(json.dumps(value),flush=True)
 read=lambda:json.loads(sys.stdin.readline())
+spec=json.load(open(os.path.join(os.path.dirname(sys.argv[0]),'cases.json')))
 for line in sys.stdin:
  r=json.loads(line);m=r.get('method')
  if m=='initialize':send({'id':r['id'],'result':{}})
- elif m=='thread/start':
-  assert 'mcp_servers' not in r['params']['config']
-  send({'id':r['id'],'result':{'thread':{'id':'thread'}}})
+ elif m=='thread/start':send({'id':r['id'],'result':{'thread':{'id':'thread'}}})
  elif m=='turn/start':
   send({'id':r['id'],'result':{'turn':{'id':'turn'}}})
-  send({'id':7,'method':'mcpServer/elicitation/request','params':{'threadId':'thread','serverName':'login','mode':'url','elicitationId':'e','message':'Sign in','url':'https://example.com'}})
-  a=read();assert a['id']==7 and a['error']['code']==-32601,a
-"##,
+  if spec['batch']:
+   for c in spec['cases']:send(c['wire'])
+  for c in spec['cases']:
+   if not spec['batch']:send(c['wire'])
+   if 'expect' in c:
+    a=read();assert a==c['expect'],a
+   if 'after' in c:send(c['after'])
+  send({'method':'item/agentMessage/delta','params':{'threadId':'thread','delta':'Done'}})
+  send({'method':'turn/completed','params':{'threadId':'thread','turn':{'status':spec['status']}}})
+"##;
+
+const CLAUDE_ELICITING: &str = r##"#!/usr/bin/env python3
+import json,os,sys
+send=lambda value:print(json.dumps(value),flush=True)
+read=lambda:json.loads(sys.stdin.readline())
+spec=json.load(open(os.path.join(os.path.dirname(sys.argv[0]),'cases.json')))
+for line in sys.stdin:
+ r=json.loads(line)
+ if r['type']=='control_request':
+  send({'type':'control_response','response':{'subtype':'success','request_id':r['request_id'],'response':{}}})
+ elif r['type']=='user':
+  send({'type':'system','subtype':'init','session_id':'native-claude'})
+  if spec['batch']:
+   for c in spec['cases']:send(c['wire'])
+  for c in spec['cases']:
+   if not spec['batch']:send(c['wire'])
+   if 'expect' in c:
+    a=read();assert a==c['expect'],a
+   if 'after' in c:send(c['after'])
+  send({'type':'assistant','message':{'id':'answer','content':[{'type':'text','text':'Done'}]}})
+  send({'type':'result','is_error':spec['status']!='completed','result':'tool failed'})
+"##;
+
+const ZONES_SCHEMA: &str = r#"{
+  "type": "object",
+  "required": ["zone", "count", "preview", "regions"],
+  "properties": {
+    "zone": {"type":"string","oneOf":[{"const":"z1","title":"Example"},{"const":"z2","title":"Test"}]},
+    "count": {"type":"integer","minimum":0,"maximum":10},
+    "preview": {"type":"boolean"},
+    "regions": {"type":"array","items":{"type":"string","enum":["east","west"]},"minItems":1},
+    "note": {"type":"string","maxLength":40}
+  }
+}"#;
+
+const OPERATION_SCHEMA: &str = r#"{"type":"object","required":["operation"],"properties":{"operation":{"type":"string","oneOf":[{"const":"purge","title":"Purge cache"},{"const":"keep","title":"Keep cache"}]}}}"#;
+
+#[derive(Clone, Copy)]
+enum Wire {
+    Codex,
+    Claude,
+}
+
+const BOTH: [Wire; 2] = [Wire::Codex, Wire::Claude];
+
+/// One request and the inner reply it must get. Without one, the request goes unanswered.
+fn elicitation(
+    wire: Wire,
+    id: u64,
+    fields: serde_json::Value,
+    expect: Option<serde_json::Value>,
+) -> serde_json::Value {
+    use serde_json::json;
+    let merge = |mut base: serde_json::Value| {
+        base.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        base
+    };
+    let (frame, reply) = match wire {
+        Wire::Codex => (
+            json!({"id":id,"method":"mcpServer/elicitation/request","params":merge(
+                json!({"threadId":"thread","serverName":"Example server","message":"Please continue"}))}),
+            expect.map(|result| json!({"id":id,"result":result})),
+        ),
+        Wire::Claude => (
+            json!({"type":"control_request","request_id":format!("r{id}"),"request":merge(
+                json!({"subtype":"elicitation","mcp_server_name":"Example server","message":"Please continue"}))}),
+            expect.map(|result| {
+                json!({"type":"control_response","response":{"subtype":"success","request_id":format!("r{id}"),"response":result}})
+            }),
+        ),
+    };
+    let mut case = json!({ "wire": frame });
+    if let Some(reply) = reply {
+        case["expect"] = reply;
+    }
+    case
+}
+
+fn form_fields(wire: Wire, schema: &str) -> serde_json::Value {
+    let schema: serde_json::Value = serde_json::from_str(schema).unwrap();
+    match wire {
+        Wire::Codex => serde_json::json!({"mode":"form","requestedSchema":schema}),
+        Wire::Claude => serde_json::json!({"mode":"form","requested_schema":schema}),
+    }
+}
+
+fn url_fields(wire: Wire, url: &str) -> serde_json::Value {
+    match wire {
+        Wire::Codex => serde_json::json!({"mode":"url","url":url,"elicitationId":"e1"}),
+        Wire::Claude => serde_json::json!({"mode":"url","url":url,"elicitation_id":"e1"}),
+    }
+}
+
+/// How the user answers each card the app shows. A form is filled with the standard choices.
+#[derive(Clone, Copy)]
+enum Choose {
+    Accept,
+    Decline,
+    Cancel,
+    Nothing,
+}
+
+fn answer(interaction: &Interaction, choose: Choose) -> Option<InteractionResponse> {
+    let reply = match (choose, &interaction.kind) {
+        (Choose::Nothing, _) => return None,
+        (Choose::Decline, _) => ElicitationReply::Decline,
+        (Choose::Cancel, _) => ElicitationReply::Cancel,
+        (Choose::Accept, InteractionKind::OpenLink(_)) => ElicitationReply::Accept(None),
+        (Choose::Accept, InteractionKind::Form(form)) => {
+            let held = form
+                .fields
+                .iter()
+                .filter_map(|field| {
+                    let value = match field.key.as_str() {
+                        "zone" => "z1",
+                        "count" => "0",
+                        "preview" => "false",
+                        "regions" => "east",
+                        "operation" => "purge",
+                        _ => return None,
+                    };
+                    Some((field.key.clone(), vec![value.to_owned()]))
+                })
+                .collect();
+            ElicitationReply::Accept(Some(form.collect(&held).expect("a valid form")))
+        }
+        (Choose::Accept, _) => return None,
+    };
+    Some(InteractionResponse {
+        id: interaction.id.clone(),
+        elicitation: Some(reply),
+        ..Default::default()
+    })
+}
+
+async fn elicit(
+    wire: Wire,
+    cases: Vec<serde_json::Value>,
+    batch: bool,
+    choose: Choose,
+    status: &str,
+) -> (
+    Vec<ExecutionEvent>,
+    Result<(), smaller_talk_application::ExecutionError>,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("cases.json"),
+        serde_json::json!({"cases":cases,"batch":batch,"status":status}).to_string(),
+    )
+    .unwrap();
+    let mut request = request(
+        temp.path(),
+        match wire {
+            Wire::Codex => Provider::Codex,
+            Wire::Claude => Provider::Claude,
+        },
     );
-    let mut request = request(temp.path(), Provider::Codex);
     request.attachments.clear();
-    let (events, result) = run_answering(CodexAdapter::new(script), request, true).await;
-    let error = result.unwrap_err().to_string();
-    assert!(error.contains("login"), "{error}");
-    assert!(approvals(&events).is_empty());
+    request.settings.plan_mode = false;
+    let (events, mut stream) = mpsc::unbounded_channel();
+    let (answers, receiver) = mpsc::unbounded_channel();
+    let task = match wire {
+        Wire::Codex => {
+            let agent =
+                CodexAdapter::new(executable(temp.path(), "codex-eliciting", CODEX_ELICITING));
+            tokio::spawn(async move { agent.execute_interactive(request, events, receiver).await })
+        }
+        Wire::Claude => {
+            let agent = ClaudeAdapter::new(executable(
+                temp.path(),
+                "claude-eliciting",
+                CLAUDE_ELICITING,
+            ));
+            tokio::spawn(async move { agent.execute_interactive(request, events, receiver).await })
+        }
+    };
+    let mut observed = vec![];
+    while let Some(event) = tokio::time::timeout(Duration::from_secs(15), stream.recv())
+        .await
+        .unwrap()
+    {
+        if let ExecutionEvent::Interaction(interaction) = &event
+            && let Some(response) = answer(interaction, choose)
+        {
+            answers.send(response).unwrap();
+        }
+        observed.push(event);
+    }
+    (observed, task.await.unwrap())
+}
+
+fn cards(events: &[ExecutionEvent]) -> Vec<&Interaction> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            ExecutionEvent::Interaction(interaction) => Some(interaction),
+            _ => None,
+        })
+        .collect()
+}
+
+fn notices(events: &[ExecutionEvent]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            ExecutionEvent::Notice(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_browser_request_is_answered_with_the_action_alone_and_the_turn_continues() {
+    use serde_json::json;
+    for wire in BOTH {
+        let url = url_fields(wire, "https://example.com:8443/connect");
+        let (events, result) = elicit(
+            wire,
+            vec![elicitation(wire, 7, url, Some(json!({"action":"accept"})))],
+            false,
+            Choose::Accept,
+            "completed",
+        )
+        .await;
+        result.unwrap();
+        let shown = cards(&events);
+        assert_eq!(shown.len(), 1);
+        let InteractionKind::OpenLink(link) = &shown[0].kind else {
+            panic!("a browser card");
+        };
+        assert_eq!(
+            (link.server.as_str(), link.host.as_str()),
+            ("Example server", "example.com:8443")
+        );
+        assert_eq!(link.elicitation_id.as_deref(), Some("e1"));
+        assert_eq!(reply(&events), "Done");
+        assert!(notices(&events).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn forms_decline_and_cancel_reply_with_their_own_action() {
+    use serde_json::json;
+    for wire in BOTH {
+        let accepted = json!({"action":"accept","content":{"zone":"z1","count":0,"preview":false,"regions":["east"]}});
+        for (choose, expected) in [
+            (Choose::Accept, accepted),
+            (Choose::Decline, json!({"action":"decline"})),
+            (Choose::Cancel, json!({"action":"cancel"})),
+        ] {
+            let form = form_fields(wire, ZONES_SCHEMA);
+            let (events, result) = elicit(
+                wire,
+                vec![elicitation(wire, 3, form, Some(expected))],
+                false,
+                choose,
+                "completed",
+            )
+            .await;
+            result.unwrap();
+            assert_eq!(reply(&events), "Done");
+        }
+    }
+}
+
+#[tokio::test]
+async fn one_required_choice_is_answered_by_its_original_value() {
+    use serde_json::json;
+    for wire in BOTH {
+        let form = form_fields(wire, OPERATION_SCHEMA);
+        let (events, result) = elicit(
+            wire,
+            vec![elicitation(
+                wire,
+                4,
+                form,
+                Some(json!({"action":"accept","content":{"operation":"purge"}})),
+            )],
+            false,
+            Choose::Accept,
+            "completed",
+        )
+        .await;
+        result.unwrap();
+        let InteractionKind::Form(form) = &cards(&events)[0].kind else {
+            panic!("a form");
+        };
+        assert!(form.action_field().is_some());
+    }
+}
+
+#[tokio::test]
+async fn unsupported_or_unsafe_requests_are_cancelled_once_without_a_card() {
+    use serde_json::json;
+    for wire in BOTH {
+        let cancelled = || Some(json!({"action":"cancel"}));
+        let bad_forms = [
+            r#"{"type":"object","properties":{"a":{"type":"object"}}}"#,
+            r#"{"type":"object","properties":{"password":{"type":"string"}}}"#,
+            r#"{"type":"object","properties":{"value":{"type":"string","description":"Enter your API key"}}}"#,
+            r#"{"type":"object","required":["ghost"],"properties":{"a":{"type":"string"}}}"#,
+        ];
+        let mut cases = vec![
+            elicitation(
+                wire,
+                1,
+                url_fields(wire, "http://example.com/"),
+                cancelled(),
+            ),
+            elicitation(
+                wire,
+                2,
+                url_fields(wire, "https://user:pw@example.com/"),
+                cancelled(),
+            ),
+            elicitation(wire, 5, json!({"mode":"openai/form"}), cancelled()),
+            elicitation(wire, 6, json!({"mode":5}), cancelled()),
+        ];
+        for (index, schema) in bad_forms.into_iter().enumerate() {
+            cases.push(elicitation(
+                wire,
+                10 + index as u64,
+                form_fields(wire, schema),
+                cancelled(),
+            ));
+        }
+        let (events, result) = elicit(wire, cases, false, Choose::Accept, "completed").await;
+        result.unwrap();
+        assert!(cards(&events).is_empty(), "{events:?}");
+        assert_eq!(notices(&events).len(), 8);
+        assert!(
+            notices(&events)
+                .iter()
+                .all(|note| !note.contains("example.com") && !note.contains("pw")),
+            "{:?}",
+            notices(&events)
+        );
+        assert_eq!(reply(&events), "Done");
+    }
+}
+
+#[tokio::test]
+async fn queued_requests_are_answered_in_order_and_a_withdrawn_one_gets_no_reply() {
+    use serde_json::json;
+    for wire in BOTH {
+        let first = elicitation(
+            wire,
+            1,
+            url_fields(wire, "https://example.com/a"),
+            Some(json!({"action":"accept"})),
+        );
+        let second = elicitation(
+            wire,
+            2,
+            form_fields(wire, OPERATION_SCHEMA),
+            Some(json!({"action":"accept","content":{"operation":"purge"}})),
+        );
+        let (events, result) =
+            elicit(wire, vec![first, second], true, Choose::Accept, "completed").await;
+        result.unwrap();
+        assert_eq!(cards(&events).len(), 2);
+
+        // The server withdraws a card the user never answered.
+        let mut withdrawn = elicitation(wire, 9, url_fields(wire, "https://example.com/b"), None);
+        withdrawn["after"] = match wire {
+            Wire::Codex => {
+                json!({"method":"serverRequest/resolved","params":{"threadId":"thread","requestId":9}})
+            }
+            Wire::Claude => json!({"type":"control_cancel_request","request_id":"r9"}),
+        };
+        let (events, result) =
+            elicit(wire, vec![withdrawn], false, Choose::Nothing, "completed").await;
+        result.unwrap();
+        let id = &cards(&events)[0].id;
+        assert!(
+            events.iter().any(
+                |event| matches!(event, ExecutionEvent::InteractionResolved(done) if done == id)
+            ),
+            "{events:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_tool_failure_after_the_reply_still_fails_the_turn() {
+    use serde_json::json;
+    for wire in BOTH {
+        let (events, result) = elicit(
+            wire,
+            vec![elicitation(
+                wire,
+                7,
+                url_fields(wire, "https://example.com/"),
+                Some(json!({"action":"accept"})),
+            )],
+            false,
+            Choose::Accept,
+            "failed",
+        )
+        .await;
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("failed"), "{error}");
+        assert_eq!(reply(&events), "Done");
+    }
 }
 
 #[tokio::test]

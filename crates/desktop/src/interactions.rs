@@ -1,10 +1,10 @@
 use crate::{
-    shell::{ChatsView, element_id},
+    shell::{ChatsView, Decision, element_id, is_typed},
     theme::*,
 };
 use gpui::{AnyElement, Context, IntoElement, div, prelude::*, px, rgb};
 use smaller_talk_domain::{
-    ApprovalAction, ApprovalPresentation, InteractionKind, LinkedChatPreview,
+    ApprovalAction, ApprovalPresentation, FieldKind, FormField, InteractionKind, LinkedChatPreview,
 };
 use uuid::Uuid;
 
@@ -20,6 +20,9 @@ impl ChatsView {
         let answers = pending.answers.clone();
         let editors = pending.editors.clone();
         let expanded = pending.details;
+        let pending_serial = pending.serial;
+        let held = pending.form_values(cx);
+        let attempted = pending.attempted;
         let state = &self.states[&id];
         let interaction_scroll = state.interaction_scroll.clone();
         let submitted_user = state.submitted_user.unwrap_or_default();
@@ -60,6 +63,12 @@ impl ChatsView {
                         .child(name("To")),
                 )
             }
+            InteractionKind::OpenLink(link) => {
+                Some(server_heading(&link.server, "asks you to open a link"))
+            }
+            InteractionKind::Form(form) => {
+                Some(server_heading(&form.server, "asks for your input"))
+            }
             _ => None,
         };
         let card = div()
@@ -67,6 +76,7 @@ impl ChatsView {
                 "provider-interaction",
                 format!("{id}:{}:{}", submitted_user, request.id),
             ))
+            .debug_selector(|| "interaction-card".into())
             .w_full()
             .max_w(px(800.))
             .max_h(max_height)
@@ -95,6 +105,7 @@ impl ChatsView {
         // reachable together, including when the composer shares a short window.
         let mut details = div()
             .id("interaction-body")
+            .debug_selector(|| "interaction-body".into())
             .w_full()
             .min_h(px(0.))
             .max_h((max_height - px(76.)).max(px(40.)))
@@ -390,6 +401,220 @@ impl ChatsView {
                     );
                 }
             }
+            InteractionKind::OpenLink(link) => {
+                let serial = pending_serial;
+                details = details.child(message_text(&link.message)).child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED))
+                        .child(format!("Opens {}", link.host)),
+                );
+                let act = |decision| {
+                    cx.listener(move |this, _, _, cx| {
+                        this.respond_elicitation(id, serial, decision, cx)
+                    })
+                };
+                let open =
+                    { cx.listener(move |this, _, _, cx| this.open_request_link(id, serial, cx)) };
+                actions = actions
+                    .child(
+                        compact_button("open-link", "Open in browser")
+                            .debug_selector(|| "open-link".into())
+                            .bg(rgb(PANEL_HOVER))
+                            .on_click(open),
+                    )
+                    .child(
+                        compact_button("link-finished", "I've finished")
+                            .debug_selector(|| "link-finished".into())
+                            .bg(rgb(PANEL_HOVER))
+                            .on_click(act(Decision::Accept)),
+                    )
+                    .child(
+                        compact_button("decline-request", "Decline")
+                            .debug_selector(|| "elicit-decline".into())
+                            .text_color(rgb(MUTED))
+                            .on_click(act(Decision::Decline)),
+                    )
+                    .child(
+                        compact_button("dismiss-request", "Dismiss")
+                            .debug_selector(|| "elicit-dismiss".into())
+                            .text_color(rgb(MUTED))
+                            .on_click(act(Decision::Cancel)),
+                    );
+            }
+            InteractionKind::Form(form) => {
+                let serial = pending_serial;
+                details = details.child(message_text(&form.message));
+                let errors = if attempted {
+                    form.collect(&held).err().unwrap_or_default()
+                } else {
+                    Default::default()
+                };
+                let action = form.action_field().map(|field| field.key.clone());
+                for (index, field) in form.fields.iter().enumerate() {
+                    let mut block = div().flex().flex_col().gap_1();
+                    block = block.child(div().font_weight(gpui::FontWeight::MEDIUM).child(
+                        format!("{}{}", field.title, if field.required { " *" } else { "" }),
+                    ));
+                    if let Some(help) = &field.description {
+                        block = block.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(MUTED))
+                                .child(help.clone()),
+                        );
+                    }
+                    let chosen = held.get(&field.key).cloned().unwrap_or_default();
+                    block = block.child(if is_typed(&field.kind) {
+                        let typed = div()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(quiet_border())
+                            .bg(rgb(BACKGROUND))
+                            .child(editors[index].clone());
+                        // Nothing typed means unset, so an intended empty value is its own choice.
+                        let blank = editors[index].read(cx).content().is_empty();
+                        let empty_set = chosen.first().is_some_and(String::is_empty);
+                        if blank && accepts_empty(field) {
+                            let key = field.key.clone();
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(typed)
+                                .child(
+                                    compact_button(
+                                        element_id("form-empty", key.clone()),
+                                        if empty_set {
+                                            "Empty value (click to clear)"
+                                        } else {
+                                            "Use an empty value"
+                                        },
+                                    )
+                                    .debug_selector({
+                                        let name = format!("form-empty-{key}");
+                                        move || name
+                                    })
+                                    .border_1()
+                                    .border_color(if empty_set {
+                                        rgb(ACCENT)
+                                    } else {
+                                        quiet_border()
+                                    })
+                                    .text_color(rgb(MUTED))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.choose_form_value(id, serial, &key, "", false, cx)
+                                        },
+                                    )),
+                                )
+                                .into_any_element()
+                        } else {
+                            typed.into_any_element()
+                        }
+                    } else {
+                        let options: Vec<(String, String)> = match &field.kind {
+                            FieldKind::Boolean => {
+                                vec![("true".into(), "Yes".into()), ("false".into(), "No".into())]
+                            }
+                            FieldKind::Choice(options) | FieldKind::Choices { options, .. } => {
+                                options
+                                    .iter()
+                                    .map(|option| (option.value.clone(), option.label.clone()))
+                                    .collect()
+                            }
+                            _ => vec![],
+                        };
+                        let multiple = matches!(field.kind, FieldKind::Choices { .. });
+                        let mut buttons = row().gap_1().flex_wrap();
+                        for (value, label) in options {
+                            let selected = chosen.contains(&value);
+                            let (key, picked) = (field.key.clone(), value.clone());
+                            buttons = buttons.child(
+                                compact_button(
+                                    element_id("form-option", format!("{index}:{value}")),
+                                    label,
+                                )
+                                .debug_selector({
+                                    let name = format!("form-option-{}", picked);
+                                    move || name
+                                })
+                                .border_1()
+                                .border_color(if selected {
+                                    rgb(ACCENT)
+                                } else {
+                                    quiet_border()
+                                })
+                                .when(selected, |button| button.bg(rgb(PANEL_HOVER)))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.choose_form_value(
+                                            id, serial, &key, &picked, multiple, cx,
+                                        )
+                                    },
+                                )),
+                            );
+                        }
+                        buttons.into_any_element()
+                    });
+                    if let Some(error) = errors.get(&field.key) {
+                        block = block.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(DANGER))
+                                .child(error.clone()),
+                        );
+                    }
+                    details = details.child(block);
+                }
+                let act = |decision| {
+                    cx.listener(move |this, _, _, cx| {
+                        this.respond_elicitation(id, serial, decision, cx)
+                    })
+                };
+                // A single consequential choice needs a separate, explicit confirmation.
+                let picked = action.as_ref().and_then(|key| {
+                    let field = form.fields.iter().find(|field| &field.key == key)?;
+                    confirm_label(field, held.get(key)?)
+                });
+                actions = if action.is_some() {
+                    match picked {
+                        Some(label) => actions.child(
+                            compact_button("confirm-choice", format!("Confirm: {label}"))
+                                .debug_selector(|| "confirm-choice".into())
+                                .bg(rgb(PANEL_HOVER))
+                                .on_click(act(Decision::Accept)),
+                        ),
+                        None => actions.child(
+                            compact_button("confirm-choice", "Choose an action")
+                                .debug_selector(|| "confirm-choice".into())
+                                .text_color(rgb(MUTED)),
+                        ),
+                    }
+                } else {
+                    actions.child(
+                        compact_button("submit-form", "Submit")
+                            .debug_selector(|| "submit-form".into())
+                            .bg(rgb(PANEL_HOVER))
+                            .on_click(act(Decision::Accept)),
+                    )
+                };
+                actions = actions
+                    .child(
+                        compact_button("decline-request", "Decline")
+                            .debug_selector(|| "elicit-decline".into())
+                            .text_color(rgb(MUTED))
+                            .on_click(act(Decision::Decline)),
+                    )
+                    .child(
+                        compact_button("dismiss-request", "Dismiss")
+                            .debug_selector(|| "elicit-dismiss".into())
+                            .text_color(rgb(MUTED))
+                            .on_click(act(Decision::Cancel)),
+                    );
+            }
             InteractionKind::LeavePlan { detail } => {
                 details = details.child(div().child(detail.clone()));
                 actions = actions
@@ -411,6 +636,54 @@ impl ChatsView {
         }
         Some(card.child(details).child(actions).into_any_element())
     }
+}
+
+/// The server's name in the app's green, so what it says cannot pass for the app speaking.
+fn server_heading(server: &str, asks: &str) -> gpui::Div {
+    row()
+        .flex_wrap()
+        .gap_x_1()
+        .child(div().text_color(rgb(ACCENT)).child(server.to_owned()))
+        .child(
+            div()
+                .font_weight(gpui::FontWeight::NORMAL)
+                .text_color(rgb(MUTED))
+                .child(asks.to_owned()),
+        )
+}
+
+/// Whether an empty string is an acceptable answer to a text field.
+fn accepts_empty(field: &FormField) -> bool {
+    matches!(
+        field.kind,
+        FieldKind::Text {
+            min_length: None | Some(0),
+            format: None,
+            ..
+        }
+    )
+}
+
+/// What the server wrote, as plain text.
+fn message_text(message: &str) -> gpui::Div {
+    div()
+        .text_size(px(14.))
+        .line_height(px(22.))
+        .child(format!("\u{201c}{message}\u{201d}"))
+}
+
+/// The label of the chosen option of a single-choice field.
+fn confirm_label(field: &FormField, chosen: &[String]) -> Option<String> {
+    let [value] = chosen else {
+        return None;
+    };
+    let FieldKind::Choice(options) = &field.kind else {
+        return None;
+    };
+    options
+        .iter()
+        .find(|option| &option.value == value)
+        .map(|option| option.label.clone())
 }
 
 /// "Write fizzbuzz.py · Codex, GPT-6.2-Sol": the chat a `start_chat` request would start.

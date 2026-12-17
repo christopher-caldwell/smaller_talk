@@ -81,6 +81,7 @@ impl Setup {
                 id: interaction.id.clone(),
                 approved,
                 answers: Default::default(),
+                elicitation: None,
             },
         });
     }

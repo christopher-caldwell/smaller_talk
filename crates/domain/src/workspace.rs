@@ -269,7 +269,13 @@ pub struct Question {
 pub enum InteractionKind {
     Approval(ApprovalPresentation),
     Questions(Vec<Question>),
-    LeavePlan { detail: String },
+    LeavePlan {
+        detail: String,
+    },
+    /// An MCP server asks the user to finish a step in their browser.
+    OpenLink(crate::LinkRequest),
+    /// An MCP server asks the user to fill in a flat form.
+    Form(crate::FormRequest),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -340,6 +346,8 @@ pub struct InteractionResponse {
     pub id: String,
     pub approved: bool,
     pub answers: BTreeMap<String, Vec<String>>,
+    /// The answer to an MCP server's request. It never comes from `approved`.
+    pub elicitation: Option<crate::ElicitationReply>,
 }
 
 #[derive(Clone, Debug)]

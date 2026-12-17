@@ -4,6 +4,8 @@ mod browser_pane;
 mod commands;
 mod composer_panel;
 mod drafts;
+#[cfg(test)]
+mod elicitation_tests;
 mod instructions;
 mod linked;
 mod logs;
@@ -136,6 +138,7 @@ fn conversation_chat(event: &ConversationEvent) -> Uuid {
         | ConversationEvent::FinalAnswer { chat_id, .. }
         | ConversationEvent::Interaction { chat_id, .. }
         | ConversationEvent::InteractionResolved { chat_id, .. }
+        | ConversationEvent::Notice { chat_id, .. }
         | ConversationEvent::Plan { chat_id, .. }
         | ConversationEvent::Delegations { chat_id, .. } => *chat_id,
     }
@@ -229,13 +232,53 @@ impl ChatViewState {
 }
 
 pub(crate) struct PendingInteraction {
+    /// Names this showing of the card. Provider request IDs can repeat, so clicks bind to this
+    /// and a replacement card with the same ID never takes an earlier card's callbacks.
+    pub serial: u64,
     pub request: Interaction,
     pub editors: Vec<Entity<Composer>>,
     pub answers: BTreeMap<String, Vec<String>>,
     pub details: bool,
+    /// The user tried to submit a form, so its field errors are shown.
+    pub attempted: bool,
+}
+
+/// Opens a link for the user.
+pub(crate) type LinkOpener = std::rc::Rc<dyn Fn(&mut gpui::App, &str)>;
+
+pub(crate) fn next_serial() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What the user chose on a request from an MCP server.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Decision {
+    Accept,
+    Decline,
+    Cancel,
 }
 
 impl PendingInteraction {
+    /// What each form field holds now: typed text from its editor, other values as chosen.
+    pub(crate) fn form_values(&self, cx: &gpui::App) -> BTreeMap<String, Vec<String>> {
+        let mut held = self.answers.clone();
+        if let InteractionKind::Form(form) = &self.request.kind {
+            for (field, editor) in form.fields.iter().zip(&self.editors) {
+                if is_typed(&field.kind) {
+                    let text = editor.read(cx).content();
+                    if !text.is_empty() {
+                        held.insert(field.key.clone(), vec![text]);
+                    } else if held.get(&field.key).is_none_or(|held| held != &[""]) {
+                        // Only a deliberately chosen empty value stays; blank means unset.
+                        held.remove(&field.key);
+                    }
+                }
+            }
+        }
+        held
+    }
+
     fn answers_with_edits(&self, cx: &gpui::App) -> BTreeMap<String, Vec<String>> {
         let mut answers = self.answers.clone();
         if let InteractionKind::Questions(questions) = &self.request.kind {
@@ -265,6 +308,14 @@ fn dismiss_deferred(state: &mut ChatViewState) {
             state.activity = Some(Activity::Working);
         }
     }
+}
+
+/// Fields the user types into, as opposed to choosing.
+pub(crate) fn is_typed(kind: &FieldKind) -> bool {
+    matches!(
+        kind,
+        FieldKind::Text { .. } | FieldKind::Integer { .. } | FieldKind::Number { .. }
+    )
 }
 
 #[cfg_attr(test, derive(Default))]
@@ -473,6 +524,8 @@ pub struct ChatsView {
     persist: mpsc::UnboundedSender<Persist>,
     pub(crate) content_inset: gpui::Pixels,
     last_window_width: gpui::Pixels,
+    /// How a request's link is opened; tests swap in one that records it.
+    pub(crate) opener: LinkOpener,
 }
 
 impl ChatsView {
@@ -777,6 +830,7 @@ impl ChatsView {
             persist,
             content_inset: px(24.),
             last_window_width: px(0.),
+            opener: std::rc::Rc::new(|cx, url| cx.open_url(url)),
         };
         cx.subscribe(
             &view.management_search,
@@ -1815,10 +1869,12 @@ impl ChatsView {
                     .entry(id)
                     .or_default()
                     .push_back(PendingInteraction {
+                        serial: next_serial(),
                         request: interaction,
                         editors: vec![],
                         answers: BTreeMap::new(),
                         details: false,
+                        attempted: false,
                     });
                 return;
             }
@@ -1937,6 +1993,11 @@ impl ChatsView {
                 });
                 return;
             }
+            ConversationEvent::Notice { text, .. } => {
+                state.error = Some(text);
+                cx.notify();
+                return;
+            }
             ConversationEvent::InteractionResolved { id, .. } => {
                 if state
                     .pending
@@ -1955,13 +2016,21 @@ impl ChatsView {
                 state.interaction_scroll = ScrollHandle::new();
                 let count = match &interaction.kind {
                     InteractionKind::Questions(q) => q.len(),
+                    InteractionKind::Form(form) => form.fields.len(),
                     _ => 0,
                 };
-                let editors = (0..count)
+                let editors: Vec<Entity<Composer>> = (0..count)
                     .map(|_| {
                         let editor = cx.new(Composer::new_single_line);
                         editor.update(cx, |s, _| {
-                            s.set_placeholder("Type a custom answer…");
+                            s.set_placeholder(
+                                if count > 0 && matches!(interaction.kind, InteractionKind::Form(_))
+                                {
+                                    "Type your answer…"
+                                } else {
+                                    "Type a custom answer…"
+                                },
+                            );
                             s.set_font_size(13.);
                         });
                         cx.subscribe(&editor, |_, _, _: &composer::Changed, cx| cx.notify())
@@ -1973,11 +2042,39 @@ impl ChatsView {
                         editor
                     })
                     .collect();
+                let mut answers = BTreeMap::new();
+                if let InteractionKind::Form(form) = &interaction.kind
+                    && form.action_field().is_none()
+                {
+                    for (field, editor) in form.fields.iter().zip(&editors) {
+                        // A default is applied once, here; the user can then change or clear it.
+                        // A choice with no default stays unset, so nothing consequential is preselected.
+                        if field.default.is_empty() {
+                            continue;
+                        }
+                        if is_typed(&field.kind) && field.default != [""] {
+                            let text = field.default.concat();
+                            editor.update(cx, |editor, cx| {
+                                editor.load_draft(
+                                    &Draft {
+                                        text,
+                                        ..Draft::default()
+                                    },
+                                    cx,
+                                )
+                            });
+                        } else {
+                            answers.insert(field.key.clone(), field.default.clone());
+                        }
+                    }
+                }
                 state.pending = Some(PendingInteraction {
+                    serial: next_serial(),
                     details: false,
                     request: interaction,
                     editors,
-                    answers: BTreeMap::new(),
+                    answers,
+                    attempted: false,
                 });
                 state.activity = Some(Activity::Waiting);
                 self.focus_composer = true;
@@ -2467,12 +2564,27 @@ impl ChatsView {
                 id,
                 approved,
                 answers: Default::default(),
+                elicitation: None,
             };
             app.answer(chat, &response);
         }
     }
 
     pub(crate) fn respond(&mut self, id: Uuid, approved: bool, cx: &mut Context<Self>) {
+        // A yes or no, or Enter in a field, never answers an MCP server's request.
+        if self
+            .states
+            .get(&id)
+            .and_then(|state| state.pending.as_ref())
+            .is_some_and(|pending| {
+                matches!(
+                    pending.request.kind,
+                    InteractionKind::OpenLink(_) | InteractionKind::Form(_)
+                )
+            })
+        {
+            return;
+        }
         if self
             .states
             .get(&id)
@@ -2517,12 +2629,107 @@ impl ChatsView {
                     id: pending.request.id,
                     approved,
                     answers,
+                    elicitation: None,
                 },
             ));
         }
         state.activity = Some(Activity::Working);
         state.error = None;
         cx.notify();
+    }
+
+    /// Answer the request `request` in chat `id`. A click that outlived its card, or belongs to
+    /// an earlier one, finds a different request ID and does nothing.
+    pub(crate) fn respond_elicitation(
+        &mut self,
+        id: Uuid,
+        serial: u64,
+        decision: Decision,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.states.get_mut(&id) else {
+            return;
+        };
+        let Some(pending) = state
+            .pending
+            .as_mut()
+            .filter(|pending| pending.serial == serial && !pending.request.deferred)
+        else {
+            return;
+        };
+        let reply = match (&pending.request.kind, decision) {
+            (InteractionKind::OpenLink(_), Decision::Accept) => ElicitationReply::Accept(None),
+            (InteractionKind::Form(form), Decision::Accept) => {
+                match form.collect(&pending.form_values(cx)) {
+                    Ok(values) => ElicitationReply::Accept(Some(values)),
+                    Err(_) => {
+                        pending.attempted = true;
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+            (InteractionKind::OpenLink(_) | InteractionKind::Form(_), Decision::Decline) => {
+                ElicitationReply::Decline
+            }
+            (InteractionKind::OpenLink(_) | InteractionKind::Form(_), Decision::Cancel) => {
+                ElicitationReply::Cancel
+            }
+            _ => return,
+        };
+        let request_id = pending.request.id.clone();
+        state.clear_approval_text();
+        state.pending = None;
+        state.activity = Some(Activity::Working);
+        state.error = None;
+        self.focus_composer = true;
+        let _ = self.persist.send(Persist::Respond(
+            id,
+            InteractionResponse {
+                id: request_id,
+                elicitation: Some(reply),
+                ..Default::default()
+            },
+        ));
+        cx.notify();
+    }
+
+    /// Open the link of the browser request `request`, only while its card is the one showing.
+    pub(crate) fn open_request_link(&mut self, id: Uuid, serial: u64, cx: &mut Context<Self>) {
+        if let Some(pending) = self.visible_request(id)
+            && pending.serial == serial
+            && let InteractionKind::OpenLink(link) = &pending.request.kind
+        {
+            let url = link.url.clone();
+            let opener = self.opener.clone();
+            opener(cx, &url);
+        }
+    }
+
+    /// Choose, or clear, one value of a choice or boolean field on the showing form.
+    pub(crate) fn choose_form_value(
+        &mut self,
+        id: Uuid,
+        serial: u64,
+        key: &str,
+        value: &str,
+        multiple: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pending) = self.visible_request(id)
+            && pending.serial == serial
+            && matches!(pending.request.kind, InteractionKind::Form(_))
+        {
+            let held = pending.answers.entry(key.to_owned()).or_default();
+            match held.iter().position(|held| held == value) {
+                Some(index) => {
+                    held.remove(index);
+                }
+                None if multiple => held.push(value.to_owned()),
+                None => *held = vec![value.to_owned()],
+            }
+            cx.notify();
+        }
     }
 
     /// Send the chosen answers to a deferred question as the next message, or dismiss it.

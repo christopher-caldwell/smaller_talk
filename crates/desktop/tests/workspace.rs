@@ -649,6 +649,7 @@ async fn leaving_plan_mode_mid_turn_keeps_the_new_native_session() {
                     id: interaction.id,
                     approved: true,
                     answers: Default::default(),
+                    elicitation: None,
                 })
                 .unwrap();
             approved = true;

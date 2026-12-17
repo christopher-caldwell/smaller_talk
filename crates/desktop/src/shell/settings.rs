@@ -946,7 +946,8 @@ impl ChatsView {
     ) -> gpui::Div {
         let settings = self.settings_for_edit();
         let mut tabs = row()
-            .gap_4()
+            .flex_wrap()
+            .gap_x_4()
             .border_b_1()
             .border_color(gpui::rgba((BORDER << 8) | 0x66));
         for (section, label) in [

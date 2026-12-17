@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+gpui-updater-core.workspace = true
 anyhow = "1"
 chrono = { workspace = true, features = ["clock"] }
 gpui.workspace = true

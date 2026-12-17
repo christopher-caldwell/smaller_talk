@@ -1,10 +1,11 @@
 //! Developer check, never run by tests: install a model from an archive already on disk (its
 //! pinned checksum is still verified), then speak a synthetic sample through the real engine.
 //!
-//!   cargo run -p smaller-talk-speech --example speak -- DATA_DIR ARCHIVE.tar.bz2 [say|digits|install]
+//!   cargo run -p smaller-talk-speech-helper --example speak -- DATA_DIR ARCHIVE.tar.bz2 [say|digits|install]
 use smaller_talk_application::{EngineEvent, ReadAloudPlayer, SpeechModelStore, Voice};
 use smaller_talk_domain::{ReadAloudSettings, SPEECH_MODELS};
-use smaller_talk_speech::{Fetcher, ModelSpec, ModelStore, start_engine};
+use smaller_talk_speech::{Fetcher, ModelSpec, ModelStore};
+use smaller_talk_speech_helper::start_engine;
 use std::{path::Path, sync::mpsc, time::Duration};
 use uuid::Uuid;
 

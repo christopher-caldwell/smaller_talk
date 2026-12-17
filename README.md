@@ -6,13 +6,17 @@ Download the Apple Silicon DMG from [GitHub Releases](https://github.com/christo
 
 The app is ad-hoc signed without Apple notarization. macOS may block the first launch. Only if you trust the download, follow [Apple’s instructions for opening an unverified app](https://support.apple.com/en-us/102445).
 
-Choose **Set Up** to create your local database. To upgrade, quit all copies, replace the app in Applications, then choose **Update Database** if prompted. Quit cancels setup. The app uses the same `~/Library/Application Support/SmallerTalk/chats.sqlite3` as a source build. Back it up with the app closed before upgrading. When Finder starts the app in `/`, chats without a project use the `Workspace` folder beside the database.
+Choose **Set Up** to create your local database. Use **Smaller Talk → Check for Updates…** and choose **Install and Restart** when ready. Checks are manual. You can also quit all copies and replace the app in Applications. Choose **Update Database** if prompted. Quit cancels setup. The app uses the same `~/Library/Application Support/SmallerTalk/chats.sqlite3` as a source build. Back it up with the app closed before upgrading. When Finder starts the app in `/`, chats without a project use the `Workspace` folder beside the database.
+
+**Read Aloud** is optional. Choose **Settings → Read Aloud → Enable Read Aloud** to download the speech engine and Kokoro model. See [Read aloud](docs/read-aloud.md) for sizes and removal.
 
 ## Publish a release
 
 On an Apple Silicon Mac with the [local build tools](#local-setup), run `just dmg`. Test the resulting `target/Smaller-Talk-<version>-macos-arm64.dmg` before publishing. To test independently, launch the copied app’s `Contents/MacOS/Smaller Talk` executable with `SMALLER_TALK_DATA_DIR` set to an empty temporary directory.
 
-The version comes from `[workspace.package]` in `Cargo.toml`. When bumping it, refresh and commit `Cargo.lock` too. Push a matching `vMAJOR.MINOR.PATCH` tag on the release commit to trigger the [release workflow](.github/workflows/release.yml). It builds and verifies the DMG on a macOS ARM64 runner and publishes it with generated release notes. No updater is bundled.
+The version comes from `[workspace.package]` in `Cargo.toml`. When bumping it, refresh and commit `Cargo.lock` too. Push a matching `vMAJOR.MINOR.PATCH` tag on the release commit to trigger the [release workflow](.github/workflows/release.yml). The workflow builds the DMG and the separate speech helper on macOS ARM64. It signs both, verifies them against `release.pub`, then publishes the DMG, compressed speech helper and two Minisign signatures together. The speech signature covers the decompressed executable. The app requires a matching signed version for each download.
+
+The GitHub Actions secret `SMALLER_TALK_SIGNING_KEY` holds the complete unencrypted Minisign private key file corresponding to the public key in `release.pub`. Keep a secure backup outside the repository. Changing this key without a transition breaks updates for existing installations. To check a local build with the same signing script, run `bash scripts/sign_release.sh <version> <private-key-path>` after `just dmg` with Minisign installed.
 
 ## Project notes
 

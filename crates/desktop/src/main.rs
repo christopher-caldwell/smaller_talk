@@ -13,6 +13,8 @@ mod shell;
 mod startup;
 mod theme;
 mod transcript;
+#[cfg(target_os = "macos")]
+mod updates;
 
 use anyhow::{Context as _, bail};
 use gpui::{
@@ -59,6 +61,7 @@ actions!(
     smaller_talk,
     [
         Quit,
+        CheckForUpdates,
         CloseTab,
         NewChat,
         NextTab,
@@ -85,6 +88,10 @@ pub(crate) fn set_menus(cx: &mut App, browser: bool) {
         MenuItem::action("Search Chats", SearchChats),
         MenuItem::action("Toggle Sidebar", ToggleSidebar),
     ];
+    #[cfg(target_os = "macos")]
+    if updates::packaged() {
+        items.insert(1, MenuItem::action("Check for Updates…", CheckForUpdates));
+    }
     if browser {
         items.push(MenuItem::action("Toggle Browser", ToggleBrowser));
     }
@@ -220,6 +227,7 @@ fn main() -> anyhow::Result<()> {
         .parent()
         .context("database has no parent")?
         .to_path_buf();
+    let helper = smaller_talk_speech::Helper::new(&data_dir);
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let downloads = home.as_ref().map(|h| h.join("Downloads"));
     let diagnostics_log = Arc::new(smaller_talk_infrastructure::LocalDiagnostics::new(
@@ -400,8 +408,17 @@ fn main() -> anyhow::Result<()> {
         scheduler,
         app_approvals: Some(app_approvals),
         speech: shell::SpeechServices {
-            models: Arc::new(smaller_talk_speech::ModelStore::new(&data_dir)),
-            engine: Arc::new(smaller_talk_speech::start_engine),
+            models: Arc::new(smaller_talk_speech::SpeechPack::new(
+                &data_dir,
+                helper.clone(),
+            )),
+            engine: {
+                let helper = helper.clone();
+                let handle = runtime.handle().clone();
+                Arc::new(move |sink| {
+                    smaller_talk_speech::start_engine(helper.clone(), &handle, sink)
+                })
+            },
         },
     };
     let app = gpui_platform::application().with_assets(theme::Icons);
@@ -412,7 +429,11 @@ fn main() -> anyhow::Result<()> {
             cx.activate(true);
         }
     });
+    #[cfg(target_os = "macos")]
+    let update_handle = runtime.handle().clone();
     app.run(move |cx: &mut App| {
+        #[cfg(target_os = "macos")]
+        updates::register(cx, helper, update_handle);
         gpui_base::init(cx);
         rich_text::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());

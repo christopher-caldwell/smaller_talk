@@ -1,12 +1,13 @@
 //! Read aloud: one reading at a time, driven by commands and by the events a speech engine
 //! reports back. The engine and model downloads are outer capabilities; this module owns the
 //! session identity and what the owner may see and do in each state.
+use serde::{Deserialize, Serialize};
 use smaller_talk_domain::Pronunciation;
 use std::{path::PathBuf, sync::Arc};
 use uuid::Uuid;
 
 /// What to say and how. The text is a snapshot of the displayed reply.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Voice {
     pub model_dir: PathBuf,
     pub speaker: u32,
@@ -16,14 +17,14 @@ pub struct Voice {
     pub pronunciations: Vec<Pronunciation>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ReadRequest {
     pub session: u64,
     pub text: String,
     pub voice: Voice,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PreviewRequest {
     pub id: u64,
     pub text: String,
@@ -45,7 +46,7 @@ pub trait SpeechEngine: Send + Sync {
     fn unload(&self);
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum EngineEvent {
     /// Audio is playing, for the first time or after waiting for more.
     Playing {
@@ -343,7 +344,11 @@ pub enum ModelError {
 pub trait SpeechModelStore: Send + Sync {
     /// The directory of a usable installed model, or None if it is missing or damaged.
     fn directory(&self, id: &str) -> Option<PathBuf>;
-    /// Blocking. Reports (bytes received, total bytes) while downloading.
+    /// A partial install can still be removed or repaired.
+    fn has_files(&self, id: &str) -> bool {
+        self.directory(id).is_some()
+    }
+    /// Blocking. Total bytes is zero during the optional engine download.
     fn install(&self, id: &str, progress: &dyn Fn(u64, u64)) -> Result<(), ModelError>;
     /// Delete the app-owned copy. Callers stop and unload the engine first.
     fn remove(&self, id: &str) -> Result<(), ModelError>;

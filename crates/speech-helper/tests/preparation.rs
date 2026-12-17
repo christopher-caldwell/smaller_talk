@@ -1,7 +1,7 @@
 //! What gets spoken for a reply, checked without a model or any audio.
 #![cfg(speech_native)]
 use smaller_talk_domain::{Pronunciation, ReadAloudSettings};
-use smaller_talk_speech::prepared_text;
+use smaller_talk_speech_helper::prepared_text;
 
 fn rules(settings: &ReadAloudSettings) -> Vec<Pronunciation> {
     settings.effective_pronunciations()

@@ -64,6 +64,11 @@ def package():
         }
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
         make_icon(work, contents / "Resources")
+        licenses = contents / "Resources" / "Licenses"
+        licenses.mkdir()
+        shutil.copyfile("crates/desktop/LICENSE-GPUI-APACHE", licenses / "LICENSE-GPUI-APACHE")
+        shutil.copyfile("crates/speech/NOTICE.md", licenses / "Read-Aloud.md")
+        shutil.copyfile("crates/speech/LICENSE-utf8proc.md", licenses / "LICENSE-utf8proc.md")
         run("codesign", "--force", "--sign", "-", app)
         run("codesign", "--verify", "--strict", app)
         (volume / "Applications").symlink_to("/Applications")

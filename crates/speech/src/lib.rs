@@ -9,6 +9,8 @@ mod code_blocks;
 #[cfg(speech_native)]
 mod native;
 #[cfg(speech_native)]
+mod phonemes;
+#[cfg(speech_native)]
 pub use native::prepared_text;
 
 /// Create the engine. It loads no model and opens no audio until a reading or preview starts.

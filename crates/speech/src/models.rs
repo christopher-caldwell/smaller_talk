@@ -12,14 +12,7 @@ use std::{
 };
 
 /// Files a model needs before it counts as installed.
-const REQUIRED_FILES: [&str; 5] = [
-    "model.onnx",
-    "voices.bin",
-    "tokens.txt",
-    "lexicon-us-en.txt",
-    "LICENSE",
-];
-const REQUIRED_DIRECTORY: &str = "espeak-ng-data";
+const REQUIRED_FILES: [&str; 4] = ["model.onnx", "voices.bin", "tokens.txt", "LICENSE"];
 
 #[derive(Clone, Debug)]
 pub struct ModelSpec {
@@ -144,7 +137,6 @@ fn has_assets(dir: &Path) -> bool {
     REQUIRED_FILES
         .iter()
         .all(|name| fs::metadata(dir.join(name)).is_ok_and(|m| m.is_file() && m.len() > 0))
-        && fs::read_dir(dir.join(REQUIRED_DIRECTORY)).is_ok_and(|mut d| d.next().is_some())
 }
 
 impl SpeechModelStore for ModelStore {
@@ -216,6 +208,8 @@ impl ModelStore {
             .arg("-C")
             .arg(&extract)
             .args(["--no-same-owner", "--no-same-permissions"])
+            // Skip legacy phonemizer data, dictionaries and unrelated language assets.
+            .args(REQUIRED_FILES.map(|name| format!("{}/{name}", spec.id)))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -223,7 +217,7 @@ impl ModelStore {
             .map_err(|e| failed(format!("The archive could not be opened: {e}")))?;
         if !status.success() {
             return Err(failed(
-                "The archive could not be unpacked and was discarded.",
+                "The archive is missing required files or could not be unpacked.",
             ));
         }
         let unpacked = extract.join(&spec.id);
@@ -443,7 +437,8 @@ mod tests {
         assert_eq!(r.requests.load(Ordering::SeqCst), 0);
         r.store.install(ID, &|_, _| {}).unwrap();
         assert_eq!(r.requests.load(Ordering::SeqCst), 1);
-        assert!(r.store.directory(ID).is_some());
+        let installed = r.store.directory(ID).unwrap();
+        assert!(!installed.join("espeak-ng-data").exists());
         // Staging is gone, and looking again or restarting asks for nothing.
         assert!(
             !fs::read_dir(r.dir.path().join("speech-models"))

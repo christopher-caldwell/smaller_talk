@@ -25,7 +25,7 @@ final class Kokoro {
 
     init(directory: String) throws {
         self.directory = directory
-        let paths = ["model.onnx", "voices.bin", "tokens.txt", "lexicon-us-en.txt", "espeak-ng-data"]
+        let paths = ["model.onnx", "voices.bin", "tokens.txt"]
             .map { directory + "/" + $0 }
         guard paths.allSatisfy({ FileManager.default.isReadableFile(atPath: $0) }) else { throw EngineError.model }
         let strings = paths.map { strdup($0) }
@@ -35,8 +35,6 @@ final class Kokoro {
         config.model.kokoro.model = UnsafePointer(strings[0]!)
         config.model.kokoro.voices = UnsafePointer(strings[1]!)
         config.model.kokoro.tokens = UnsafePointer(strings[2]!)
-        config.model.kokoro.lexicon = UnsafePointer(strings[3]!)
-        config.model.kokoro.data_dir = UnsafePointer(strings[4]!)
         config.model.kokoro.length_scale = 1
         config.model.num_threads = 4
         config.model.debug = 0
@@ -52,14 +50,27 @@ final class Kokoro {
 
     deinit { SherpaOnnxDestroyOfflineTts(model) }
 
-    func buffer(_ block: SpeechBlock, voice: Int32, speed: Float) throws -> AVAudioPCMBuffer {
+    func buffer(_ block: SpeechBlock, speaker: Int32, speed: Float) throws -> AVAudioPCMBuffer {
         var config = SherpaOnnxGenerationConfig()
-        config.sid = voice
+        config.sid = speaker
         config.speed = speed
         config.silence_scale = 0.2
-        guard let generated = SherpaOnnxOfflineTtsGenerateWithConfig(model, block.text, &config, nil, nil) else {
-            throw EngineError.synthesis
+        // The text was prepared on this worker; Rust turns it into phonemes (loqui-g2p).
+        guard let raw = block.text.withCString({ st_g2p_phonemize(speaker, $0) }) else { throw EngineError.model }
+        defer { st_g2p_release(raw) }
+        // sherpa-onnx splits long phoneme sequences at word or punctuation boundaries.
+        let codes = String(cString: raw).unicodeScalars.map { Int32($0.value) }
+        guard !codes.isEmpty else { throw EngineError.synthesis }
+        var length = Int32(codes.count)
+        let result = codes.withUnsafeBufferPointer { ptr in
+            withUnsafePointer(to: &length) { len in
+                config.phoneme_codepoints = ptr.baseAddress
+                config.phoneme_codepoints_lens = len
+                config.phoneme_codepoints_num_sentences = 1
+                return SherpaOnnxOfflineTtsGenerateWithConfig(model, "", &config, nil, nil)
+            }
         }
+        guard let generated = result else { throw EngineError.synthesis }
         defer { SherpaOnnxDestroyOfflineTtsGeneratedAudio(generated) }
         let wave = generated.pointee
         guard wave.sample_rate == 24_000, wave.n > 0, let samples = wave.samples else { throw EngineError.synthesis }
@@ -156,7 +167,7 @@ final class SpeechEngine {
             previewPlayer.stop()
             audio.stop()
         }
-        worker.sync { kokoro = nil }
+        worker.sync { kokoro = nil; st_g2p_unload() }
     }
 
     private func report(_ session: UInt64, _ kind: Kind, _ a: Double = 0, _ b: Double = 0, _ message: String? = nil) {
@@ -291,7 +302,10 @@ final class SpeechEngine {
     /// Blocks until the model is released, so the caller may then delete its files. Call it
     /// from a background thread.
     func unload() {
-        worker.sync { self.kokoro = nil }
+        worker.sync {
+            self.kokoro = nil
+            st_g2p_unload()
+        }
     }
 
     // MARK: State (only on `control`)
@@ -445,7 +459,7 @@ final class SpeechEngine {
         if kokoro?.directory != voice.directory { kokoro = nil }
         if kokoro == nil { kokoro = try Kokoro(directory: voice.directory) }
         guard let kokoro else { throw EngineError.model }
-        return try kokoro.buffer(block, voice: voice.speaker, speed: voice.speed)
+        return try kokoro.buffer(block, speaker: voice.speaker, speed: voice.speed)
     }
 }
 

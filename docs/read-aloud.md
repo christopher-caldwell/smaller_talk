@@ -1,7 +1,10 @@
 # Read aloud
 
 Read aloud speaks a completed assistant reply on this Mac, offline, with the Kokoro 82M model
-through sherpa-onnx. It is off until you choose to install a model.
+through sherpa-onnx. It is off until you choose to install a model. After Markdown and
+pronunciation overrides are applied, loqui-g2p converts English text to phonemes locally.
+It uses a neural fallback for unfamiliar words. Emma uses British English and the other
+four voices use American English.
 
 ## Using it
 
@@ -25,9 +28,10 @@ is announced once as “Code block” and never spoken.
 
 - Models live in `speech-models/` beside `chats.sqlite3` (`SMALLER_TALK_DATA_DIR` applies). The
   download streams to a private staging folder, is checked against a pinned SHA-256, listed
-  and unpacked only if it contains plain files inside the model's folder, validated, then
-  renamed into place. A working install is never overwritten in place. Removing a model
-  deletes only that folder.
+  and checked for unsafe paths and links. Only the model, voices, tokens and license
+  are extracted, validated and renamed into place. Existing installations still work.
+  The upstream archive includes legacy eSpeak data, which the app neither installs nor uses.
+  A working install is never overwritten in place. Removing a model deletes only that folder.
 - Settings (model id, speaker, speed, number style, your pronunciations) are in the existing
   settings JSON. Text being read, previews and pronunciation drafts are not logged or written
   to files.
@@ -37,10 +41,11 @@ is announced once as “Code block” and never spoken.
 
 ## Building
 
-`just deps` also restores the pinned sherpa-onnx 1.13.8 macOS arm64 static libraries and
+`just deps` also restores the pinned sherpa-onnx 2.0.4 macOS arm64 static libraries and
 `c-api.h` into the ignored `vendor/sherpa-onnx/` (checksum-verified, cached under
 `.dev/dependency-archives/`). The Swift engine in `crates/speech/swift` is compiled by that
-crate's `build.rs` with the Xcode command-line tools. No model is downloaded, bundled or built.
+crate's `build.rs` with the Xcode command-line tools. The app bundles the
+pronunciation data. The Kokoro voice model stays a separate download.
 Other platforms build without the engine and show Read aloud as unavailable.
 
 `cargo run -p smaller-talk-speech --example speak -- DATA_DIR ARCHIVE [say|digits|install]`

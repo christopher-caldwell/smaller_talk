@@ -40,7 +40,7 @@ def package():
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise SystemExit("Release versions must be MAJOR.MINOR.PATCH")
     binary = target / "release" / desktop["name"]
-    run("lipo", "-verify_arch", "arm64", binary)
+    run("lipo", binary, "-verify_arch", "arm64")
     output = target / f"Smaller-Talk-{version}-macos-arm64.dmg"
     with tempfile.TemporaryDirectory(dir=target) as temp:
         work = Path(temp)

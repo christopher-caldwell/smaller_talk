@@ -1,0 +1,17 @@
+[package]
+name = "smaller-talk-speech"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[dependencies]
+smaller-talk-application = { path = "../application" }
+smaller-talk-domain = { path = "../domain" }
+serde_json.workspace = true
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
+uuid.workspace = true

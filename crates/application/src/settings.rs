@@ -35,6 +35,8 @@ pub enum SaveSettingsError {
     Storage(#[from] PersistenceError),
     #[error("Choose a rewrite model before enabling automatic shortening")]
     RewriteModelRequired,
+    #[error("The Read aloud settings are not valid")]
+    InvalidReadAloud,
 }
 
 pub struct SettingsService {
@@ -56,6 +58,7 @@ impl SettingsService {
             AppSettingsValidationError::RewriteModelRequired => {
                 SaveSettingsError::RewriteModelRequired
             }
+            AppSettingsValidationError::InvalidReadAloud => SaveSettingsError::InvalidReadAloud,
         })?;
         Ok(self.writes.save_app_settings(settings).await?)
     }

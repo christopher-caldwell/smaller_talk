@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use smaller_talk_application::*;
 use smaller_talk_database::{
-    SqliteChatStore, create_empty_database, migrate_existing, open_existing,
+    SqliteChatStore, create_empty_database, migrate_existing, needs_setup, open_existing,
 };
 use smaller_talk_domain::*;
 use std::{
@@ -18,10 +18,33 @@ async fn store(path: &std::path::Path) -> Arc<SqliteChatStore> {
 }
 
 #[tokio::test]
+async fn packaged_setup_rejects_an_unsuccessful_migration() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("chats.sqlite3");
+    create_empty_database(&path).await.unwrap();
+    migrate_existing(&path).await.unwrap();
+    let pool = open_existing(&path).await.unwrap();
+    sqlx::query("UPDATE _sqlx_migrations SET success = FALSE WHERE version = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    assert!(matches!(
+        needs_setup(&path).await,
+        Err(smaller_talk_database::DatabaseSetupError::Migration(
+            sqlx::migrate::MigrateError::Dirty(1)
+        ))
+    ));
+}
+
+#[tokio::test]
 async fn workspace_migration_preserves_legacy_history_and_bindings() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("old.sqlite3");
+    assert!(needs_setup(&path).await.unwrap());
+    assert!(!path.exists());
     create_empty_database(&path).await.unwrap();
+    assert!(needs_setup(&path).await.unwrap());
     let migrations = temp.path().join("migrations");
     std::fs::create_dir(&migrations).unwrap();
     std::fs::write(
@@ -50,7 +73,9 @@ async fn workspace_migration_preserves_legacy_history_and_bindings() {
     .await
     .unwrap();
     pool.close().await;
+    assert!(needs_setup(&path).await.unwrap());
     migrate_existing(&path).await.unwrap();
+    assert!(!needs_setup(&path).await.unwrap());
     let upgraded = SqliteChatStore::new(open_existing(&path).await.unwrap());
     assert_eq!(
         upgraded

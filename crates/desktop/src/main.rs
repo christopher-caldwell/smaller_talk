@@ -7,6 +7,8 @@ mod notes;
 mod rich_text;
 mod run;
 mod selection;
+#[cfg(target_os = "macos")]
+mod setup;
 mod shell;
 mod startup;
 mod theme;
@@ -167,6 +169,21 @@ fn main() -> anyhow::Result<()> {
         Some(other) => bail!("unknown command {other:?}; use --help"),
         None => {}
     }
+    let mut launch_folder = std::env::current_dir()?;
+    #[cfg(target_os = "macos")]
+    if command.is_none() {
+        let executable = std::env::current_exe()?;
+        if executable.ends_with("Contents/MacOS/Smaller Talk") {
+            if !setup::ready(&runtime, &path, &executable)? {
+                return Ok(());
+            }
+            // Finder starts apps in /. Never use the filesystem root as an agent workspace.
+            if launch_folder == std::path::Path::new("/") {
+                launch_folder = path.with_file_name("Workspace");
+                std::fs::create_dir_all(&launch_folder)?;
+            }
+        }
+    }
     let store = Arc::new(SqliteChatStore::new(
         runtime.block_on(open_existing(&path)).with_context(|| {
             format!(
@@ -243,7 +260,7 @@ fn main() -> anyhow::Result<()> {
             store.clone(),
             store.clone(),
             router.clone(),
-            std::env::current_dir()?,
+            launch_folder.clone(),
         )
         .with_workspace(store.clone(), store.clone())
         .with_accepted_input_writes(store.clone())
@@ -304,7 +321,7 @@ fn main() -> anyhow::Result<()> {
             chats: chats.clone(),
             queue: queue.clone(),
             clock: Arc::new(SystemClock),
-            launch_folder: std::env::current_dir()?,
+            launch_folder: launch_folder.clone(),
         },
         schedule_output,
     ));
@@ -372,7 +389,7 @@ fn main() -> anyhow::Result<()> {
             "gh".into(),
         )),
         runner: Arc::new(command_runner(runtime.handle().clone())),
-        launch_folder: std::env::current_dir()?,
+        launch_folder,
         chats,
         conversation,
         queue,

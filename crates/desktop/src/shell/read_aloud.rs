@@ -104,6 +104,9 @@ impl ReadAloudUi {
     }
 }
 
+#[cfg(test)]
+mod tests;
+
 const SAMPLE: &str = "Request 4096 returned in 2.5 seconds through the API.";
 
 fn clock(seconds: f64) -> String {

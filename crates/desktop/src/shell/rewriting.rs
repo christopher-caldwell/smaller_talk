@@ -94,6 +94,20 @@ impl ChatsView {
                 .as_ref()
                 .is_some_and(|s| s.provider == v.provider && s.model.as_ref() == Some(&v.model))
     }
+    /// Show a shortened version of a saved final answer, as a click on Show shortened does.
+    #[cfg(test)]
+    pub(super) fn show_shortened_for_test(&mut self, message: &Message, text: &str) {
+        self.rewriting
+            .sources
+            .insert(message.id, message.body.clone());
+        self.rewriting.variants.insert(
+            message.id,
+            Shortened {
+                text: text.into(),
+                showing: true,
+            },
+        );
+    }
     pub(crate) fn showing_shortened(&self, message: Uuid) -> bool {
         self.rewriting
             .variants

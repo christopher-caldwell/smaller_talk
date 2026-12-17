@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 #[cfg(speech_native)]
 mod native;
+#[cfg(speech_native)]
+pub use native::prepared_text;
 
 /// Create the engine. It loads no model and opens no audio until a reading or preview starts.
 /// `sink` receives every report, from a thread of the engine's own.

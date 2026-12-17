@@ -43,6 +43,12 @@ unsafe extern "C" {
     );
     fn st_speech_stop_preview(engine: *mut c_void, id: u64);
     fn st_speech_unload(engine: *mut c_void);
+    fn st_speech_prepare(
+        text: *const c_char,
+        digits: i32,
+        pronunciations: *const c_char,
+    ) -> *mut c_char;
+    fn st_speech_release(text: *mut c_char);
 }
 
 extern "C" fn deliver(
@@ -202,5 +208,29 @@ impl SpeechEngine for NativeEngine {
     fn unload(&self) {
         // SAFETY: as above.
         unsafe { st_speech_unload(self.handle) }
+    }
+}
+
+/// What would be spoken for `text`, one block per line. Loads no model and plays nothing.
+pub fn prepared_text(
+    text: &str,
+    digit_by_digit: bool,
+    pronunciations: &[smaller_talk_domain::Pronunciation],
+) -> String {
+    let pairs: Vec<[&str; 2]> = pronunciations
+        .iter()
+        .map(|p| [p.term.as_str(), p.speak_as.as_str()])
+        .collect();
+    let text = c_string(text);
+    let rules = c_string(&serde_json::to_string(&pairs).unwrap_or_else(|_| "[]".into()));
+    // SAFETY: both strings are valid and NUL-terminated; the result is copied and released.
+    unsafe {
+        let raw = st_speech_prepare(text.as_ptr(), i32::from(digit_by_digit), rules.as_ptr());
+        if raw.is_null() {
+            return String::new();
+        }
+        let owned = CStr::from_ptr(raw).to_string_lossy().into_owned();
+        st_speech_release(raw);
+        owned
     }
 }

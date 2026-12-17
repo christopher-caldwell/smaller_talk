@@ -524,3 +524,19 @@ func st_speech_stop_preview(_ pointer: UnsafeMutableRawPointer, _ id: UInt64) {
 func st_speech_unload(_ pointer: UnsafeMutableRawPointer) {
     engine(pointer).unload()
 }
+
+/// The text the engine would speak for a reply, one block per line. Used by tests; it loads
+/// no model and makes no sound. Release the result with `st_speech_release`.
+@_cdecl("st_speech_prepare")
+func st_speech_prepare(_ text: UnsafePointer<CChar>, _ digits: Int32,
+                       _ pronunciations: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
+    let voice = makeVoice(text, 0, 100, digits, pronunciations)
+    let blocks = MarkdownSpeech(pronunciations: voice.pronunciations, digitByDigit: digits != 0)
+        .blocks(String(cString: text))
+    return strdup(blocks.map(\.text).joined(separator: "\n"))
+}
+
+@_cdecl("st_speech_release")
+func st_speech_release(_ pointer: UnsafeMutablePointer<CChar>?) {
+    free(pointer)
+}

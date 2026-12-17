@@ -5397,6 +5397,7 @@ dependencies = [
 name = "smaller-talk-speech"
 version = "0.1.0"
 dependencies = [
+ "pulldown-cmark",
  "serde_json",
  "sha2",
  "smaller-talk-application",

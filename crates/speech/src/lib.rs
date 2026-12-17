@@ -5,6 +5,7 @@ pub use models::{CurlFetcher, Fetcher, ModelSpec, ModelStore};
 use smaller_talk_application::{EngineEvent, SpeechEngine};
 use std::sync::Arc;
 
+mod code_blocks;
 #[cfg(speech_native)]
 mod native;
 #[cfg(speech_native)]

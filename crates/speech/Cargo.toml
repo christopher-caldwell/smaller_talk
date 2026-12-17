@@ -9,6 +9,7 @@ build = "build.rs"
 [dependencies]
 smaller-talk-application = { path = "../application" }
 smaller-talk-domain = { path = "../domain" }
+pulldown-cmark = "0.13"
 serde_json.workspace = true
 sha2 = "0.10"
 

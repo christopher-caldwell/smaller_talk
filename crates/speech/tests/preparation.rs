@@ -121,3 +121,25 @@ fn a_longer_or_quoted_or_unclosed_fence_hides_exactly_its_code() {
     assert!(!spoken.contains("Code block."), "{spoken}");
     assert!(spoken.contains("Next."), "{spoken}");
 }
+
+#[test]
+fn fences_inside_fences_quotes_and_lists_are_one_announcement_with_prose_kept() {
+    let rules = rules(&ReadAloudSettings::default());
+    for text in [
+        "Before\n```md\n> ```\nSECRET\n```\nAfter",
+        "Before\n\n- ```rust\n  SECRET\n  ```\n\nAfter",
+        "Before\n\n> ```\n> SECRET\n> ```\n\nAfter",
+    ] {
+        let spoken = prepared_text(text, false, &rules);
+        assert_eq!(
+            spoken.matches("Code block.").count(),
+            1,
+            "{text:?} -> {spoken}"
+        );
+        assert!(!spoken.contains("SECRET"), "{text:?} -> {spoken}");
+        assert!(
+            spoken.contains("Before") && spoken.contains("After"),
+            "{text:?} -> {spoken}"
+        );
+    }
+}

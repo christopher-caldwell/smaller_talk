@@ -152,7 +152,7 @@ fn voice(voice: &Voice) -> VoiceStrings {
 impl SpeechEngine for NativeEngine {
     fn read(&self, request: ReadRequest) {
         let v = voice(&request.voice);
-        let text = c_string(&request.text);
+        let text = c_string(&crate::code_blocks::mark_code_blocks(&request.text));
         // SAFETY: all pointers are valid NUL-terminated strings Swift copies before returning.
         unsafe {
             st_speech_read(
@@ -185,7 +185,7 @@ impl SpeechEngine for NativeEngine {
     }
     fn preview(&self, request: PreviewRequest) {
         let v = voice(&request.voice);
-        let text = c_string(&request.text);
+        let text = c_string(&crate::code_blocks::mark_code_blocks(&request.text));
         // SAFETY: all pointers are valid NUL-terminated strings Swift copies before returning.
         unsafe {
             st_speech_preview(
@@ -221,7 +221,7 @@ pub fn prepared_text(
         .iter()
         .map(|p| [p.term.as_str(), p.speak_as.as_str()])
         .collect();
-    let text = c_string(text);
+    let text = c_string(&crate::code_blocks::mark_code_blocks(text));
     let rules = c_string(&serde_json::to_string(&pairs).unwrap_or_else(|_| "[]".into()));
     // SAFETY: both strings are valid and NUL-terminated; the result is copied and released.
     unsafe {

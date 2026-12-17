@@ -77,34 +77,16 @@ struct MarkdownSpeech {
         return pronounceNumbers(pronounce(spoken))
     }
 
-    /// The line without block-quote markers, so a fence inside a quote is still a fence.
-    private static func unquoted(_ line: String) -> String {
-        var rest = Substring(line)
-        while rest.first == ">" {
-            rest = rest.dropFirst()
-            rest = rest.drop(while: { $0 == " " })
-        }
-        return String(rest)
-    }
-
-    /// A code fence line: a run of three or more backticks or tildes, then optional text.
-    /// A closing fence must use the same character, be at least as long as the opener, and have
-    /// nothing after it. A backtick opener's text may not contain a backtick.
-    private static func fence(_ line: String) -> (marker: Character, length: Int, info: String)? {
-        guard let marker = line.first, marker == "`" || marker == "~" else { return nil }
-        let run = line.prefix(while: { $0 == marker })
-        guard run.count >= 3 else { return nil }
-        let info = line.dropFirst(run.count).trimmingCharacters(in: .whitespaces)
-        if marker == "`" && info.contains("`") { return nil }
-        return (marker, run.count, info)
-    }
+    /// Rust replaces each fenced code block with this character before the text gets here (see
+    /// `crates/speech/src/code_blocks.rs`), so quotes, list items and fence lengths are settled by
+    /// a real Markdown parser. Each marker is announced once.
+    static let codeMarker: Character = "\u{E000}"
 
     func blocks(_ markdown: String) -> [SpeechBlock] {
         let lines = markdown.components(separatedBy: .newlines)
         var result: [SpeechBlock] = []
         var paragraph: [String] = []
         var headers: [String] = []
-        var inCode: (marker: Character, length: Int, info: String)?
         var inList = false
 
         func emit(_ text: String, pause: Double) {
@@ -139,17 +121,8 @@ struct MarkdownSpeech {
 
         for (index, raw) in lines.enumerated() {
             let line = raw.trimmingCharacters(in: .whitespaces)
-            let unquoted = Self.unquoted(line)
-            if let open = inCode {
-                if let close = Self.fence(unquoted), close.marker == open.marker,
-                   close.length >= open.length, close.info.isEmpty {
-                    inCode = nil
-                }
-                continue
-            }
-            if let open = Self.fence(unquoted) {
+            if line.contains(Self.codeMarker) {
                 flush()
-                inCode = open
                 emit("Code block.", pause: 0.28)
                 continue
             }

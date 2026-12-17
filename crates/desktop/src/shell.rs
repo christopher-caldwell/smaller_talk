@@ -495,6 +495,7 @@ pub struct ChatsView {
     app_settings: AppSettings,
     settings_open: bool,
     settings_section: settings::SettingsSection,
+    settings_tabs_scroll: ScrollHandle,
     global_settings_save: settings::GlobalSettingsSave,
     settings_focus: Option<FocusHandle>,
     model_search: Entity<Composer>,
@@ -804,6 +805,7 @@ impl ChatsView {
             app_settings,
             settings_open: false,
             settings_section: settings::SettingsSection::default(),
+            settings_tabs_scroll: ScrollHandle::new(),
             global_settings_save: settings::GlobalSettingsSave::default(),
             settings_focus: None,
             model_search: cx.new(Composer::new_single_line),
@@ -3163,7 +3165,7 @@ impl Render for ChatsView {
                     if matches!(this.popup, Some(Popup::Settings(_))) {
                         this.dismiss_popup(window, cx);
                     }
-                    this.settings_section = settings::SettingsSection::Providers;
+                    this.select_settings_section(settings::SettingsSection::Providers);
                     cx.notify();
                 }
                 if matches!(this.popup, Some(Popup::Models | Popup::Skills)) || this.settings_open {
@@ -3229,4 +3231,28 @@ fn long_histories_render_on_demand_and_keep_the_reader_in_place(cx: &mut gpui::T
         list.logical_scroll_top().offset_in_item,
         anchor.offset_in_item
     );
+}
+
+#[gpui::test]
+fn settings_tabs_scroll_horizontally_in_one_row(cx: &mut gpui::TestAppContext) {
+    let mut harness = run_blocks::tests::Harness::new();
+    let (view, cx) = harness.open("First", cx);
+    let tabs = view.update_in(cx, |v, window, cx| {
+        v.open_settings(window, cx);
+        v.settings_tabs_scroll.clone()
+    });
+    cx.run_until_parked();
+    let first = tabs.bounds_for_item(0).unwrap();
+    let last = tabs
+        .bounds_for_item(settings::SettingsSection::ReadAloud as usize)
+        .unwrap();
+    assert_eq!(first.top(), last.top());
+    assert!(last.right() > tabs.bounds().right());
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: tabs.bounds().center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(-tabs.max_offset().x, px(0.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert!(last.right() + tabs.offset().x <= tabs.bounds().right());
 }

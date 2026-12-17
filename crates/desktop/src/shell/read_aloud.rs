@@ -194,7 +194,7 @@ impl ChatsView {
             self.read_aloud.feedback =
                 Some("Choose and install a speech model, then click Read aloud again.".into());
             self.open_settings(window, cx);
-            self.settings_section = settings::SettingsSection::ReadAloud;
+            self.select_settings_section(settings::SettingsSection::ReadAloud);
             return;
         };
         let text = self.displayed_response(&message).0;

@@ -250,6 +250,12 @@ impl ChatsView {
             .collect();
         Some(execution)
     }
+    pub(super) fn select_settings_section(&mut self, section: SettingsSection) {
+        self.settings_section = section;
+        // The tabs render in SettingsSection declaration order.
+        self.settings_tabs_scroll.scroll_to_item(section as usize);
+    }
+
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_management(None, cx);
         let return_focus = self
@@ -261,7 +267,7 @@ impl ChatsView {
             self.settings_focus = return_focus;
         }
         self.settings_open = true;
-        self.settings_section = SettingsSection::Providers;
+        self.select_settings_section(SettingsSection::Providers);
         self.focus_composer = false;
         self.model_query.clear();
         self.model_search.update(cx, |e, cx| {
@@ -946,8 +952,10 @@ impl ChatsView {
     ) -> gpui::Div {
         let settings = self.settings_for_edit();
         let mut tabs = row()
-            .flex_wrap()
-            .gap_x_4()
+            .id("settings-tabs")
+            .overflow_x_scroll()
+            .track_scroll(&self.settings_tabs_scroll)
+            .gap_4()
             .border_b_1()
             .border_color(gpui::rgba((BORDER << 8) | 0x66));
         for (section, label) in [
@@ -966,7 +974,7 @@ impl ChatsView {
                     element_id("settings-section", label),
                     cx,
                     move |this, window, cx| {
-                        this.settings_section = section;
+                        this.select_settings_section(section);
                         if section == SettingsSection::ScheduledTasks {
                             this.load_schedules();
                         }
@@ -981,6 +989,7 @@ impl ChatsView {
                         cx.notify();
                     },
                 )
+                .flex_shrink_0()
                 .px_1()
                 .py_2()
                 .rounded_none()

@@ -2,7 +2,7 @@
 //! that wakes a parent when a child it drove finishes a turn.
 //!
 //! Every rule is enforced here, in the tool handlers. A provider may skip its approval prompt
-//! (Auto and Full access), so the approval card is presentation only.
+//! (Auto and Full access), so unlinked access requires the app’s own approval.
 mod ask;
 mod watch;
 
@@ -252,23 +252,45 @@ impl LinkedChatService {
         Ok(None)
     }
 
-    async fn linked_chat(
-        &self,
-        caller: Uuid,
-        target: Uuid,
-    ) -> Result<(LinkRelation, Chat), LinkedChatError> {
-        let relation = self.relation(caller, target).await?.ok_or_else(|| {
-            refused(format!(
-                "Chat {target} is not linked to this chat. Use list_linked_chats to see the chats you can reach."
-            ))
-        })?;
-        let chat = self
-            .ports
+    /// Resolve once, before checking the link or requesting approval. Never list candidates.
+    async fn target_id(&self, caller: Uuid, target: &str) -> Result<Uuid, LinkedChatError> {
+        let target = target.trim();
+        if target.is_empty() {
+            return Err(refused("A chat UUID or exact title is required."));
+        }
+        let id = if let Ok(id) = Uuid::parse_str(target) {
+            id
+        } else {
+            let wanted = target.to_lowercase();
+            let mut matches = self
+                .ports
+                .chats
+                .list_chats()
+                .await?
+                .into_iter()
+                .filter(|chat| {
+                    chat.archived_at.is_none() && chat.title.trim().to_lowercase() == wanted
+                });
+            let (Some(found), None) = (matches.next(), matches.next()) else {
+                return Err(refused(
+                    "No single chat has that title. Ask the user for a UUID or unique exact title. Do not guess.",
+                ));
+            };
+            found.id
+        };
+        if id == caller {
+            return Err(refused("That is this chat. Name a different chat."));
+        }
+        Ok(id)
+    }
+
+    async fn active_target(&self, id: Uuid) -> Result<Chat, LinkedChatError> {
+        self.ports
             .chats
-            .find_chat(target)
+            .find_chat(id)
             .await?
-            .ok_or_else(|| refused(format!("Chat {target} no longer exists.")))?;
-        Ok((relation, chat))
+            .filter(|chat| chat.archived_at.is_none())
+            .ok_or_else(|| refused("That chat was archived or deleted."))
     }
 
     pub async fn start_chat(
@@ -473,7 +495,7 @@ impl LinkedChatService {
     pub async fn send_message(
         &self,
         caller: Uuid,
-        target: Uuid,
+        target: &str,
         message: &str,
     ) -> Result<(), LinkedChatError> {
         self.require_enabled().await?;
@@ -481,12 +503,11 @@ impl LinkedChatService {
         if message.is_empty() {
             return Err(refused("The message is empty."));
         }
-        let (relation, chat) = self.linked_chat(caller, target).await?;
-        if chat.archived_at.is_some() {
-            return Err(refused(
-                "That chat is archived. The user must restore it first.",
-            ));
-        }
+        let target = self.target_id(caller, target).await?;
+        let relation = self.relation(caller, target).await?.ok_or_else(|| {
+            refused("That chat is not linked. Use ask_chat with its UUID or exact title to request approval.")
+        })?;
+        self.active_target(target).await?;
         let sender = self
             .ports
             .chats
@@ -639,10 +660,47 @@ impl LinkedChatService {
     pub async fn read(
         &self,
         caller: Uuid,
-        target: Uuid,
+        target: &str,
     ) -> Result<LinkedChatAnswer, LinkedChatError> {
         self.require_enabled().await?;
-        let (_, chat) = self.linked_chat(caller, target).await?;
+        let target = self.target_id(caller, target).await?;
+        let chat = if self.relation(caller, target).await?.is_some() {
+            self.ports
+                .chats
+                .find_chat(target)
+                .await?
+                .ok_or_else(|| refused("That chat no longer exists."))?
+        } else {
+            let reader = self.active_target(caller).await?;
+            let source = self.active_target(target).await?;
+            let card = ApprovalPresentation {
+                action: ApprovalAction::Tool,
+                fields: [("Share the latest answer from", source), ("With", reader)]
+                    .into_iter()
+                    .map(|(label, chat)| ApprovalField {
+                        label: label.into(),
+                        value: format!("{} ({})", chat.title, chat.id),
+                        monospace: false,
+                    })
+                    .collect(),
+                explanation: Some("This allows one read and does not link the chats.".into()),
+                raw_arguments: serde_json::json!({"from": target, "to": caller}).to_string(),
+                allow_label: "Share once".into(),
+                linked_chat: None,
+            };
+            if !self
+                .ports
+                .approvals
+                .ask(caller, "Share another chat's latest answer?", card)
+                .await
+                .map_err(|error| refused(error.to_string()))?
+            {
+                return Err(refused("The user declined to share the answer."));
+            }
+            self.require_enabled().await?;
+            self.active_target(caller).await?;
+            self.active_target(target).await?
+        };
         let text = self.ports.store.latest_answer(target).await?;
         let (text, truncated) = match &text {
             Some(text) => {

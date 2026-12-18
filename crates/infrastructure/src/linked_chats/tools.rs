@@ -37,7 +37,7 @@ fn always_load() -> Value {
 }
 
 /// What the agent is told about `start_chat` in `initialize`, while it is offered.
-const START_CHAT_INSTRUCTIONS: &str = "Smaller Talk, the app this chat runs in, can start linked chats: separate chats in its sidebar, each with its own agent, on any model the user has, that the user can open and steer. When the user asks for a linked chat or linked task, a separate chat, or to hand work to another chat or model in a chat of its own, call start_chat (load it through tool search if it is deferred). A built-in subagent is not a linked chat: it runs inside this turn and the user cannot open it. start_chat returns at once; end your turn after it, and you are woken when that chat finishes a turn.";
+const START_CHAT_INSTRUCTIONS: &str = "Smaller Talk, the app this chat runs in, can start linked chats: separate chats in its sidebar, each with its own agent, on any model the user has, that the user can open and steer. When the user asks for a linked chat or linked task, a separate chat, or to hand work to another chat or model in a chat of its own, call start_chat (load it through tool search if it is deferred). A built-in subagent is not a linked chat: it runs inside this turn and the user cannot open it. start_chat returns at once; end your turn after it, and you are woken when that chat finishes a turn. For an existing chat identified by UUID or exact title, use ask_chat to send a question or read_linked_chat to read its latest answer. Both work with unlinked chats after user approval.";
 
 /// The instructions for this caller: only while `start_chat` is offered to it.
 async fn instructions_for(services: &Services, caller: Uuid) -> Option<&'static str> {
@@ -178,12 +178,12 @@ fn initialize(params: &Value) -> Value {
 fn definitions(child: bool) -> Vec<Value> {
     let chat_id = json!({
         "type": "string",
-        "description": "The id of a linked chat, from start_chat, list_linked_chats or a note."
+        "description": "The chat's UUID or unique exact title."
     });
     let mut tools = vec![
         json!({
             "name": "send_message",
-            "description": "Send a message to a linked chat: the chat that started this one, or a chat this one started. It is queued and becomes that chat's next message; this call does not wait for a reply. Messaging a chat you started wakes you again when it finishes that turn.",
+            "description": "Send a message by UUID or exact title. For an unlinked chat use ask_chat instead. This tool reaches only a linked chat: the chat that started this one, or a chat this one started. It is queued and becomes that chat's next message; this call does not wait for a reply. Messaging a chat you started wakes you again when it finishes that turn.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -202,7 +202,7 @@ fn definitions(child: bool) -> Vec<Value> {
         }),
         json!({
             "name": "read_linked_chat",
-            "description": format!("Read the last answer of a linked chat in full, up to {} KiB. Use it after a note says the chat finished a turn: the note quotes only the start.", READ_ANSWER_BYTES / 1024),
+            "description": format!("Read another chat's latest answer by UUID or exact title. Unlinked chats require user approval for each read. Returns the answer up to {} KiB. Use it after a note says the chat finished a turn: the note quotes only the start.", READ_ANSWER_BYTES / 1024),
             "inputSchema": {
                 "type": "object",
                 "properties": { "chat_id": chat_id },
@@ -240,11 +240,11 @@ fn definitions(child: bool) -> Vec<Value> {
 fn ask_definition() -> Value {
     json!({
         "name": "ask_chat",
-        "description": "Ask one of the user's existing chats a question, when the user names that chat. Write the question so it stands on its own: that chat cannot see this conversation. The user checks the destination and wording first, so the call can take minutes. Then end your turn: the chat's answer arrives here as a new message, for you to explain to the user.",
+        "description": "Send a question to an existing chat by UUID or exact title, even if unlinked. Write the question so it stands on its own: that chat cannot see this conversation. The user must approve the destination and wording before delivery. Then end your turn: the chat's answer arrives here as a new message, for you to explain to the user.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "title": { "type": "string", "description": "The chat's exact title, as the user gave it." },
+                "title": { "type": "string", "description": "The chat's UUID or unique exact title, as the user gave it." },
                 "question": { "type": "string", "description": "The question, complete on its own." }
             },
             "required": ["title", "question"],
@@ -401,11 +401,6 @@ fn string(arguments: &Value, key: &str) -> Result<Option<String>, String> {
 
 fn required(arguments: &Value, key: &str) -> Result<String, String> {
     string(arguments, key)?.ok_or_else(|| format!("{key} is required."))
-}
-
-fn chat_id(arguments: &Value) -> Result<Uuid, String> {
-    let value = required(arguments, "chat_id")?;
-    Uuid::parse_str(value.trim()).map_err(|_| format!("{value:?} is not a chat id."))
 }
 
 fn number(arguments: &Value, key: &str) -> Result<Option<u32>, String> {
@@ -699,9 +694,9 @@ async fn run(
             ))
         }
         "send_message" => {
-            let target = chat_id(arguments)?;
+            let target = required(arguments, "chat_id")?;
             service
-                .send_message(caller, target, &required(arguments, "message")?)
+                .send_message(caller, &target, &required(arguments, "message")?)
                 .await
                 .map_err(failed)?;
             Ok(format!("Queued for chat {target}."))
@@ -727,7 +722,7 @@ async fn run(
         }
         "read_linked_chat" => {
             let answer = service
-                .read(caller, chat_id(arguments)?)
+                .read(caller, &required(arguments, "chat_id")?)
                 .await
                 .map_err(failed)?;
             let header = format!(

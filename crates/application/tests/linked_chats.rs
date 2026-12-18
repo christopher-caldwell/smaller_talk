@@ -361,14 +361,14 @@ async fn start_chat_follows_plan_mode_limits_and_named_models() {
 }
 
 #[tokio::test]
-async fn messages_and_reads_reach_only_linked_chats() {
+async fn linked_messages_accept_ids_and_titles_and_refuse_unlinked_targets() {
     let mut s = setup(true).await;
     let parent = s.chat().await;
     let stranger = s.chat().await;
     let run = s.turn(parent, "go").await;
     for (tool, arguments) in [
         ("send_message", json!({"chat_id": stranger, "message":"hi"})),
-        ("read_linked_chat", json!({"chat_id": stranger})),
+        ("read_linked_chat", json!({"chat_id": parent})),
         ("read_linked_chat", json!({"chat_id": "not-an-id"})),
     ] {
         let (text, error) = call(&run, tool, arguments).await;
@@ -397,7 +397,7 @@ async fn messages_and_reads_reach_only_linked_chats() {
     let (text, error) = call(
         &asked,
         "send_message",
-        json!({"chat_id": child, "message":"haiku.txt"}),
+        json!({"chat_id": " kid ", "message":"haiku.txt"}),
     )
     .await;
     assert!(!error, "{text}");
@@ -709,9 +709,20 @@ impl Setup {
     }
     /// Call `ask_chat` from `run`, up to the card it shows.
     async fn ask(&mut self, run: &Run, title: &str) -> (Interaction, Asking) {
-        let endpoint = run.request.linked_chats.clone().unwrap();
         let arguments = json!({"title": title, "question": " Why SQLite? "});
-        let asking = tokio::spawn(async move { call_at(&endpoint, "ask_chat", arguments).await });
+        let (card, asking) = self.request_card(run, "ask_chat", arguments).await;
+        assert!(card.deferred, "a card that outlives its turn");
+        (card, asking)
+    }
+
+    async fn request_card(
+        &mut self,
+        run: &Run,
+        tool: &'static str,
+        arguments: serde_json::Value,
+    ) -> (Interaction, Asking) {
+        let endpoint = run.request.linked_chats.clone().unwrap();
+        let asking = tokio::spawn(async move { call_at(&endpoint, tool, arguments).await });
         loop {
             let event = self.next_event("a card should be shown").await;
             if let QueueEvent::Conversation(ConversationEvent::Interaction {
@@ -724,7 +735,6 @@ impl Setup {
     }
     /// Answer the card as the window does: to the app, whether or not the turn is still running.
     fn respond(&self, chat: Uuid, card: &Interaction, approved: bool) {
-        assert!(card.deferred, "a card that outlives its turn");
         self.approvals.answer(
             chat,
             &InteractionResponse {
@@ -784,7 +794,7 @@ async fn an_asked_chat_answers_once_and_only_the_answer_comes_back() {
     let b = s.named("Chat B").await;
     let unrelated = s.turn(a, "unrelated work").await;
     let run = s.turn(b, "Ask Chat A why it chose SQLite.").await;
-    let (card, asking) = s.ask(&run, "  chat a ").await;
+    let (card, asking) = s.ask(&run, &a.to_string()).await;
     let InteractionKind::Approval(shown) = &card.kind else {
         panic!("an approval: {card:?}");
     };
@@ -806,7 +816,7 @@ async fn an_asked_chat_answers_once_and_only_the_answer_comes_back() {
     let (text, error) = asking.await.unwrap();
     assert!(
         !error
-            && text.contains("chat \"Chat A\"")
+            && text.contains(&a.to_string())
             && text.contains("Do not say the question was sent"),
         "{text}"
     );
@@ -859,15 +869,40 @@ async fn an_asked_chat_answers_once_and_only_the_answer_comes_back() {
         woken.request.prompt,
         chat_answer("Chat A", a, QuestionReply::Answer("It is one file."))
     );
-    let (text, error) = call(&woken, "read_linked_chat", json!({"chat_id": a})).await;
-    assert!(error && text.contains("not linked"), "{text}");
+    // Asking did not grant read access. Each read needs its own decision.
+    let (card, reading) = s
+        .request_card(&woken, "read_linked_chat", json!({"chat_id": "chat a"}))
+        .await;
+    assert!(!card.deferred);
+    let InteractionKind::Approval(shown) = &card.kind else {
+        panic!("expected approval")
+    };
+    assert!(shown.fields[0].value.contains(&a.to_string()));
+    assert!(shown.fields[1].value.contains(&b.to_string()));
+    s.respond(b, &card, true);
+    let (text, error) = reading.await.unwrap();
+    assert!(!error && text.contains("It is one file."), "{text}");
+    let (card, reading) = s
+        .request_card(&woken, "read_linked_chat", json!({"chat_id": a}))
+        .await;
+    s.respond(b, &card, false);
+    let (text, error) = reading.await.unwrap();
+    assert!(
+        error && text.contains("declined") && !text.contains("It is one file."),
+        "{text}"
+    );
     assert_eq!(s.db.link_of_child(a).await.unwrap(), None);
     assert_eq!(s.db.link_of_child(b).await.unwrap(), None);
     woken.answer("Chat A chose it because it is one file.");
     s.no_run().await;
     let again = s.turn(a, "carry on").await;
-    let (text, error) = call(&again, "read_linked_chat", json!({"chat_id": b})).await;
-    assert!(error && text.contains("not linked"), "{text}");
+    let (card, reading) = s
+        .request_card(&again, "read_linked_chat", json!({"chat_id": b}))
+        .await;
+    s.queue.set_archived(b, true).await.unwrap();
+    s.respond(a, &card, true);
+    let (text, error) = reading.await.unwrap();
+    assert!(error && text.contains("archived"), "{text}");
     again.answer("ok");
     s.no_run().await;
 }
@@ -895,7 +930,7 @@ async fn a_question_is_refused_or_declined_without_sending() {
         );
     }
     // Declined: nothing is sent, and the chat is not told.
-    let (card, asking) = s.ask(&run, "Chat A").await;
+    let (card, asking) = s.ask(&run, "  chat a ").await;
     asking.await.unwrap();
     s.respond(b, &card, false);
 

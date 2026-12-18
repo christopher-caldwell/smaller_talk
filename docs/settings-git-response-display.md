@@ -1,25 +1,17 @@
 # Settings, Git review, and response display
 
-Smaller Talk remains a native Rust/GPUI application using the installed Codex and Claude Code CLIs. This change adds global provider/model preferences, searchable model pickers, structured approvals, a read-only Git panel, and an opt-in answer-shortening prototype.
-
-## Upgrade
-
-Quit the old build, run `just db-migrate`, then start the new build with `just run`. Migration 4 adds global settings, final-answer metadata, and shortened variants. It preserves chats, bindings, drafts, projects, and the message queue. Ordinary application startup still never creates or migrates the database.
-
 ## Settings and models
 
-Open Settings from the sidebar gear or Cmd+,. Back to chat and Escape return to the existing chat without changing its draft or reading position.
+Click the sidebar gear or press **Cmd+,** to open Settings. Back to chat and Escape return to the existing chat without changing its draft or reading position.
 
-The Instructions tab adds global preferences, with project-specific preferences available from each project's menu. See [Custom instructions](custom-instructions.md) for migration, precedence, session behavior, and verification.
+See [Custom instructions](custom-instructions.md) for global and project preferences.
 
-Providers & Models and Response Display have separate tabs that stay visible while scrolling. New-chat defaults use compact selectors above the model list; each model row has a visibility switch. The rewrite-model selector and automatic-shortening switch live only in Response Display.
-
-Providers & Models contains:
+**Providers & Models** includes the following controls.
 
 - Enable/disable controls and separate installation/sign-in status. Status checks do not open an agent session or start a login flow.
 - Explicit model refresh, with a five-minute execution-side cache. Superseded refresh/configuration results are discarded.
-- An Advanced executable override. Resolution order is the provider's `SMALLER_TALK_*_BIN` environment override, the saved path, then normal executable discovery.
-- Search by provider, display name, or model identifier; visibility toggles; a default model and effort for new chats; and a separate rewrite-model choice.
+- An Advanced executable override. Resolution order is `SMALLER_TALK_CODEX_BIN` or `SMALLER_TALK_CLAUDE_BIN`, the saved path, then normal executable discovery.
+- Search by provider, display name, or model identifier, visibility toggles, and a default model and effort for new chats.
 
 Authentication remains owned by the CLI. Smaller Talk stores no passwords, API keys, or subscription claims. Successful sign-in and advertised models do not guarantee account access to every model.
 
@@ -27,9 +19,7 @@ Existing chats retain their selections when defaults change or a model is hidden
 
 The composer model picker includes a focused search input, clear action, no-results state, and Manage models link. Spaces and paste edit the query; Up/Down navigate results; Enter selects; Escape dismisses and restores focus. Hidden and disabled choices are excluded without silently changing an existing selection.
 
-## Approval and layout changes
-
-Assistant status, errors, approvals, queue cards, transcript, and composer share the same centered content-column dimensions. Activity labels align with the composer instead of the pane edge. Transcript spacing follows the Markdown structure: headings introduce groups, consecutive list items sit closer together, and Copy and response-display actions share a compact row. Code blocks, tables, quotes, and sent attachments retain their content and selection behavior with lighter borders and tighter padding.
+## Approvals
 
 Approval adapters provide typed presentation fields. Searches show the query, commands show the command and working folder, files show paths, and permissions retain their requested scope. Details expands the original JSON arguments. Native request IDs, inputs, and response mapping are unchanged. Permission grants scoped to a turn are labeled Allow for this turn; ordinary one-time actions retain Approve once. Approval titles and decision actions stay visible while the request body scrolls, including in short windows. Command blocks and original JSON use a quieter inset surface; smaller field labels distinguish metadata from the action itself.
 
@@ -45,7 +35,7 @@ Git runs with argument arrays and NUL-delimited status parsing and literal paths
 
 ## Answer shortening
 
-Response Display chooses a rewrite model and offers Automatically shorten long answers, off by default. Shorten appears on newly completed, successful Chat answers with verifiable final-answer metadata. Legacy answers, plans, failed/interrupted output, questions, approvals, and tool details are excluded.
+**Settings → Response Display** offers **Automatically shorten long answers**, off by default. Shorten appears on newly completed, successful Chat answers with verifiable final-answer metadata. Legacy answers, plans, failed/interrupted output, questions, approvals, and tool details are excluded.
 
 Normal output continues streaming. Manual shortening and automatic shortening above 300 prose words produce a separately stored variant. Fenced code is excluded from the threshold. Shortened is explicitly labeled and Original remains available. Automatic switching is deferred when text is selected, the user has scrolled away, the chat is in the background, or a later answer is current. A ready action allows switching afterward. Copy follows the displayed answer; search and conversation continuation use the original.
 
@@ -60,19 +50,6 @@ Rewrites receive only the final answer and rewrite instructions. Code, quotes, l
 One rewrite runs at a time, independently of chat delivery. The timeout is 60 seconds, sources are capped at 128 KiB without truncation, duplicate requests reuse matching saved results, and changed/deleted sources are rejected. Pending jobs are not replayed after restart. Rewriting consumes additional provider quota and adds latency.
 
 ## Verification
-
-Normal checks:
-
-```sh
-just format-check
-just lint
-just check
-just test
-SQLX_OFFLINE=true cargo build --workspace --locked
-SQLX_OFFLINE=true rustup run 1.89.0 cargo check --workspace --all-targets --locked
-```
-
-Checked SQLx metadata for the new external query files is included under `.sqlx`. The existing explicit database setup/migration commands remain the source of schema changes.
 
 Tests cover settings restart/isolation, disabled-provider queue preservation, refresh races, typed approval details, Git edge cases and unchanged index content, rewrite deduplication, original/search preservation, stale sources, timeout/worker recovery, and CLI isolation validation.
 

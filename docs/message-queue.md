@@ -1,6 +1,6 @@
 # Message queue
 
-Enter and Cmd+Enter send when a chat is idle and queue follow-ups while it is working. Shift+Enter always inserts a newline. The composer button changes from an arrow to a queue icon when submission will queue. There is no keyboard-hint footer.
+Enter and Cmd+Enter send when a chat is idle and queue follow-ups while it is working. Shift+Enter always inserts a newline. The composer button changes from an arrow to a queue icon when submission will queue.
 
 Unsent entries appear in a compact strip immediately above the composer. Steer delivers an entry to the running native session; the trash button removes an unsent entry. The strip scrolls after three rows. At short heights, a pending provider interaction reduces it to one scrolling row and keeps a one-line composer available. Approval content itself scrolls so its actions remain reachable.
 
@@ -30,8 +30,7 @@ Accepted steered messages are saved between assistant segments with their attach
 - Native checks exercised Enter/Cmd+Enter, Shift+Enter multiline drafts, deletion without draft loss, steering and typing focus, restart/Retry/Resume, two concurrent tabs, closing an active tab, and a compact approval with reachable Decline and disabled Steer.
 - Debug RSS samples on the same 40-message long-history view at the default window size: previous build 128,608 KiB; queue build 126,976 KiB. A narrower two-turn/concurrent-tab sample used 70,992 KiB. These are individual observations affected by window geometry and macOS compression, not a stable benchmark or a claim that queuing reduces memory. Queue previews and the existing closed-view cache cleanup remain bounded.
 
-Run `SMALLER_TALK_LIVE=1 SQLX_OFFLINE=true cargo test -p smaller-talk-desktop --test live_providers authenticated_queue_and_steering_both_providers --locked -- --ignored --nocapture` to repeat the authenticated queue smoke test.
-
+The [authenticated provider suite](development.md#checks) includes the queue and steering smoke test.
 
 ## Capacity policy and transaction ownership
 

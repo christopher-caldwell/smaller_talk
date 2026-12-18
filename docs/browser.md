@@ -43,9 +43,7 @@ An area gets its rectangle and the selector and text of up to eight elements ins
 
 Clicking a shape inside an `<svg>` selects the svg, and an icon inside a link or button selects that link or button. Elements inside open shadow roots can be selected; a closed shadow root is selected as its host, and a frame as the frame element with the address it shows. The value of a password or hidden input is left out of the markup. Every page-supplied string is length-capped and kept on one line.
 
-## Benchmark
-
-`just bench --browser` runs the browser scenario on its own: open a 600-card local page, save ten annotations, close and wait for WebKit's processes to exit, repeat the open and close ten times with one annotation each, then send everything through the Codex playback fixture and verify the stored message and images. See [Memory benchmark framework](memory-benchmark.md#browser-pane).
+See the [memory benchmark scenario](memory-benchmark.md#browser-pane) for setup and measurements.
 
 ## Limits
 

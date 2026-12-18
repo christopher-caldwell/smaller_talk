@@ -1,10 +1,10 @@
 # Custom instructions
 
-Global instructions live in **Settings → Instructions**. A project's menu opens **Instructions…** for that project. The existing settings tabs and project metadata editor keep their current structure. Slack's native preferences supplied the visual reference: clear section titles, adjacent helper text, generous spacing, subtle dividers, and a selective preview.
+Global instructions live in **Settings → Instructions**. A project's menu opens **Instructions…** for that project.
 
 Each scope has an enable checkbox, multiline editor, explicit Save and Cancel actions, and a combined preview. Enter adds a line; Cmd+S saves. Disabling instructions preserves their text. Drafts survive switching between instruction scopes during the current application session. Instructions are limited to 16 KiB per scope, with no null characters. Project text supports projects with or without a repository folder.
 
-Quit the old application, run `just db-migrate`, then launch the updated build. Migration 5 adds project instructions, per-turn snapshots, and a native-session instruction fingerprint. Startup does not migrate the database. Global instructions use the existing settings document with backward-compatible defaults; project instructions use their project UUID and are deleted with that project.
+Global instructions use the existing settings document with backward-compatible defaults; project instructions use their project UUID and are deleted with that project.
 
 ## Execution behavior
 
@@ -27,7 +27,7 @@ Adding the task-list section changed every chat's fingerprint once, so each exis
 
 Queued messages resolve the latest saved instructions when dispatched. An active response and its accepted steering retain the original snapshot. Retrying a failed turn uses that turn's original preferences, including after later edits; the app's sections follow the current settings.
 
-A fingerprint of the effective text controls native-session reuse. Unchanged text reuses the session. An effective edit, enabling instructions, or clearing them starts a new native session with the existing saved-conversation handoff. Visible history and attachment references transfer; hidden reasoning and native tool state do not. This avoids stale appended instructions surviving a resume. Editing disabled text does not reset a session. There is no repository-file scanning or provider configuration rewriting.
+A fingerprint of the effective text controls native-session reuse. Unchanged text reuses the session. An effective edit, enabling instructions, or clearing them starts a new native session with the usual [conversation handoff](chat-workspace.md#context-and-storage). This avoids stale appended instructions surviving a resume. Editing disabled text does not reset a session. There is no repository-file scanning or provider configuration rewriting.
 
 ## Verification
 

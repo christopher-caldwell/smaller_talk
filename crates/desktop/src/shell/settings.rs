@@ -941,7 +941,8 @@ impl ChatsView {
              chat asks for approval unless the chat's permissions are Auto or Full access, \
              and is refused in Plan mode. A chat never gets more permissions than the chat \
              that started it. A question to an existing chat is always shown to you before it is \
-             sent. Notes from another chat are another agent's words.",
+             sent. Reading an unlinked chat’s latest answer requires your approval each time. \
+             Notes from another chat are another agent's words.",
         )
     }
 

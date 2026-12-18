@@ -4,9 +4,7 @@ use super::*;
 use crate::schedules::folder_name;
 
 impl LinkedChatService {
-    /// Show the user a card to send `question` to the chat titled `title`. The card stays until
-    /// they answer it, and the question is queued there only if they approve. Returns that
-    /// chat's title.
+    /// Offer a question by UUID or exact title. Only approval queues it.
     pub async fn ask_chat(
         self: &Arc<Self>,
         caller: Uuid,
@@ -19,35 +17,19 @@ impl LinkedChatService {
             return Err(refused("The question is empty."));
         }
         let asker = self.asker(caller).await?;
-        // Only an exact title: nothing here tells the agent which other chats there are.
-        let wanted = title.trim().to_lowercase();
-        let mut matches = self
-            .ports
-            .chats
-            .list_chats()
-            .await?
-            .into_iter()
-            .filter(|chat| {
-                chat.archived_at.is_none() && chat.title.trim().to_lowercase() == wanted
-            });
-        let (Some(found), None) = (matches.next(), matches.next()) else {
-            return Err(refused(
-                "No single chat has that title. Ask the user for the chat's unique title; they can rename it. Do not guess.",
-            ));
-        };
-        if found.id == caller {
-            return Err(refused("That is this chat. Name a different chat."));
-        }
+        let target = self.target_id(caller, title).await?;
+        let found = self.active_target(target).await?;
         let card = self.question_card(&asker, &found, question).await?;
         let service = self.clone();
-        let (target, question) = (found.id, question.to_owned());
+        let question = question.to_owned();
         self.ports
             .approvals
             .offer(caller, "Ask another chat?", card, async move {
                 service.send_question(caller, target, &question).await;
             })
             .map_err(|error| refused(format!("Nothing was shown to the user: {error}")))?;
-        Ok(found.title)
+        // Do not disclose a UUID target’s title before approval.
+        Ok(title.trim().to_owned())
     }
 
     /// Queue an approved question. The turn that asked may be long over, so a failure is shown
@@ -57,13 +39,7 @@ impl LinkedChatService {
             // The card can stay open for days.
             self.require_enabled().await?;
             let asker = self.asker(caller).await?;
-            let target = self
-                .ports
-                .chats
-                .find_chat(target)
-                .await?
-                .filter(|chat| chat.archived_at.is_none())
-                .ok_or_else(|| refused("that chat was archived or deleted"))?;
+            let target = self.active_target(target).await?;
             let text = chat_question(&asker.title, caller, question);
             self.deliver(target.id, caller, OriginKind::Question, text)
                 .await?;

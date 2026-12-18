@@ -47,7 +47,7 @@ Move selection out of the individual `RichText` entities into a selection for th
 - **Unit tests** in `selection.rs`: ordering when the anchor comes after the head, `range_in` for the first, middle and last blocks, `copy_text` separators for each block kind, and grapheme snapping (move the existing tests from `rich_text.rs`).
 - **GPUI test** (`crates/desktop/tests`, with the `VisualTestContext` harness used by `composer.rs` and `shell/activity.rs`): render an assistant message with a paragraph, two list items and a code block. Mouse down in the paragraph, move to the second list item (outside the starting hitbox), mouse up, and dispatch `Copy`. The clipboard should contain the expected text. Also check that a click on a link with no drag still opens it.
 - **Manual check** in a disposable app (`SMALLER_TALK_DATA_DIR`): drag across bullets, across a code block, out the bottom of the window, upward from a later block to an earlier one, and with Cmd+A. Run the rewrite-selection flow too.
-- `just lint` and `just test`.
+- Run the [lint and test checks](../development.md#checks).
 
 ## Files
 

@@ -1,27 +1,18 @@
 # GPUI Kit input migration
 
-The desktop uses GPUI Kit's unstyled `gpui-base` 0.8.0 `Textarea`/`TextareaState` and `Input`/`InputState`. GPUI is pinned to the matching `gpui-pre` 0.3.9 snapshot; native platform construction comes from `gpui-pre-platform` 0.3.9. Rust 1.99.1 is pinned in `rust-toolchain.toml` and the workspace declares Rust 1.99. `just` prioritizes rustup over an older Homebrew compiler.
+The desktop uses GPUI Kit's unstyled `gpui-base` 0.8.0 `Textarea`/`TextareaState` and `Input`/`InputState`. GPUI is pinned to the matching `gpui-pre` 0.3.9 snapshot; native platform construction comes from `gpui-pre-platform` 0.3.9.
 
 ## Ownership and compatibility
 
-`crates/desktop/src/composer.rs` is an application adapter. GPUI Kit owns character/word/line movement, selection, clipboard, edit history, Unicode/IME, wrapping, caret visibility, and scrolling. The adapter retains existing `Changed`, `Submitted`, `Canceled`, and picker-navigation events. Enter submits; Shift+Enter inserts a newline. The instructions editor continues to insert newlines on Enter. Programmatic changes to an unmounted field are queued until its next render, when a window is available to initialize and edit the native input state.
+`crates/desktop/src/composer.rs` is an application adapter. GPUI Kit owns character/word/line movement, selection, clipboard, edit history, Unicode/IME, wrapping, caret visibility, and scrolling. The adapter retains existing `Changed`, `Submitted`, `Canceled`, and picker-navigation events. Programmatic changes to an unmounted field are queued until its next render, when a window is available to initialize and edit the native input state.
 
 Drafts retain the existing text, UTF-8 selection endpoints, skill references, and attachment records. Token IDs encode the complete existing `SkillReference` (provider, workspace, path, name); restoration rebuilds token spans rather than resolving the name to a possibly different resource. The app continues to validate skills at dispatch and gate sending on unavailable references. Inline tokens use GPUI Kit's atomic selection/deletion and token-aware history. The skill picker, metadata warnings, attachment chips, thumbnails, model controls, and queue stay application-owned.
 
 `gpui_base::Root` hosts the app's content and the toolkit's overlay infrastructure. The existing app palette and composer frame are retained. The adapter consumes the toolkit's propagated Enter action to prevent a second newline after submission.
 
-## Vendored patch inventory
+## Local patches
 
-The sources come from the corresponding crates.io packages; their upstream licenses remain in each vendor directory. The workspace patches the actual packages used by the production desktop and the regression tests.
-
-| Package | Local changes | Reason |
-| --- | --- | --- |
-| `gpui-pre` 0.3.9 | `src/arena.rs`: release high-water chunks and element storage inside `force_clear` after dropping elements; retain upstream scope-depth and pointer-safety logic. | Closed large histories must not pin large frame buffers. Nested draws must retain live allocations until the outer scope ends. |
-| `gpui-pre` 0.3.9 | `src/taffy.rs` and `src/window.rs`: trim high-water layout trees, bounds/origin caches, and frame state after clearing. Preserve disabled rounding when replacing the new layout tree. | Retain the existing capacity bounds when large histories close. |
-| `gpui-pre-apple` 0.3.9 | `src/metal_renderer.rs`: two drawables instead of three. | Carry forward the existing Metal surface budget after the renderer moved into a separate package. |
-| `gpui-pre` 0.3.9 | `src/text_system.rs`, `src/text_system/line.rs`: four inline decoration runs instead of 32. | Bound per-line storage when shaping large transcripts. Complex lines can still grow on the heap. |
-| `taffy` 0.13.0 | `TaffyTree::clear` and `remove` also clear/remove `node_context_data`. | Dropping layout nodes must release their measurement contexts. This remains necessary in 0.13.0. |
-| `gpui-base` 0.8.0 | `InputBaseState::transact`: expose the existing edit transaction machinery with before/after selections. `layout_cursors`: ignore a deferred scroll target when fresh content dimensions differ. `BlinkCursor`: a steady cursor instead of a 500 ms blink. | Skill insertion may include delimiter spaces and a reference token; they must undo as one edit. A long paste must reveal its caret after growing to the row limit, rather than applying an offset clamped to the previous content size. Each blink repainted the window, which kept about 54 MiB of Apple GPU driver memory wired while a focused composer sat idle. Shortcut bindings and platform input handling remain upstream. |
+See the [patch inventory](../patches/README.md) for the affected crates, changes, and rationale.
 
 Upstream versions and package paths are verified with `cargo tree -i gpui-pre` and `cargo tree -i taffy`. A GPUI upgrade must recheck all memory controls, not merely retain an unused patch for an older package version.
 

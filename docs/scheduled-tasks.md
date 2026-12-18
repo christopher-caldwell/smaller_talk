@@ -2,10 +2,6 @@
 
 Save a prompt with a cadence, and Smaller Talk runs it as a new chat at those times, while the app is open. The feature is off by default.
 
-## Upgrade
-
-The feature adds migration `0011_schedules.sql`. Run `just db-migrate` before starting an existing installation; the app does not migrate on its own.
-
 ## Use
 
 1. Turn on **Settings → Scheduled Tasks → Run scheduled tasks**.

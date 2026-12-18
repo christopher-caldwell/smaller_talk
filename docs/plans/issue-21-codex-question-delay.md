@@ -39,7 +39,7 @@ The adapter waits described in the first version of this plan are left as they a
 - `agent_protocols.rs`: `codex_offers_an_async_question_without_waiting_for_the_turn_to_end`. The fixture emits commentary, the async question, a 0.4 s pause, an empty closing `final_answer` and `turn/completed`. The card must arrive before the turn finishes, marked deferred, with the right id, prompt and options. The turn must complete without any response from the app, with no trailing empty text and no second card, and the final answer text must be the question.
 - `message_queue.rs`: `deferred_question_leaves_steering_open`. Steering still reaches the provider after a deferred question.
 - `crates/domain/src/workspace.rs` (unit test): `deferred_answers_become_the_next_message_once_complete`.
-- `just lint` and `just test`.
+- Run the [lint and test checks](../development.md#checks).
 - Manual: in Chat mode, ask Codex to "ask me which of two options I prefer". The card should appear with the question, and answering it should send the choice as the next message.
 
 ## Files

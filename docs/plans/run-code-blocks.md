@@ -359,4 +359,4 @@ Not yet verified, check during the build:
 
 Docs: a `docs/run-code-blocks.md` feature page and a README link, as the browser pane has.
 
-Standard checks: `just format-check`, `just lint`, `just check`, `just test`.
+Run the [workspace checks](../development.md#checks).

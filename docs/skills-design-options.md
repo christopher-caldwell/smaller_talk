@@ -34,8 +34,6 @@ Queue acknowledgement and first-send recovery compare selected identities as wel
 
 Unavailable, disabled, or mismatched references block delivery and pause queues with the provider's actionable reason. The composer offers Replace and Remove for unresolved sources. A queued entry's **Edit** action atomically moves its complete draft back to an empty composer, preserving references. An existing saved draft prevents that transfer; failed persistence rolls it back. The composer pauses editing while this short transfer completes; its draft writes and the transfer are serialized to prevent an older autosave from overwriting the recovered message.
 
-Run `just db-migrate` before launching an existing installation. Ordinary startup still does not migrate the database.
-
 ## Verification and limits
 
 Verification used macOS, Codex CLI 0.163.0, and Claude Code 2.1.303. Synthetic live skills contained response markers that were absent from the user prompts, distinguishing actual instruction use from payload assertions. Both adapters passed invocation, arguments, images, and resumed-session checks; Codex additionally passed a live two-skill invocation.

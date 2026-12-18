@@ -17,9 +17,7 @@ Closing the chat's tab or pane leaves its command running. While a command runs,
 
 ## What the agent is told
 
-While the setting is on, Smaller Talk adds a short section to the instructions it gives the agent: the user can run a shell block with a Run button and gets the output back to it, so each command should go in its own block and need no interaction (IDs and explicit flags, no pickers or pagers), while a plain yes-or-no confirmation stays unless you asked to skip it. It reaches Codex as developer instructions and Claude Code as an appended system prompt, together with your saved [custom instructions](custom-instructions.md). It is not part of those, and does not appear in their settings or preview. The **Instructions** action under a sent message shows it as part of what that turn received.
-
-Because the effective instructions change, turning the setting on or off starts a new agent session, with your saved conversation, at each chat's next message; reasoning and tool state of the old session are not transferred. The same happens once to chats already open under an earlier build with the setting on. With the setting off, instructions and sessions are exactly as without this feature. A retried turn keeps its original saved preferences and follows the setting as it is now.
+When you enable **Run**, Smaller Talk asks the agent to put each command in its own block, supply IDs and flags to avoid interactive pickers and pagers, and keep yes-or-no confirmations unless you ask to skip them. Toggling the setting changes the [instructions sent to the agent](custom-instructions.md#execution-behavior), so each chat starts a new session on its next message.
 
 ## Security
 
@@ -35,9 +33,7 @@ The command runs as `$SHELL -c` (`/bin/zsh` if `SHELL` is unset). Its environmen
 
 Output is limited to 32 KiB: the first 8 KiB and the end are kept, cut at line boundaries, with a note of what was omitted. The terminal keeps 5,000 lines of scrollback; when more was printed, the message says that earlier output was not kept. The text is what a terminal would show, so progress lines that rewrite themselves appear once.
 
-## Benchmark
-
-`just bench --commands` runs the scenario on its own. See [Memory benchmark framework](memory-benchmark.md#commands-run-from-replies).
+See the [memory benchmark scenario](memory-benchmark.md#commands-run-from-replies) for setup and measurements.
 
 ## Limits
 

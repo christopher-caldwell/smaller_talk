@@ -11,7 +11,7 @@ The goal: the user saves a prompt with a cadence, and the app runs it as an ordi
 | Scheduler | None. No schedule table, timer service or cadence parsing | — |
 | Starting a chat without the UI | Works. Chat, settings and first queue entry are written in one transaction, then the queue runs it | `ChatService::start_chat` (`crates/application/src/lib.rs:1646`) |
 | Sending to a chat with no open view | Works, and starts a provider process if needed | `QueueCoordinator::enqueue` (`crates/application/src/queue.rs:255`) |
-| "Turn finished" signal | `QueueEvent::Finished(chat, Result<(), QueueError>)`. The linked-chat watcher already sits between the coordinator and the desktop | `LinkedChatService::watch` (`crates/application/src/links/watch.rs`) |
+| "Turn finished" signal | The [linked-chat watcher](issue-34-linked-sessions.md#inventory-what-exists-today) already sits between the coordinator and the desktop | `LinkedChatService::watch` (`crates/application/src/links/watch.rs`) |
 | Stopping a turn from a service | Through the queue coordinator | `QueueCoordinator::stop` (`queue.rs:343`) |
 | Background turns | A chat with no view keeps only a small record (activity and a pending interaction) | `BackgroundTurn` (`crates/desktop/src/shell.rs:82`) |
 | App with no windows | Stays alive. GPUI's default quit mode on macOS is explicit, and `on_reopen` reopens the window | `crates/desktop/src/main.rs:354` |
@@ -28,7 +28,7 @@ Existing rules that shape the design:
 - **`message_origins` cannot describe a schedule.** `kind` is limited to brief, message or note, and `origin_chat_id` is required (migration `0010`).
 - **Tokio timers do not advance during system sleep on macOS.** A single long sleep would fire late by however long the Mac slept.
 - **Any drawn frame makes the Apple GPU driver hold about 54 MiB for about a second** (`docs/plans/issue-32-steady-cursor.md`). A schedule firing must not start a repaint loop.
-- **Startup does not migrate.** A new table means running `db-migrate`.
+- Follow the [database upgrade steps](../development.md#run-locally) for the new table.
 
 ## Memory
 
@@ -81,12 +81,8 @@ An application-level service, started after queue recovery and the queue coordin
 - One task. It sleeps until the earliest `next_due_at`, in steps of at most 60 seconds, and compares wall-clock time on each step. This bounds lateness after system sleep to a minute.
 - With no enabled schedule, or the setting off, it waits on a notification with no timer.
 - **Each run is a new chat**, created through `ChatService::start_chat` with the schedule's settings and the prompt as its first message, titled with the schedule's title and the date.
-- **One run is started at a time.** A run that is waiting for the user gives up its place, so it cannot block the others.
-- **Each run has a deadline** (30 minutes by default). At the deadline a run that is still going, or waiting for the user past it, is stopped through the queue coordinator and recorded as timed out.
-- **A schedule never overlaps itself.** If its previous run is still going, the new one is recorded as skipped.
-- **Missed runs are not caught up.** A schedule that was due while the app was closed or the Mac asleep is recorded as missed and gets its next time. The tab has "Run now". This avoids a burst of provider processes at launch or lid-open.
-- **A run cut short by quitting** is recorded as interrupted at the next startup and is not retried.
-- **A missing folder** records a failed run and creates no chat.
+
+See [run timing](../scheduled-tasks.md#when-runs-happen) and [run outcomes](../scheduled-tasks.md#run-outcomes) for concurrency, deadlines, and recovery.
 
 ### Permissions and linked chats
 

@@ -297,6 +297,7 @@ impl ChatsView {
             )
             .child(
                 icon_button(element_id("close-pane", pane.index()), "close")
+                    .aria_label("Close pane")
                     .size(px(22.))
                     .tooltip(hint("Close pane; its chat stays open as a tab"))
                     .on_click(cx.listener(move |this, _, _, cx| this.close_pane(pane, cx))),

@@ -283,6 +283,7 @@ impl ChatsView {
             })
             .child(
                 icon_button("pane-menu", "panes")
+                    .aria_label("Pane layout")
                     .size(px(24.))
                     .when(self.popup.is_none(), |b| {
                         b.tooltip(hint("Split into panes"))

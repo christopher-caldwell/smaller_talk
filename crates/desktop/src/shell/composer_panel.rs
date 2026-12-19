@@ -146,6 +146,7 @@ impl ChatsView {
                         )
                         .child(
                             icon_button(element_id("remove-attachment", &file.id), "close")
+                                .aria_label(format!("Remove {}", file.name))
                                 .tooltip(hint(format!("Remove {}", file.name)))
                                 .size(px(22.))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -222,6 +223,7 @@ impl ChatsView {
         }
         composer = composer.child(state.composer.clone());
         let attach = icon_button("attach-files", "plus")
+            .aria_label("Attach files")
             .when(self.popup.is_none(), |b| {
                 b.tooltip(hint("Attach files or choose skills"))
             })
@@ -331,6 +333,11 @@ impl ChatsView {
             "",
             if can_send { ACCENT } else { PANEL_HOVER },
         )
+        .aria_label(if queued_action {
+            "Queue message"
+        } else {
+            "Send message"
+        })
         .focus(move |s| {
             s.border_color(rgb(FOCUS))
                 .bg(rgb(if can_send { ACCENT } else { PANEL_HOVER }))

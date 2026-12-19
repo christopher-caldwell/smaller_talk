@@ -591,8 +591,24 @@ impl ChatsView {
         if self.states[&chat].plan_host() == Some(index) {
             body = body.child(self.render_plan(chat));
         }
+        // The transcript's words, for a screen reader: who said it, then what. Built only
+        // while assistive technology is connected.
+        let reading = window.is_a11y_active().then(|| {
+            let who = if role == MessageRole::User {
+                "You"
+            } else {
+                "Assistant"
+            };
+            let text: String = self
+                .displayed_response(&self.states[&chat].messages[index])
+                .0;
+            format!("{who}: {}", text.chars().take(4000).collect::<String>())
+        });
         div()
             .id(element_id("message", message_id))
+            .when_some(reading, |row, label| {
+                row.role(gpui::Role::Article).aria_label(label)
+            })
             .w_full()
             .min_w(px(0.))
             .px(self.content_inset)

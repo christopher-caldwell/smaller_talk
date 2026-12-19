@@ -42,11 +42,13 @@ impl ChatsView {
                 )
                 .child(
                     icon_button_with_hover("rail-new-chat", "compose", NAV_HOVER)
+                        .aria_label("New chat")
                         .tooltip(hint("New chat (⌘N)"))
                         .on_click(cx.listener(|this, _, _, cx| this.new_chat(cx))),
                 )
                 .child(
                     icon_button_with_hover("rail-search", "search", NAV_HOVER)
+                        .aria_label("Search chats")
                         .tooltip(hint("Search chats (⌘F)"))
                         .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx))),
                 )
@@ -109,6 +111,7 @@ impl ChatsView {
                     .gap_1()
                     .child(
                         compact_button_with_hover("new-chat", "", NAV_HOVER)
+                            .aria_label("New chat")
                             .flex_1()
                             .flex()
                             .items_center()
@@ -120,6 +123,7 @@ impl ChatsView {
                     )
                     .child(
                         icon_button_with_hover("sort-projects", "sort", NAV_HOVER)
+                            .aria_label("Sort projects")
                             .tooltip(hint("Sort projects"))
                             .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
                                 this.open_context(Popup::ProjectSort, event.position(), window, cx)
@@ -498,6 +502,7 @@ impl ChatsView {
         let step = shown
             .filter(|a| *a != Activity::Waiting)
             .and_then(|_| self.current_step(id));
+        let step_label = shown.map(|a| a.label().to_string());
         row()
             .id(element_id("chat-row", id))
             .debug_selector(move || format!("chat-row-{id}"))
@@ -510,6 +515,11 @@ impl ChatsView {
             .child(
                 div()
                     .id(element_id("open-chat", id))
+                    .role(gpui::Role::Button)
+                    .aria_label(match step_label {
+                        Some(step) => format!("{title}, {step}"),
+                        None => title.clone(),
+                    })
                     .flex_1()
                     .min_w(px(0.))
                     .min_h(px(32.))
@@ -673,6 +683,9 @@ impl ChatsView {
                     .child(
                         div()
                             .id(element_id("focus-tab", id))
+                            .role(gpui::Role::Tab)
+                            .aria_label(title.clone())
+                            .aria_selected(active)
                             .min_w(px(0.))
                             .h_full()
                             .px_2()
@@ -742,6 +755,7 @@ impl ChatsView {
                     )
                     .child(
                         icon_button(element_id("close-tab", id), "close")
+                            .aria_label("Close tab")
                             .size(px(22.))
                             .mr_1()
                             .tooltip(hint(if self.is_new_chat(id) {
@@ -765,6 +779,7 @@ impl ChatsView {
             .child(strip)
             .child(
                 icon_button("tab-new", "plus")
+                    .aria_label("New chat")
                     .mr_2()
                     .tooltip(hint("New chat (⌘N)"))
                     .on_click(cx.listener(|this, _, _, cx| this.new_chat(cx))),

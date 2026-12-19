@@ -73,6 +73,8 @@ pub fn button_with_hover(
     let label = label.into();
     div()
         .id(id)
+        .role(gpui::Role::Button)
+        .when(!label.is_empty(), |button| button.aria_label(label.clone()))
         .tab_index(0)
         .border_1()
         .border_color(gpui::rgba(0))

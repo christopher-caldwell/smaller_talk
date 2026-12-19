@@ -1,16 +1,33 @@
 # Publish a release
 
-The [release workflow](../.github/workflows/release.yml) runs when you push a version tag such as `v0.1.2`. Merging to `main` alone leaves the current release in place.
+Build and sign on an Apple Silicon Mac, then upload directly to [GitHub Releases](https://github.com/christopher-caldwell/smaller_talk/releases). Pushing a tag alone leaves the current release in place.
 
-1. Follow the [local build setup](development.md). Set `[workspace.package].version` in `Cargo.toml` to the new `MAJOR.MINOR.PATCH` version. Run `just deps` and `cargo metadata --format-version 1 > /dev/null` to refresh `Cargo.lock`. Commit both files.
-2. Run `just dmg` and test `target/Smaller-Talk-<version>-macos-arm64.dmg`. To isolate the test, launch the copied app’s `Contents/MacOS/Smaller Talk` executable with `SMALLER_TALK_DATA_DIR` set to an empty temporary directory.
-3. Once the changes land on `main`, check out the exact release commit. For version 0.1.2, run `git tag v0.1.2` followed by `git push origin refs/tags/v0.1.2`.
-4. Check the [workflow run](https://github.com/christopher-caldwell/smaller_talk/actions/workflows/release.yml). Confirm the [published release](https://github.com/christopher-caldwell/smaller_talk/releases) includes the DMG, compressed speech helper, and two Minisign signatures. Verify that an older installation [finds the update](../README.md#update).
+## Prepare and test
 
-## Signing
+1. Follow the [local build setup](development.md). Install Minisign and the GitHub CLI, then authenticate with write access to this repository.
+2. Set `[workspace.package].version` in `Cargo.toml`. Run `just deps` and `cargo metadata --format-version 1 > /dev/null` to refresh `Cargo.lock`. Include both files in the release PR.
+3. Run `just lint`, `just test` and `just dmg` in a clean worktree. Verify the DMG, bundle version and code signature. Launch the copied app’s `Contents/MacOS/Smaller Talk` executable with `SMALLER_TALK_DATA_DIR` set to a temporary directory.
+4. After merging, check out the exact merged commit. Reuse the tested files only if the merged tree matches the tested tree. Otherwise rebuild and retest.
 
-GitHub Actions builds both components on macOS ARM64, signs them, and verifies them against [release.pub](../release.pub) before publishing. The speech signature covers the decompressed executable.
+## Sign and publish locally
 
-The GitHub Actions secret `SMALLER_TALK_SIGNING_KEY` holds the complete unencrypted Minisign private key file. Keep a secure backup outside the repository. Changing this key without a transition breaks updates for existing installations.
+Keep the original Minisign private key outside the repository, readable only by its owner. Back it up securely. Existing installations trust [release.pub](../release.pub), so replacing the key without a transition breaks updates.
 
-To check signing locally, install Minisign and run `bash scripts/sign_release.sh <version> <private-key-path>` after building the DMG.
+Run these commands from the repository root, substituting the actual version and key path. The signing script verifies both signatures locally. The speech signature covers the decompressed executable.
+
+```bash
+set -e
+version=0.2.1
+bash scripts/sign_release.sh "$version" "$HOME/.config/smaller-talk/release.key"
+git tag "v$version"
+git push origin "refs/tags/v$version"
+bash scripts/publish_release.sh "v$version"
+```
+
+The publishing script checks the remote tag against the current commit, uploads all four files to a draft, then publishes it as latest. If interrupted, inspect the existing draft and assets before resuming. Never move a published tag.
+
+Download the public DMG, compressed speech helper and both signatures. Verify the DMG and decompressed helper against the tagged public key and check the trusted comments `version:<version>` and `speech:<version>`. Confirm the previous version [finds the update](../README.md#update).
+
+## Manual GitHub Actions fallback
+
+If local publishing is unavailable, push the tested tag and run the [release workflow](../.github/workflows/release.yml) on that tag **instead of publishing locally**. For example, run `gh workflow run release.yml --ref v0.2.1`. The workflow requires a tag containing the manual workflow and the existing `SMALLER_TALK_SIGNING_KEY` Actions secret. It builds on GitHub’s macOS runners and uses the same signing and publishing scripts. Check the workflow result and verify the public downloads as above.

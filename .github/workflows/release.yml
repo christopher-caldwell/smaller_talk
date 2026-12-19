@@ -1,14 +1,14 @@
 name: macOS release
 
 on:
-  push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   build:
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v6
@@ -53,12 +53,4 @@ jobs:
       - name: Publish the tagged build
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          image="target/Smaller-Talk-$version-macos-arm64.dmg"
-          speech="target/Smaller-Talk-Speech-$version-macos-arm64"
-          gh release create "$GITHUB_REF_NAME" "$image" --draft \
-            --verify-tag --title "Smaller Talk $version" --generate-notes \
-            --notes "Download the DMG for Apple Silicon. Read Aloud is optional and installed from Settings. This build is ad-hoc signed and not notarized. [Installation and upgrades]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#install-on-mac)."
-          gh release upload "$GITHUB_REF_NAME" "$image.minisig" "$speech.gz" "$speech.minisig"
-          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+        run: bash scripts/publish_release.sh "$GITHUB_REF_NAME"

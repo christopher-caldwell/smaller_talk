@@ -30,6 +30,24 @@ pub(crate) fn plan_host(plan: &ChatPlan, messages: &[Message]) -> Option<usize> 
 /// The key a finished task list's expansion is kept under, apart from any run or answer.
 const PLAN_KEY: &str = "task-list";
 
+/// Whether the row at `index` may still be receiving text: the last row while a turn runs.
+/// Earlier rows, and every row once the turn ends, are complete.
+fn may_still_stream(turn_running: bool, index: usize, rows: usize) -> bool {
+    turn_running && index + 1 == rows
+}
+
+#[cfg(test)]
+mod streaming_tests {
+    use super::may_still_stream;
+
+    #[test]
+    fn only_the_last_row_of_a_running_turn_may_still_stream() {
+        assert!(may_still_stream(true, 3, 4));
+        assert!(!may_still_stream(true, 2, 4));
+        assert!(!may_still_stream(false, 3, 4));
+    }
+}
+
 /// The last row of the turn of user message `anchor`, which ends where the next user message
 /// begins.
 fn turn_end(anchor: Uuid, messages: &[Message]) -> Option<usize> {
@@ -552,35 +570,43 @@ impl ChatsView {
         if role == MessageRole::Assistant {
             let source = text;
             let copied = self.states[&chat].copied == Some(message_id);
+            // The last row of a running turn may still be streaming, so it has no full reply to copy.
+            let streaming = may_still_stream(
+                self.states[&chat].activity.is_some(),
+                index,
+                self.states[&chat].messages.len(),
+            );
             body = body.child(
                 row()
                     .gap_1()
                     .flex_wrap()
-                    .child(
-                        button(element_id("copy-response", message_id), "")
-                            .w(px(28.))
-                            .h(px(28.))
-                            .px_0()
-                            .py_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .flex_shrink_0()
-                            .tooltip(hint("Copy response"))
-                            .when(copied, |b| {
-                                b.child(div().text_color(rgb(ACCENT)).child("✓"))
-                            })
-                            .when(!copied, |b| b.child(icon("copy").text_color(rgb(MUTED))))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.copy_with_feedback(
-                                    chat,
-                                    message_id,
-                                    |state| &mut state.copied,
-                                    &source,
-                                    cx,
-                                );
-                            })),
-                    )
+                    .when(!streaming, |r| {
+                        r.child(
+                            button(element_id("copy-response", message_id), "")
+                                .w(px(28.))
+                                .h(px(28.))
+                                .px_0()
+                                .py_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .flex_shrink_0()
+                                .tooltip(hint("Copy response"))
+                                .when(copied, |b| {
+                                    b.child(div().text_color(rgb(ACCENT)).child("✓"))
+                                })
+                                .when(!copied, |b| b.child(icon("copy").text_color(rgb(MUTED))))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.copy_with_feedback(
+                                        chat,
+                                        message_id,
+                                        |state| &mut state.copied,
+                                        &source,
+                                        cx,
+                                    );
+                                })),
+                        )
+                    })
                     .children(self.render_read_aloud_button(chat, message_id, cx))
                     .child(self.render_rewrite_controls(chat, message_id, cx)),
             );

@@ -541,3 +541,32 @@
      }
  
      #[gpui::test]
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -36,15 +36,16 @@
+ resolver = "2"
+ 
+ [features]
++default = ["gpui"]
+ decimal = ["dep:rust_decimal"]
+ gpui-fast = ["dep:gpui-fast"]
+ inspector = [
+     "gpui_macros/inspector",
+-    "gpui/inspector",
++    "gpui?/inspector",
+     "gpui-fast?/inspector",
+ ]
+ test-support = [
+-    "gpui/test-support",
++    "gpui?/test-support",
+     "gpui-fast?/test-support",
+ ]
+ 
+@@ -88,6 +89,7 @@
+ 
+ [dependencies.gpui]
+ version = "=0.3.9"
++optional = true
+ package = "gpui-pre"
+ 
+ [dependencies.gpui-fast]

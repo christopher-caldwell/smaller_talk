@@ -5,6 +5,12 @@ pub(super) fn copy_chat_id(id: Uuid, cx: &mut gpui::App) {
     cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.to_string()));
 }
 
+impl Popup {
+    pub(super) fn over_web(&self) -> bool {
+        matches!(self, Self::Panes)
+    }
+}
+
 impl ChatsView {
     pub(super) fn render_popup(
         &mut self,
@@ -791,7 +797,11 @@ impl ChatsView {
                 .p_4()
                 .child(content);
         }
-        Some(backdrop.into_any_element())
+        Some(if popup.over_web() {
+            gpui::deferred(backdrop).into_any_element()
+        } else {
+            backdrop.into_any_element()
+        })
     }
 }
 
@@ -809,5 +819,30 @@ mod tests {
             .unwrap();
         assert_eq!(copied, "01234567-89ab-cdef-0123-456789abcdef");
         assert_eq!(Uuid::parse_str(&copied).unwrap(), id);
+    }
+
+    #[test]
+    fn only_the_pane_layout_popup_can_stay_above_the_browser() {
+        let id = Uuid::nil();
+        assert!(Popup::Panes.over_web());
+        for popup in [
+            Popup::Attachments,
+            Popup::Skills,
+            Popup::SkillDetails,
+            Popup::Models,
+            Popup::Effort,
+            Popup::Permissions,
+            Popup::Settings(settings::SettingsPicker::DefaultModel),
+            Popup::Chat(id),
+            Popup::Assign(id),
+            Popup::Rename(id),
+            Popup::Delete(id),
+            Popup::Project(None),
+            Popup::ProjectMenu(id),
+            Popup::ProjectSort,
+            Popup::Commands,
+        ] {
+            assert!(!popup.over_web());
+        }
     }
 }

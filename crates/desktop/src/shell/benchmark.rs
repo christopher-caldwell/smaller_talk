@@ -326,7 +326,7 @@ impl ChatsView {
                         .emit("error", json!({"message":"browser did not open"}));
                 }
             } else {
-                self.close_browser(cx);
+                self.close_browser(window, cx);
             }
         }
         let Some(benchmark) = self.benchmark.as_ref() else {

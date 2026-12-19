@@ -23,11 +23,11 @@ Pages cannot add or change comments. The annotation script and its message handl
 
 - With the setting off there is no command, menu item or WebKit object. With it on, nothing is created until the pane opens.
 - Closing stops loading, removes the script message handler, user scripts and delegates, removes the view, and drops every WebKit object. WebKit's helper processes then exit on their own.
-- The pane uses its own identified `WKWebsiteDataStore` and never the default store.
+- The pane uses its own identified `WKWebsiteDataStore`. Offline benchmarks use a nonpersistent store.
 - Snapshots are encoded by ImageIO straight to PNG files in attachment storage on a background thread, with a 160×120 thumbnail. No decoded image is kept; an annotation holds its comment, target description and file paths.
 - There is one web view, no tabs, and no console, network or history capture.
 
-GPUI cannot draw above a native view, so the web view is hidden whenever a menu, popover, settings, a management view or an overlay could cover it, and while the divider is being dragged.
+The Pane layout menu and its dismissal backdrop appear above the live page. The browser surface is hidden while other menus, popovers, settings, management views or overlays cover it, and while the divider is being dragged.
 
 ## Comments block
 

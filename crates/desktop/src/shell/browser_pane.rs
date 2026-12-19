@@ -64,7 +64,7 @@ impl ChatsView {
 
     pub(super) fn toggle_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.browser.is_open() {
-            self.close_browser(cx);
+            self.close_browser(window, cx);
         } else {
             self.open_browser(window, cx);
         }
@@ -120,7 +120,7 @@ impl ChatsView {
                 };
             }
             Err(error) => {
-                self.browser.error = Some(error);
+                self.banner = Some(format!("Could not open browser: {error}"));
                 cx.notify();
                 return;
             }
@@ -165,12 +165,17 @@ impl ChatsView {
         cx.notify();
     }
 
-    pub(super) fn close_browser(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_browser(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(host) = self.browser.host.take() else {
             return;
         };
-        // The pane's canvas may still hold a clone until the next frame; drop ours first.
-        drop(host);
+        if let Err(error) = host.detach(window) {
+            let cleanup = format!("Browser surface cleanup failed: {error}");
+            self.banner = Some(match self.banner.take() {
+                Some(previous) => format!("{previous}. {cleanup}"),
+                None => cleanup,
+            });
+        }
         self.browser._events = None;
         self.browser.annotating = false;
         self.browser.resizing = false;
@@ -468,25 +473,42 @@ impl ChatsView {
     /// Whether GPUI is drawing something the web view would cover.
     fn browser_covered(&self, overlays: bool) -> bool {
         overlays
-            || self.popup.is_some()
+            || self.popup.as_ref().is_some_and(|p| !p.over_web())
             || self.settings_open
             || self.management.is_some()
             || self.browser.resizing
     }
 
     /// Show or hide the web view for this frame and keep its pins in step with the chat.
-    pub(super) fn sync_browser(&mut self, overlays: bool, window: &Window, cx: &gpui::App) {
+    pub(super) fn sync_browser(&mut self, overlays: bool, window: &Window, cx: &mut Context<Self>) {
+        // Settings acknowledgements have no Window. Close on the resulting render.
+        if self.browser.is_open() && !self.browser_enabled() {
+            self.close_browser(window, cx);
+            return;
+        }
         let covered = self.browser_covered(overlays);
         let focus = window.focused(cx);
         let moved = focus != self.browser.gpui_focus;
         self.browser.gpui_focus = focus;
         if let Some(host) = &self.browser.host {
-            host.set_hidden(covered);
-            if moved && self.browser.gpui_focus.is_some() {
+            if let Err(error) = host.set_hidden(covered) {
+                self.browser_surface_failed(
+                    window,
+                    cx,
+                    format!("Could not set browser visibility: {error}"),
+                );
+                return;
+            }
+            if self.popup.is_some() || moved && self.browser.gpui_focus.is_some() {
                 host.release_focus();
             }
         }
         self.sync_pins();
+    }
+
+    fn browser_surface_failed(&mut self, window: &Window, cx: &mut Context<Self>, error: String) {
+        self.banner = Some(error);
+        self.close_browser(window, cx);
     }
 
     /// A mouse-down outside the web view gives the keys back to GPUI. One over the web view
@@ -611,7 +633,7 @@ impl ChatsView {
             .child(
                 icon_button("browser-close", "close")
                     .flex_shrink_0()
-                    .on_click(cx.listener(|this, _, _, cx| this.close_browser(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.close_browser(window, cx))),
             );
         let notice = self.browser.error.clone().map(|error| {
             row()
@@ -654,14 +676,31 @@ impl ChatsView {
             .child(
                 gpui::canvas(
                     move |bounds, window, _| {
-                        let first = !host.placed();
-                        host.set_bounds(bounds);
-                        if first {
-                            // It stays hidden until placed; show it on the next frame.
-                            let weak = weak.clone();
-                            window.on_next_frame(move |_, cx| {
-                                let _ = weak.update(cx, |_, cx| cx.notify());
-                            });
+                        match host.set_bounds(bounds, window.scale_factor()) {
+                            Ok(false) => {}
+                            Ok(true) => {
+                                // It stays hidden until placed; reconcile on the next frame.
+                                window.on_next_frame(move |_, cx| {
+                                    let _ = weak.update(cx, |_, cx| cx.notify());
+                                });
+                            }
+                            Err(error) => {
+                                let message = match host.set_hidden(true) {
+                                    Ok(()) => format!("Could not place browser: {error}"),
+                                    Err(hide) => format!("Could not place browser: {error}. Could not hide it: {hide}"),
+                                };
+                                let failed = Rc::downgrade(&host);
+                                window.on_next_frame(move |window, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        if let (Some(failed), Some(current)) =
+                                            (failed.upgrade(), &this.browser.host)
+                                            && Rc::ptr_eq(&failed, current)
+                                        {
+                                            this.browser_surface_failed(window, cx, message);
+                                        }
+                                    });
+                                });
+                            }
                         }
                     },
                     |_, _, _, _| {},

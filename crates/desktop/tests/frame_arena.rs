@@ -1,7 +1,7 @@
 // Exercise the exact vendored arena source without GPUI's platform-wide test
 // feature set. Its upstream tests run alongside the retention regressions.
 #[allow(dead_code)]
-#[path = "../../../vendor/gpui/src/arena.rs"]
+#[path = "../../../vendor/gpui-fast/src/arena.rs"]
 mod arena;
 
 use arena::Arena;

@@ -1615,9 +1615,6 @@ impl ChatsView {
                             self.services.runner.prepare();
                         }
                         if browser_changed {
-                            if !self.browser_enabled() {
-                                self.close_browser(cx);
-                            }
                             crate::set_menus(cx, self.browser_enabled());
                         }
                         for provider in changed {

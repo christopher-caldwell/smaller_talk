@@ -1,5 +1,5 @@
-//! The only place Smaller Talk touches WebKit: one `WKWebView` added as a subview of GPUI's
-//! own `NSView`.
+//! The only place Smaller Talk touches WebKit: one `WKWebView` mounted
+//! on a GPUI composition surface.
 //!
 //! Nothing here exists until the pane opens. `WebHost` owns every WebKit object we retain;
 //! dropping it stops loading, removes the scripts and handlers, removes the view and gives
@@ -7,7 +7,7 @@
 //!
 //! Memory rules this module keeps (see docs/plans/issue-29-browser.md):
 //! - an identified persistent data store, never `defaultDataStore`, so WebKit's networking
-//!   process exits after close;
+//!   process exits after close. Benchmarks use a nonpersistent store;
 //! - no console capture, network log, history store or favicon cache;
 //! - snapshots are handed out as a retained `CGImage` to be encoded off the main thread.
 //!
@@ -15,10 +15,10 @@
 //! `WKContentWorld`, not the page's world. Page scripts share the DOM but cannot call the
 //! script's API or post to the handler, so a page cannot forge a user comment.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use block2::RcBlock;
-use gpui::{Bounds, Pixels, Window};
+use gpui::{Bounds, DevicePixels, Pixels, Window, WindowCompositionSurface, point, size};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
@@ -193,14 +193,15 @@ impl Delegate {
 /// The open browser. Dropping it releases every WebKit object we hold.
 pub(crate) struct WebHost {
     host: Retained<NSView>,
+    parent: Retained<NSView>,
+    surface: RefCell<Option<WindowCompositionSurface>>,
     view: Retained<WKWebView>,
     delegate: Retained<Delegate>,
     world: Retained<WKContentWorld>,
     /// Whether the script carries the benchmark's mouse-less save path.
     automation: bool,
-    frame: Cell<Option<[f64; 4]>>,
-    /// Where the web view sits in GPUI window coordinates.
-    bounds: Cell<Option<Bounds<Pixels>>>,
+    /// The last successfully placed frame in GPUI coordinates and its backing scale.
+    frame: Cell<Option<(Bounds<Pixels>, f32)>>,
     hidden: Cell<bool>,
     /// Whether any page has started to show. Until then the view would paint plain white.
     committed: Cell<bool>,
@@ -227,45 +228,82 @@ impl WebHost {
         let host: Retained<NSView> =
             unsafe { Retained::retain(appkit.ns_view.as_ptr().cast::<NSView>()) }
                 .ok_or("No window view")?;
-        let delegate = Delegate::new(mtm, events);
-        let world = unsafe { WKContentWorld::worldWithName(&NSString::from_str(WORLD), mtm) };
-        let view = autoreleasepool(|_| unsafe {
-            let config = WKWebViewConfiguration::new(mtm);
-            let id = NSUUID::initWithUUIDString(
-                <NSUUID as objc2::AllocAnyThread>::alloc(),
-                &NSString::from_str(STORE),
-            )
-            .ok_or("Invalid data store id")?;
-            config.setWebsiteDataStore(&WKWebsiteDataStore::dataStoreForIdentifier(&id, mtm));
-            // Reachable only from scripts we evaluate in `world`, never from the page.
-            config
-                .userContentController()
-                .addScriptMessageHandler_contentWorld_name(
-                    ProtocolObject::from_ref(&*delegate),
-                    &world,
-                    &NSString::from_str(HANDLER),
+        let composition = window
+            .enable_window_composition()
+            .map_err(|e| e.to_string())?;
+        let surface = composition
+            .create_native_surface()
+            .map_err(|e| e.to_string())?;
+        let mount = || -> Result<_, String> {
+            let platform = surface.platform_surface().map_err(|e| e.to_string())?;
+            platform.set_visible(false).map_err(|e| e.to_string())?;
+            let pointer = platform
+                .platform_handle()
+                .map_err(|e| e.to_string())?
+                .downcast::<usize>()
+                .map_err(|_| "Native surface did not return an AppKit view")?;
+            // SAFETY: GPUI Fast 0.1.10 returns the live AppKit container as a usize.
+            let parent = unsafe { Retained::retain(*pointer as *mut NSView) }
+                .ok_or("Native surface has no view")?;
+            if unsafe { parent.superview() }.is_none() {
+                return Err("Native surface is not attached".into());
+            }
+            let delegate = Delegate::new(mtm, events);
+            let world = unsafe { WKContentWorld::worldWithName(&NSString::from_str(WORLD), mtm) };
+            let view = autoreleasepool(|_| unsafe {
+                let config = WKWebViewConfiguration::new(mtm);
+                if automation {
+                    config.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(mtm));
+                } else {
+                    let id = NSUUID::initWithUUIDString(
+                        <NSUUID as objc2::AllocAnyThread>::alloc(),
+                        &NSString::from_str(STORE),
+                    )
+                    .ok_or("Invalid data store id")?;
+                    config
+                        .setWebsiteDataStore(&WKWebsiteDataStore::dataStoreForIdentifier(&id, mtm));
+                }
+                // Reachable only from scripts we evaluate in `world`, never from the page.
+                config
+                    .userContentController()
+                    .addScriptMessageHandler_contentWorld_name(
+                        ProtocolObject::from_ref(&*delegate),
+                        &world,
+                        &NSString::from_str(HANDLER),
+                    );
+                let view = WKWebView::initWithFrame_configuration(
+                    WKWebView::alloc(mtm),
+                    NSRect::new(NSPoint::new(0., 0.), NSSize::new(1., 1.)),
+                    &config,
                 );
-            let view = WKWebView::initWithFrame_configuration(
-                WKWebView::alloc(mtm),
-                NSRect::new(NSPoint::new(0., 0.), NSSize::new(1., 1.)),
-                &config,
-            );
-            view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            view.setAllowsBackForwardNavigationGestures(true);
-            // Hidden until the pane reports where it is.
-            view.setHidden(true);
-            host.addSubview(&view);
-            Ok::<_, String>(view)
-        })?;
+                view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+                view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+                view.setAllowsBackForwardNavigationGestures(true);
+                parent.addSubview(&view);
+                Ok::<_, String>(view)
+            })?;
+            Ok((parent, view, delegate, world))
+        };
+        let (parent, view, delegate, world) = match mount() {
+            Ok(mounted) => mounted,
+            Err(error) => {
+                composition
+                    .remove_surface(surface.id())
+                    .map_err(|cleanup| {
+                        format!("{error}; native surface cleanup failed: {cleanup}")
+                    })?;
+                return Err(error);
+            }
+        };
         let this = Self {
             host,
+            parent,
+            surface: RefCell::new(Some(surface)),
             view,
             delegate,
             world,
             automation,
             frame: Cell::new(None),
-            bounds: Cell::new(None),
             hidden: Cell::new(true),
             committed: Cell::new(false),
         };
@@ -317,35 +355,52 @@ impl WebHost {
         }
     }
 
-    /// Place the web view over `bounds`, given in GPUI window coordinates (logical pixels,
-    /// origin top left). AppKit frames are in points too; only the origin depends on whether
-    /// GPUI's view is flipped.
-    pub fn set_bounds(&self, bounds: Bounds<Pixels>) {
-        self.bounds.set(Some(bounds));
-        let (x, top, width, height) = (
-            f64::from(f32::from(bounds.origin.x)),
-            f64::from(f32::from(bounds.origin.y)),
-            f64::from(f32::from(bounds.size.width)).max(0.),
-            f64::from(f32::from(bounds.size.height)).max(0.),
-        );
-        let y = if self.host.isFlipped() {
-            top
-        } else {
-            self.host.bounds().size.height - top - height
+    /// Place the native surface in device pixels and its child in local AppKit points.
+    /// Returns true on initial placement so the shell can reconcile visibility.
+    pub fn set_bounds(&self, bounds: Bounds<Pixels>, scale: f32) -> anyhow::Result<bool> {
+        let surface = self.surface.borrow();
+        let Some(surface) = surface.as_ref() else {
+            return Ok(false);
         };
-        let key = [x, y, width, height];
-        if self.frame.get() == Some(key) {
-            return;
+        let previous = self.frame.get();
+        if previous == Some((bounds, scale)) {
+            return Ok(false);
         }
-        self.frame.set(Some(key));
-        self.view
-            .setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)));
+        surface
+            .platform_surface()?
+            .set_bounds(device_bounds(bounds, scale))?;
+        self.view.setFrame(self.parent.bounds());
+        self.frame.set(Some((bounds, scale)));
+        Ok(previous.is_none())
+    }
+
+    /// The last rendered canvas may still own this host. Detach before it is dropped.
+    pub fn detach(&self, window: &Window) -> anyhow::Result<()> {
+        let Some(surface) = self.surface.borrow_mut().take() else {
+            return Ok(());
+        };
+        self.release_focus();
+        self.hidden.set(true);
+        self.view.removeFromSuperview();
+        let result = window
+            .enable_window_composition()
+            .and_then(|composition| composition.remove_surface(surface.id()));
+        if result.is_err() {
+            // If composition rolls back removal, keep the empty container from taking input.
+            self.parent.setHidden(true);
+            self.parent.removeFromSuperview();
+        }
+        result
     }
 
     /// Whether a point in GPUI window coordinates is over the visible web view. GPUI also
     /// sees mouse events that AppKit delivers to the web view.
     pub fn covers(&self, point: gpui::Point<Pixels>) -> bool {
-        !self.hidden.get() && self.bounds.get().is_some_and(|b| b.contains(&point))
+        !self.hidden.get()
+            && self
+                .frame
+                .get()
+                .is_some_and(|(bounds, _)| bounds.contains(&point))
     }
 
     /// The first page has started to show, so the view may appear.
@@ -353,22 +408,30 @@ impl WebHost {
         self.committed.set(true);
     }
 
-    /// Whether the view has been given a frame yet.
-    pub fn placed(&self) -> bool {
-        self.frame.get().is_some()
-    }
-
-    /// Hide while GPUI draws something that would overlap the pane: GPUI cannot draw over
-    /// the web view. Hiding a focused web view returns keyboard focus to GPUI.
-    pub fn set_hidden(&self, hidden: bool) {
-        let hidden = hidden || self.frame.get().is_none() || !self.committed.get();
-        if self.hidden.replace(hidden) == hidden {
-            return;
+    /// Hide the whole native surface for unsupported overlays so AppKit routes hits to GPUI.
+    pub fn set_hidden(&self, covered: bool) -> anyhow::Result<()> {
+        let hidden = covered || self.frame.get().is_none() || !self.committed.get();
+        if self.hidden.get() == hidden {
+            return Ok(());
         }
-        self.view.setHidden(hidden);
+        let surface = self.surface.borrow();
+        let Some(surface) = surface.as_ref() else {
+            return Ok(());
+        };
         if hidden {
             self.release_focus();
         }
+        if let Err(error) = surface
+            .platform_surface()
+            .and_then(|s| s.set_visible(!hidden))
+        {
+            self.release_focus();
+            self.parent.setHidden(true);
+            self.hidden.set(true);
+            return Err(error);
+        }
+        self.hidden.set(hidden);
+        Ok(())
     }
 
     /// Whether the page currently holds keyboard focus.
@@ -489,11 +552,56 @@ impl Drop for WebHost {
                 &NSString::from_str(HANDLER),
                 &self.world,
             );
-            self.view.removeFromSuperview();
-            // If the web view held first responder, AppKit fell back to the window itself.
-            if let Some(window) = self.host.window() {
-                window.makeFirstResponder(Some(&self.host));
+            if self.surface.get_mut().is_some() {
+                self.release_focus();
+                self.parent.setHidden(true);
+                self.view.removeFromSuperview();
+                self.parent.removeFromSuperview();
             }
         });
+    }
+}
+
+/// Round the edges together so neighboring panes agree on their device-pixel boundary.
+fn device_bounds(bounds: Bounds<Pixels>, scale: f32) -> Bounds<DevicePixels> {
+    let device = |p: Pixels| DevicePixels((f32::from(p) * scale).round() as i32);
+    let left = device(bounds.left());
+    let top = device(bounds.top());
+    let right = device(bounds.right());
+    let bottom = device(bounds.bottom());
+    Bounds {
+        origin: point(left, top),
+        size: size(
+            DevicePixels((right.0 - left.0).max(0)),
+            DevicePixels((bottom.0 - top.0).max(0)),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::px;
+
+    #[test]
+    fn native_frame_rounds_each_edge_at_the_current_scale() {
+        let bounds = Bounds {
+            origin: point(px(0.4), px(2.3)),
+            size: size(px(1.3), px(4.0)),
+        };
+        assert_eq!(
+            device_bounds(bounds, 2.0),
+            Bounds {
+                origin: point(DevicePixels(1), DevicePixels(5)),
+                size: size(DevicePixels(2), DevicePixels(8)),
+            }
+        );
+        assert_eq!(
+            device_bounds(bounds, 1.0),
+            Bounds {
+                origin: point(DevicePixels(0), DevicePixels(2)),
+                size: size(DevicePixels(2), DevicePixels(4)),
+            }
+        );
     }
 }

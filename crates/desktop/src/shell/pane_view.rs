@@ -373,7 +373,7 @@ impl ChatsView {
         let step = self.current_step(id);
         if let Some(status) = status.filter(|_| !compact_request) {
             let status = row()
-                .child(self.render_activity(id, status, ACCENT, false, cx))
+                .child(self.render_activity(id, status, ACCENT, false, true, cx))
                 .when_some(step, |row, step| {
                     row.child(
                         div()

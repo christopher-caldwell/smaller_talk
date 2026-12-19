@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT request_id AS \"request_id!\", answer AS \"answer!\"\nFROM extension_requests\nWHERE extension_id = ? AND chat_id = ? AND answer IS NOT NULL AND resolved_at IS NULL\nORDER BY answered_at, rowid;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "request_id!",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "answer!",
+        "ordinal": 1,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "310b7a35fd1a345592668dae515df2603147e6d21fbfa6ab656572d5ef68da68"
+}

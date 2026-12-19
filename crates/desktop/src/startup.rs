@@ -106,6 +106,67 @@ pub fn managed_claude_policy_paths() -> Vec<PathBuf> {
     ]
 }
 
+/// Start the local extension the user configured, if any. The file is the only switch: with
+/// no `chat-extension.json` in the data folder nothing is read, started or shown, and a file
+/// that cannot be used is reported and ignored, so a typo cannot stop the app.
+pub fn chat_extension(
+    runtime: &tokio::runtime::Runtime,
+    data_dir: &Path,
+    store: std::sync::Arc<dyn smaller_talk_application::ExtensionStore>,
+    chats: std::sync::Arc<smaller_talk_application::ChatService>,
+    events: tokio::sync::mpsc::UnboundedSender<smaller_talk_application::ExtensionEvent>,
+) -> Option<(
+    std::sync::Arc<smaller_talk_application::ExtensionService>,
+    smaller_talk_infrastructure::ExtensionSupervisor,
+)> {
+    use smaller_talk_application::{ExtensionBinding, ExtensionEvent, ExtensionService};
+    use smaller_talk_infrastructure::{Backoff, ExtensionConfig, ExtensionSupervisor};
+    use std::os::unix::fs::PermissionsExt;
+
+    let file = data_dir.join("chat-extension.json");
+    let usable = || -> Result<ExtensionConfig, String> {
+        let config = ExtensionConfig::load(&file)?.ok_or_else(String::new)?;
+        let executable = std::fs::metadata(&config.command)
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0);
+        if !executable {
+            return Err(format!(
+                "{} is not an executable file",
+                config.command.display()
+            ));
+        }
+        match runtime.block_on(chats.find_chat(config.chat)) {
+            Ok(Some(_)) => Ok(config),
+            Ok(None) => Err("its chat does not exist".to_owned()),
+            Err(error) => Err(error.to_string()),
+        }
+    };
+    let config = match usable() {
+        Ok(config) => config,
+        Err(why) if why.is_empty() => return None,
+        Err(why) => {
+            eprintln!("Chat extension not started ({}): {why}", file.display());
+            return None;
+        }
+    };
+    let service = std::sync::Arc::new(ExtensionService::new(
+        store,
+        ExtensionBinding {
+            id: config.id.clone(),
+            chat: config.chat,
+        },
+        events.clone(),
+    ));
+    // Show what an earlier run saved before the extension says anything.
+    let _ = events.send(ExtensionEvent::Requests(config.chat));
+    let supervisor = ExtensionSupervisor::start(
+        runtime.handle(),
+        config,
+        service.clone(),
+        Backoff::default(),
+    );
+    Some((service, supervisor))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

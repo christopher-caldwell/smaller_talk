@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "-- Keep the newest requests of this extension and chat. A question still waiting for its answer or\n-- acknowledgment stays.\nDELETE FROM extension_requests\nWHERE extension_id = ?1 AND chat_id = ?2\n  AND (kind = 'event' OR resolved_at IS NOT NULL)\n  AND rowid NOT IN (\n      SELECT rowid FROM extension_requests\n      WHERE extension_id = ?1 AND chat_id = ?2\n      ORDER BY received_at DESC, rowid DESC\n      LIMIT ?3\n  );\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "04eede25a374a791c482e09d44bfa7793a2992538460c26820c0e95ec495464c"
+}

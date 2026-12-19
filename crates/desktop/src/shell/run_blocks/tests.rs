@@ -185,6 +185,7 @@ impl Harness {
             workspace: Arc::new(WorkspaceService::new(store.clone(), store.clone())),
             attachments: Arc::new(LocalAttachments::new(folder.join("attachments"))),
             links: store.clone(),
+            extension: None,
             runtime: runtime.handle().clone(),
             scheduler: Arc::new(SchedulerService::new(
                 SchedulerPorts {
@@ -249,6 +250,7 @@ impl Harness {
                     queue: queue_events,
                     linked: mpsc::unbounded_channel().1,
                     schedules: mpsc::unbounded_channel().1,
+                    extension: mpsc::unbounded_channel().1,
                 },
                 cx,
             )
@@ -294,7 +296,7 @@ impl Harness {
     }
 
     /// Messages stored for the chat or still queued for it.
-    fn sent(&self) -> Vec<String> {
+    pub(in crate::shell) fn sent(&self) -> Vec<String> {
         self.runtime.block_on(async {
             let mut sent: Vec<String> = self
                 .store

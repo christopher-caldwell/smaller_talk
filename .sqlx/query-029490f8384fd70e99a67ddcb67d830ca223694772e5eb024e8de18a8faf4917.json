@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE extension_requests SET resolved_at = ?\nWHERE extension_id = ? AND chat_id = ? AND request_id = ? AND answer IS NOT NULL AND resolved_at IS NULL;\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "029490f8384fd70e99a67ddcb67d830ca223694772e5eb024e8de18a8faf4917"
+}

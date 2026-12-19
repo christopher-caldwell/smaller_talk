@@ -23,6 +23,8 @@ mod runner;
 pub use runner::*;
 mod approvals;
 pub use approvals::*;
+mod extension;
+pub use extension::*;
 
 /// An adapter failure with its original diagnostic retained behind an application-owned type.
 #[derive(Debug)]

@@ -6,6 +6,7 @@ mod composer_panel;
 mod drafts;
 #[cfg(test)]
 mod elicitation_tests;
+mod extension;
 mod instructions;
 mod linked;
 mod logs;
@@ -75,6 +76,8 @@ pub struct Services {
     pub links: Arc<dyn LinkStore>,
     pub scheduler: Arc<SchedulerService>,
     pub app_approvals: Option<Arc<AppApprovals>>,
+    /// Present only when the user configured a local extension.
+    pub extension: Option<Arc<ExtensionService>>,
     pub speech: SpeechServices,
 }
 
@@ -83,6 +86,7 @@ pub struct ServiceEvents {
     pub queue: mpsc::UnboundedReceiver<QueueEvent>,
     pub linked: mpsc::UnboundedReceiver<LinkedChatEvent>,
     pub schedules: mpsc::UnboundedReceiver<ScheduleEvent>,
+    pub extension: mpsc::UnboundedReceiver<ExtensionEvent>,
 }
 
 /// A turn in a chat that has no view state. Its events are otherwise dropped, so without this
@@ -395,6 +399,10 @@ enum UiEvent {
     Queue(QueueEvent),
     Linked(LinkedChatEvent),
     Schedule(ScheduleEvent),
+    Extension(ExtensionEvent),
+    /// A refresh result, numbered in the order the refreshes were started.
+    ExtensionRequests(u64, Vec<ExtensionRequest>),
+    ExtensionReplied(String, Result<(), String>),
     /// The chats schedules started, read at startup.
     ScheduledChats(Vec<ScheduledChat>),
     Schedules(Result<Vec<ScheduleSummary>, String>),
@@ -478,6 +486,7 @@ pub struct ChatsView {
     /// Messages an agent wrote, by message: notes, briefs and linked-chat messages.
     pub(crate) origins: HashMap<Uuid, MessageOrigin>,
     pub(crate) schedule_ui: schedules::ScheduleUi,
+    pub(crate) extension: Option<extension::ExtensionUi>,
     pub(crate) queues: HashMap<Uuid, MessageQueue>,
     pub(crate) metadata: HashMap<Uuid, ChatPreferences>,
     pub(crate) session: SessionState,
@@ -545,6 +554,7 @@ impl ChatsView {
         mut events: ServiceEvents,
         cx: &mut Context<Self>,
     ) -> Self {
+        let extension_ui = services.extension.clone().map(extension::ExtensionUi::new);
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let (persist, mut writes) = mpsc::unbounded_channel();
         let read_aloud = read_aloud::ReadAloudUi::new(&services.speech, sender.clone(), cx);
@@ -713,6 +723,7 @@ impl ChatsView {
                     Some(event) = events.queue.recv() => UiEvent::Queue(event),
                     Some(event) = events.linked.recv() => UiEvent::Linked(event),
                     Some(event) = events.schedules.recv() => UiEvent::Schedule(event),
+                    Some(event) = events.extension.recv() => UiEvent::Extension(event),
                     else => break,
                 };
                 if this
@@ -787,6 +798,7 @@ impl ChatsView {
             parents: HashMap::new(),
             origins: HashMap::new(),
             schedule_ui: Default::default(),
+            extension: extension_ui,
             queues: HashMap::new(),
             metadata: HashMap::new(),
             session,
@@ -1651,6 +1663,11 @@ impl ChatsView {
                 self.parents.insert(chat.id, parent);
                 self.add_background_chat(chat, preferences);
             }
+            UiEvent::Extension(event) => self.extension_event(event),
+            UiEvent::ExtensionRequests(sequence, requests) => {
+                self.extension_requests(sequence, requests)
+            }
+            UiEvent::ExtensionReplied(id, result) => self.extension_replied(id, result),
             UiEvent::Schedule(ScheduleEvent::RunStarted(run)) => {
                 self.schedule_ui.chats.insert(run.chat.id, run.schedule);
                 self.add_background_chat(run.chat, run.preferences);

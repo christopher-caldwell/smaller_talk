@@ -3,6 +3,8 @@ use uuid::Uuid;
 
 mod elicitation;
 pub use elicitation::*;
+mod extension;
+pub use extension::*;
 mod workspace;
 pub use workspace::*;
 mod settings;

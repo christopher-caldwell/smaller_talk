@@ -381,6 +381,15 @@ fn main() -> anyhow::Result<()> {
         )
         .with_app_context(store.clone(), store.clone()),
     );
+    // Off unless the user wrote `chat-extension.json` in the data folder.
+    let (extension_output, extension_events) = tokio::sync::mpsc::unbounded_channel();
+    let extension = startup::chat_extension(
+        &runtime,
+        &data_dir,
+        store.clone(),
+        chats.clone(),
+        extension_output,
+    );
     let services = shell::Services {
         diagnostics,
         plans: store.clone(),
@@ -407,6 +416,7 @@ fn main() -> anyhow::Result<()> {
         links: store.clone(),
         scheduler,
         app_approvals: Some(app_approvals),
+        extension: extension.as_ref().map(|(service, _)| service.clone()),
         speech: shell::SpeechServices {
             models: Arc::new(smaller_talk_speech::SpeechPack::new(
                 &data_dir,
@@ -472,6 +482,7 @@ fn main() -> anyhow::Result<()> {
                     queue: queue_events,
                     linked: linked_events,
                     schedules: schedule_events,
+                    extension: extension_events,
                 },
                 cx,
             )
@@ -482,7 +493,10 @@ fn main() -> anyhow::Result<()> {
         cx.set_global(Root(view));
         let root = cx.global::<Root>().0.clone();
         let quitting_router = router.clone();
+        let mut extension = extension.map(|(_, supervisor)| supervisor);
         cx.on_app_quit(move |cx| {
+            // Closes the extension's stdin and waits briefly for it to exit.
+            let stopping = extension.take();
             let receiver = root.update(cx, |view, cx| {
                 // First, and at once: nothing else ends them with the app.
                 view.kill_commands();
@@ -491,6 +505,9 @@ fn main() -> anyhow::Result<()> {
             });
             async move {
                 let _ = receiver.await;
+                if let Some(supervisor) = stopping {
+                    supervisor.stop().await;
+                }
             }
         })
         .detach();

@@ -3,6 +3,8 @@ mod catalog;
 mod claude;
 mod codex;
 mod elicitation;
+mod extension;
+pub use extension::{Backoff, ExtensionConfig, ExtensionSupervisor};
 mod live_processes;
 
 pub use attachments::LocalAttachments;

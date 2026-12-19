@@ -7,6 +7,7 @@ mod chats;
 mod queue;
 mod transaction;
 pub use transaction::SqliteUnitOfWork;
+mod extension;
 mod instructions;
 mod links;
 mod schedules;

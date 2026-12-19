@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) FROM extension_requests\nWHERE extension_id = ? AND chat_id = ? AND kind = 'question' AND answer IS NULL;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "COUNT(*)",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f0c8e7becdd738d84b518071e09b39c45535549b283d440a7ed3527895cbfcef"
+}

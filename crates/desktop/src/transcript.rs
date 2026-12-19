@@ -169,7 +169,9 @@ impl ChatsView {
                 .child(muted("Loading conversation…"))
                 .into_any_element();
         }
-        if state.messages.is_empty() {
+        let extension = self.render_extension_requests(id, cx);
+        let state = &self.states[&id];
+        if state.messages.is_empty() && extension.is_none() {
             return div()
                 .flex_1()
                 .min_h(px(0.))
@@ -208,6 +210,7 @@ impl ChatsView {
             .flex_col()
             .child(tracker)
             .child(conversation)
+            .children(extension)
             .when(!state.follow, |view| {
                 view.child(
                     div()

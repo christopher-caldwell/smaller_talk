@@ -1,0 +1,210 @@
+use crate::SqliteChatStore;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use smaller_talk_application::{
+    AnswerOutcome, ExtensionBinding, ExtensionStore, PersistenceError, RecordOutcome,
+    ResolveOutcome,
+};
+use smaller_talk_domain::*;
+use uuid::Uuid;
+
+struct RequestRow {
+    extension_id: String,
+    request_id: String,
+    chat_id: String,
+    kind: String,
+    author: String,
+    body: String,
+    received_at: i64,
+    answer: Option<String>,
+    resolved_at: Option<i64>,
+}
+
+fn time(millis: i64) -> Result<DateTime<Utc>, PersistenceError> {
+    DateTime::<Utc>::from_timestamp_millis(millis).ok_or_else(|| {
+        PersistenceError::new(std::io::Error::other("invalid extension request time"))
+    })
+}
+
+impl TryFrom<RequestRow> for ExtensionRequest {
+    type Error = PersistenceError;
+    fn try_from(row: RequestRow) -> Result<Self, Self::Error> {
+        Ok(Self {
+            extension: row.extension_id,
+            chat: Uuid::parse_str(&row.chat_id).map_err(PersistenceError::new)?,
+            id: row.request_id,
+            kind: RequestKind::from_key(&row.kind).ok_or_else(|| {
+                PersistenceError::new(std::io::Error::other("unknown extension request kind"))
+            })?,
+            author: row.author,
+            text: row.body,
+            received_at: time(row.received_at)?,
+            answer: row.answer,
+            resolved_at: row.resolved_at.map(time).transpose()?,
+        })
+    }
+}
+
+#[async_trait]
+impl ExtensionStore for SqliteChatStore {
+    async fn record_request(
+        &self,
+        binding: &ExtensionBinding,
+        request: &IncomingRequest,
+        at: DateTime<Utc>,
+    ) -> Result<RecordOutcome, PersistenceError> {
+        let mut tx = self.pool().begin().await.map_err(PersistenceError::new)?;
+        let chat = binding.chat.to_string();
+        let kind = request.kind.key();
+        let at = at.timestamp_millis();
+        let inserted = sqlx::query_file!(
+            "src/extension/sql/insert_request.sql",
+            binding.id,
+            request.id,
+            chat,
+            kind,
+            request.author,
+            request.text,
+            at
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(PersistenceError::new)?
+        .rows_affected();
+        let kept = i64::try_from(MAX_KEPT_REQUESTS).unwrap_or(i64::MAX);
+        sqlx::query_file!("src/extension/sql/prune.sql", binding.id, chat, kept)
+            .execute(&mut *tx)
+            .await
+            .map_err(PersistenceError::new)?;
+        tx.commit().await.map_err(PersistenceError::new)?;
+        Ok(if inserted == 1 {
+            RecordOutcome::Stored
+        } else {
+            RecordOutcome::Duplicate
+        })
+    }
+
+    async fn request(
+        &self,
+        binding: &ExtensionBinding,
+        id: &str,
+    ) -> Result<Option<ExtensionRequest>, PersistenceError> {
+        let chat = binding.chat.to_string();
+        sqlx::query_file_as!(
+            RequestRow,
+            "src/extension/sql/request.sql",
+            binding.id,
+            chat,
+            id
+        )
+        .fetch_optional(self.pool())
+        .await
+        .map_err(PersistenceError::new)?
+        .map(ExtensionRequest::try_from)
+        .transpose()
+    }
+
+    async fn record_answer(
+        &self,
+        binding: &ExtensionBinding,
+        id: &str,
+        answer: &str,
+        at: DateTime<Utc>,
+    ) -> Result<AnswerOutcome, PersistenceError> {
+        let at = at.timestamp_millis();
+        let chat = binding.chat.to_string();
+        let changed = sqlx::query_file!(
+            "src/extension/sql/record_answer.sql",
+            answer,
+            at,
+            binding.id,
+            chat,
+            id
+        )
+        .execute(self.pool())
+        .await
+        .map_err(PersistenceError::new)?
+        .rows_affected();
+        if changed == 1 {
+            return Ok(AnswerOutcome::Recorded);
+        }
+        Ok(if self.request(binding, id).await?.is_some() {
+            AnswerOutcome::NotOpen
+        } else {
+            AnswerOutcome::Unknown
+        })
+    }
+
+    async fn resolve(
+        &self,
+        binding: &ExtensionBinding,
+        id: &str,
+        at: DateTime<Utc>,
+    ) -> Result<ResolveOutcome, PersistenceError> {
+        let at = at.timestamp_millis();
+        let chat = binding.chat.to_string();
+        let changed = sqlx::query_file!("src/extension/sql/resolve.sql", at, binding.id, chat, id)
+            .execute(self.pool())
+            .await
+            .map_err(PersistenceError::new)?
+            .rows_affected();
+        if changed == 1 {
+            return Ok(ResolveOutcome::Resolved);
+        }
+        Ok(match self.request(binding, id).await? {
+            None => ResolveOutcome::Unknown,
+            Some(request) if request.state() == RequestState::Resolved => {
+                ResolveOutcome::AlreadyResolved
+            }
+            Some(_) => ResolveOutcome::NotAnswered,
+        })
+    }
+
+    async fn requests(
+        &self,
+        binding: &ExtensionBinding,
+        limit: u32,
+    ) -> Result<Vec<ExtensionRequest>, PersistenceError> {
+        let chat = binding.chat.to_string();
+        let limit = i64::from(limit);
+        sqlx::query_file_as!(
+            RequestRow,
+            "src/extension/sql/requests.sql",
+            binding.id,
+            chat,
+            limit
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(PersistenceError::new)?
+        .into_iter()
+        .map(ExtensionRequest::try_from)
+        .collect()
+    }
+
+    async fn unacknowledged(
+        &self,
+        binding: &ExtensionBinding,
+    ) -> Result<Vec<(String, String)>, PersistenceError> {
+        let chat = binding.chat.to_string();
+        Ok(
+            sqlx::query_file!("src/extension/sql/unacknowledged.sql", binding.id, chat)
+                .fetch_all(self.pool())
+                .await
+                .map_err(PersistenceError::new)?
+                .into_iter()
+                .map(|row| (row.request_id, row.answer))
+                .collect(),
+        )
+    }
+
+    async fn open_questions(&self, binding: &ExtensionBinding) -> Result<usize, PersistenceError> {
+        let chat = binding.chat.to_string();
+        let count =
+            sqlx::query_file_scalar!("src/extension/sql/open_questions.sql", binding.id, chat)
+                .fetch_one(self.pool())
+                .await
+                .map_err(PersistenceError::new)?;
+        usize::try_from(count).map_err(PersistenceError::new)
+    }
+}

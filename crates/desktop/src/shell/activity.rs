@@ -5,6 +5,8 @@ pub(super) struct ActivityIndicator {
     activity: Activity,
     color: u32,
     small: bool,
+    /// Whether the label follows the dot; a sidebar row showing a step gives it the room.
+    labeled: bool,
     #[cfg(test)]
     renders: usize,
 }
@@ -38,7 +40,13 @@ impl Render for ActivityIndicator {
             .text_size(px(if self.small { 11. } else { 13. }))
             .text_color(rgb(self.color))
             .child(dot)
-            .child(self.activity.label())
+            .when(self.labeled, |row| {
+                row.child(
+                    div()
+                        .debug_selector(|| "activity-label".into())
+                        .child(self.activity.label()),
+                )
+            })
     }
 }
 impl ChatsView {
@@ -48,6 +56,7 @@ impl ChatsView {
         activity: Activity,
         color: u32,
         small: bool,
+        labeled: bool,
         cx: &mut Context<Self>,
     ) -> Entity<ActivityIndicator> {
         let entity = self
@@ -58,15 +67,20 @@ impl ChatsView {
                     activity,
                     color,
                     small,
+                    labeled,
                     #[cfg(test)]
                     renders: 0,
                 })
             })
             .clone();
         entity.update(cx, |indicator, cx| {
-            if indicator.activity != activity || indicator.color != color {
+            if indicator.activity != activity
+                || indicator.color != color
+                || indicator.labeled != labeled
+            {
                 indicator.activity = activity;
                 indicator.color = color;
+                indicator.labeled = labeled;
                 cx.notify();
             }
         });
@@ -78,11 +92,29 @@ impl ChatsView {
 mod tests {
     use super::*;
     #[gpui::test]
+    fn the_label_follows_the_dot_only_when_asked(cx: &mut gpui::TestAppContext) {
+        let shows_label = |labeled, cx: &mut gpui::TestAppContext| {
+            let (_view, cx) = cx.add_window_view(|_, _| ActivityIndicator {
+                activity: Activity::Working,
+                color: ACCENT,
+                small: true,
+                labeled,
+                renders: 0,
+            });
+            cx.run_until_parked();
+            cx.debug_bounds("activity-label").is_some()
+        };
+        assert!(!shows_label(false, cx));
+        assert!(shows_label(true, cx));
+    }
+
+    #[gpui::test]
     fn pulse_stops_for_waiting_and_reduced_motion(cx: &mut gpui::TestAppContext) {
         let window = cx.open_window(gpui::size(px(160.), px(30.)), |_, _| ActivityIndicator {
             activity: Activity::Working,
             color: ACCENT,
             small: false,
+            labeled: true,
             renders: 0,
         });
         cx.run_until_parked();

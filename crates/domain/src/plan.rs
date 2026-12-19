@@ -25,6 +25,8 @@ pub struct PlanStep {
 pub enum PlanChange {
     /// The provider sent its whole list (a Codex plan, or Claude's `TodoWrite`).
     Replace(Vec<PlanStep>),
+    /// The optional explanation Codex sends with its list; a later `Replace` clears it.
+    Explain(Option<String>),
     /// Tool call `call` asked for a step; its ID arrives with the call's result.
     Create {
         call: String,
@@ -56,6 +58,9 @@ pub struct ChatPlan {
     pub session: Option<String>,
     /// The user message of the turn that last changed the list; the list shows after that turn.
     pub anchor: Option<Uuid>,
+    /// Codex's one-line explanation of its list, shown above the steps.
+    #[serde(default)]
+    pub explanation: Option<String>,
     #[serde(default)]
     tasks: Vec<(String, PlanStep)>,
     #[serde(default)]
@@ -98,7 +103,9 @@ impl ChatPlan {
                 // The whole list supersedes tasks made earlier, so the newer kind shows.
                 self.list = list;
                 self.tasks.clear();
+                self.explanation = None;
             }
+            PlanChange::Explain(text) => self.explanation = text,
             PlanChange::Create { call, step } => self.pending.push((call, step)),
             PlanChange::Created { call, id } => {
                 let Some(index) = self.pending.iter().position(|(c, _)| *c == call) else {
@@ -190,6 +197,20 @@ mod tests {
             .into_iter()
             .map(|s| (s.text, s.status))
             .collect()
+    }
+
+    #[test]
+    fn an_explanation_lasts_until_the_next_whole_list_and_loads_from_older_chats() {
+        let mut plan = ChatPlan::default();
+        plan.apply(PlanChange::Replace(vec![step("A", StepStatus::Pending)]));
+        plan.apply(PlanChange::Explain(Some("Why".into())));
+        let saved = serde_json::to_string(&plan).unwrap();
+        let loaded: ChatPlan = serde_json::from_str(&saved).unwrap();
+        assert_eq!(loaded.explanation.as_deref(), Some("Why"));
+        plan.apply(PlanChange::Replace(vec![step("B", StepStatus::Pending)]));
+        assert_eq!(plan.explanation, None);
+        let older: ChatPlan = serde_json::from_str(r#"{"session":null,"anchor":null}"#).unwrap();
+        assert_eq!(older.explanation, None);
     }
 
     #[test]

@@ -697,6 +697,14 @@ impl CodexAdapter {
                         })
                         .collect();
                     let _ = events.send(ExecutionEvent::PlanChanged(PlanChange::Replace(steps)));
+                    let explanation = params["explanation"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                        .map(str::to_owned);
+                    let _ = events.send(ExecutionEvent::PlanChanged(PlanChange::Explain(
+                        explanation,
+                    )));
                 }
                 Some("thread/closed") => {
                     return Err(ExecutionError::new(

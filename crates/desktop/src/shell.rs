@@ -3256,3 +3256,78 @@ fn settings_tabs_scroll_horizontally_in_one_row(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     assert!(last.right() + tabs.offset().x <= tabs.bounds().right());
 }
+
+#[cfg(test)]
+#[gpui::test]
+fn a_finished_list_folds_to_its_count_and_an_unfinished_one_stays_open(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut harness = run_blocks::tests::Harness::new();
+    let chat = harness.chat;
+    let (view, cx) = harness.open("Done", cx);
+    let user = Uuid::from_u128(1);
+    let list = |statuses: &[smaller_talk_domain::StepStatus]| {
+        let mut plan = smaller_talk_domain::ChatPlan::default();
+        plan.anchor = Some(user);
+        plan.apply(smaller_talk_domain::PlanChange::Replace(
+            statuses
+                .iter()
+                .map(|status| smaller_talk_domain::PlanStep {
+                    text: "Step".into(),
+                    active_form: None,
+                    status: *status,
+                })
+                .collect(),
+        ));
+        ConversationEvent::Plan {
+            chat_id: chat,
+            plan,
+        }
+    };
+    let show = |event, cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |v, cx| {
+            v.apply_conversation(event, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    view.update(cx, |v, cx| {
+        for (n, role) in [(1, MessageRole::User), (2, MessageRole::Assistant)] {
+            let message = Message {
+                id: Uuid::from_u128(n),
+                chat_id: chat,
+                role,
+                body: "Hi".into(),
+                created_at: chrono::Utc::now(),
+            };
+            let event = if role == MessageRole::User {
+                ConversationEvent::UserMessage(message)
+            } else {
+                ConversationEvent::AssistantMessage(message)
+            };
+            v.apply_conversation(event, cx);
+        }
+    });
+    show(
+        list(&[
+            smaller_talk_domain::StepStatus::Completed,
+            smaller_talk_domain::StepStatus::Pending,
+        ]),
+        cx,
+    );
+    assert!(
+        cx.debug_bounds("plan-step-0").is_some(),
+        "unfinished stays open"
+    );
+    show(
+        list(&[
+            smaller_talk_domain::StepStatus::Completed,
+            smaller_talk_domain::StepStatus::Completed,
+        ]),
+        cx,
+    );
+    assert!(cx.debug_bounds("plan-step-0").is_none(), "finished folds");
+    view.update(cx, |v, cx| v.toggle_plan(chat, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("plan-step-0").is_some(), "click expands");
+}

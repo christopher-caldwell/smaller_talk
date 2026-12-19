@@ -283,7 +283,7 @@ for line in sys.stdin:
  elif m=='turn/start':
   send({'id':r['id'],'result':{'turn':{'id':'turn'}}})
   send({'method':'item/plan/delta','params':{'threadId':'thread','itemId':'plan','delta':'Draft plan'}})
-  send({'method':'turn/plan/updated','params':{'threadId':'thread','turnId':'turn','plan':[{'step':'Read','status':'completed'},{'step':'Fix','status':'inProgress'},{'step':'Test','status':'pending'}]}})
+  send({'method':'turn/plan/updated','params':{'threadId':'thread','turnId':'turn','explanation':'Start with the failing test','plan':[{'step':'Read','status':'completed'},{'step':'Fix','status':'inProgress'},{'step':'Test','status':'pending'}]}})
   send({'method':'item/completed','params':{'item':{'id':'plan','type':'plan','text':'Final authoritative plan'}}})
   send({'method':'turn/completed','params':{'threadId':'thread','turn':{'status':'completed'}}})
 "##,
@@ -308,6 +308,11 @@ for line in sys.stdin:
             step("Fix", StepStatus::InProgress),
             step("Test", StepStatus::Pending),
         ])))
+    );
+    assert!(
+        events.contains(&ExecutionEvent::PlanChanged(PlanChange::Explain(Some(
+            "Start with the failing test".into()
+        ))))
     );
 }
 

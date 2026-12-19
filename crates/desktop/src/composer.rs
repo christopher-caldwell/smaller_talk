@@ -74,6 +74,7 @@ enum Edit {
         suffix: bool,
     },
     Remove(Range<usize>),
+    Append(usize, String),
 }
 
 struct Snapshot {
@@ -432,6 +433,20 @@ impl Composer {
         }
         changed
     }
+    /// Insert plain text at the end as one undoable edit, keeping the rest of the draft, its
+    /// skill mentions and undo history. The cursor moves after it.
+    pub fn append(&mut self, text: &str, cx: &mut Context<Self>) {
+        if !self.editable || self.composing || text.is_empty() {
+            return;
+        }
+        self.pending
+            .push(Edit::Append(self.content.len(), text.to_owned()));
+        self.content.push_str(text);
+        let end = self.content.len();
+        self.selected_range = end..end;
+        cx.emit(Changed);
+        cx.notify();
+    }
     pub fn remove_skill(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         if !self.editable || self.composing || self.content.get(range.clone()).is_none() {
             return;
@@ -497,6 +512,12 @@ impl Render for Composer {
                                 .expect("validated skill token outside IME composition");
                             let cursor = start + reference.name.len() + 1 + usize::from(suffix);
                             state.set_selected_range(cursor..cursor, cx);
+                        });
+                    }
+                    Edit::Append(end, text) => {
+                        state.transact(window, cx, |state, window, cx| {
+                            state.set_selected_range(end..end, cx);
+                            state.insert(&text, window, cx);
                         });
                     }
                     Edit::Remove(range) => {

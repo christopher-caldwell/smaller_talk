@@ -146,6 +146,7 @@ impl ChatsView {
                         )
                         .child(
                             icon_button(element_id("remove-attachment", &file.id), "close")
+                                .aria_label(format!("Remove {}", file.name))
                                 .tooltip(hint(format!("Remove {}", file.name)))
                                 .size(px(22.))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -222,6 +223,7 @@ impl ChatsView {
         }
         composer = composer.child(state.composer.clone());
         let attach = icon_button("attach-files", "plus")
+            .aria_label("Attach files")
             .when(self.popup.is_none(), |b| {
                 b.tooltip(hint("Attach files or choose skills"))
             })
@@ -234,6 +236,7 @@ impl ChatsView {
                 Some(id),
                 "model-picker",
                 compact_button("model-picker", "")
+                    .aria_label(format!("Model: {model}"))
                     .h(px(28.))
                     .py_0()
                     .flex()
@@ -266,6 +269,7 @@ impl ChatsView {
                 Some(id),
                 "effort-picker",
                 compact_button("effort-picker", "")
+                    .aria_label(format!("Effort: {effort}"))
                     .h(px(28.))
                     .py_0()
                     .flex()
@@ -331,6 +335,11 @@ impl ChatsView {
             "",
             if can_send { ACCENT } else { PANEL_HOVER },
         )
+        .aria_label(if queued_action {
+            "Queue message"
+        } else {
+            "Send message"
+        })
         .focus(move |s| {
             s.border_color(rgb(FOCUS))
                 .bg(rgb(if can_send { ACCENT } else { PANEL_HOVER }))
@@ -401,6 +410,7 @@ impl ChatsView {
             Some(id),
             "permissions-picker",
             compact_button("permissions-picker", "")
+                .aria_label(format!("Permissions: {permission_label}"))
                 .h(px(28.))
                 .py_0()
                 .flex()
@@ -619,6 +629,7 @@ impl ChatsView {
             }
             line = line.child(
                 compact_button(element_id("remove-queued", id), "")
+                    .aria_label("Remove queued message")
                     .w(px(28.))
                     .h(px(28.))
                     .px_0()

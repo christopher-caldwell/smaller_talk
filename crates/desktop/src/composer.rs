@@ -526,7 +526,22 @@ impl Render for Composer {
                 .token(render_skill_token)
                 .into_any_element(),
         };
+        // The field's name and text for a screen reader, built only while one is connected.
+        let reading = window
+            .is_a11y_active()
+            .then(|| (self.placeholder.clone(), self.content()));
         div()
+            .id("composer-text")
+            .when_some(reading, |field, (label, text)| {
+                field
+                    .role(if self.single_line {
+                        gpui::Role::TextInput
+                    } else {
+                        gpui::Role::MultilineTextInput
+                    })
+                    .aria_label(label)
+                    .aria_value(text)
+            })
             .w_full()
             .min_w(px(0.))
             .text_size(px(self.font_size))

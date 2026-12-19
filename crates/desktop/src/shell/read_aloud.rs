@@ -221,6 +221,7 @@ impl ChatsView {
     ) -> Option<gpui::Stateful<gpui::Div>> {
         self.reply_readable(chat, message_id).then(|| {
             button(element_id("read-aloud", message_id), "")
+                .aria_label("Read aloud")
                 .w(px(28.))
                 .h(px(28.))
                 .px_0()

@@ -26,60 +26,9 @@
      }
  
      #[inline(always)]
---- a/src/taffy.rs
-+++ b/src/taffy.rs
-@@ -30,6 +30,7 @@
- }
- pub struct TaffyLayoutEngine {
-     taffy: TaffyTree<NodeContext>,
-+    peak_node_count: usize,
-     absolute_layout_bounds: FxHashMap<LayoutId, Bounds<Pixels>>,
-     /// Unrounded absolute border-box top-left per-node coordinate in device pixels.
-     absolute_outer_origins: FxHashMap<LayoutId, Point<f32>>,
-@@ -45,6 +46,7 @@
-         taffy.disable_rounding();
-         TaffyLayoutEngine {
-             taffy,
-+            peak_node_count: 0,
-             absolute_layout_bounds: FxHashMap::default(),
-             absolute_outer_origins: FxHashMap::default(),
-             computed_layouts: FxHashSet::default(),
-@@ -53,10 +55,31 @@
-     }
- 
-     pub fn clear(&mut self) {
--        self.taffy.clear();
-+        let node_count = self.taffy.total_node_count();
-+        if self.peak_node_count > 4096 && node_count < self.peak_node_count / 4 {
-+            // Layout IDs expire at this frame boundary; SlotMap cannot shrink.
-+            self.taffy = TaffyTree::with_capacity(node_count.saturating_mul(2).max(256));
-+            self.taffy.disable_rounding();
-+            self.peak_node_count = 0;
-+        } else {
-+            self.taffy.clear();
-+            self.peak_node_count = self.peak_node_count.max(node_count);
-+        }
-+        let retained_bounds = self.absolute_layout_bounds.len().saturating_mul(2).max(256);
-+        let retained_origins = self.absolute_outer_origins.len().saturating_mul(2).max(256);
-+        let retained_layouts = self.computed_layouts.len().saturating_mul(2).max(256);
-         self.absolute_layout_bounds.clear();
-         self.absolute_outer_origins.clear();
-         self.computed_layouts.clear();
-+        if self.absolute_layout_bounds.capacity() > retained_bounds.saturating_mul(2) {
-+            self.absolute_layout_bounds.shrink_to(retained_bounds);
-+        }
-+        if self.absolute_outer_origins.capacity() > retained_origins.saturating_mul(2) {
-+            self.absolute_outer_origins.shrink_to(retained_origins);
-+        }
-+        if self.computed_layouts.capacity() > retained_layouts.saturating_mul(2) {
-+            self.computed_layouts.shrink_to(retained_layouts);
-+        }
-     }
- 
-     pub fn request_layout(
 --- a/src/text_system.rs
 +++ b/src/text_system.rs
-@@ -647,7 +647,7 @@
+@@ -633,7 +633,7 @@
              "text argument should not contain newlines"
          );
  
@@ -88,7 +37,7 @@
          for run in runs {
              if let Some(last_run) = decoration_runs.last_mut()
                  && last_run.color == run.color
-@@ -695,7 +695,7 @@
+@@ -681,7 +681,7 @@
          force_width: Option<Pixels>,
          materialize_text: impl FnOnce() -> SharedString,
      ) -> ShapedLine {
@@ -99,7 +48,7 @@
                  && last_run.color == run.color
 --- a/src/text_system/line.rs
 +++ b/src/text_system/line.rs
-@@ -46,7 +46,7 @@
+@@ -47,7 +47,7 @@
      pub(crate) layout: Arc<LineLayout>,
      /// The text that was shaped for this line.
      pub text: SharedString,
@@ -110,7 +59,7 @@
  impl ShapedLine {
 --- a/src/window.rs
 +++ b/src/window.rs
-@@ -1120,8 +1120,20 @@
+@@ -1140,8 +1140,20 @@
      }
  
      pub(crate) fn clear(&mut self) {

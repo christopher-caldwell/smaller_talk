@@ -28,7 +28,7 @@
 +SOFTWARE.
 --- a/src/tree/taffy_tree.rs
 +++ b/src/tree/taffy_tree.rs
-@@ -614,6 +614,7 @@
+@@ -601,6 +601,7 @@
          self.nodes.clear();
          self.children.clear();
          self.parents.clear();
@@ -36,7 +36,7 @@
      }
  
      /// Remove a specific node from the tree and drop it
-@@ -637,6 +638,7 @@
+@@ -625,6 +626,7 @@
          let _ = self.children.remove(key);
          let _ = self.parents.remove(key);
          let _ = self.nodes.remove(key);

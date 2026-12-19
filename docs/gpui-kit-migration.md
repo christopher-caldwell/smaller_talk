@@ -1,6 +1,6 @@
 # GPUI Kit input migration
 
-The desktop uses GPUI Kit's unstyled `gpui-base` 0.8.0 `Textarea`/`TextareaState` and `Input`/`InputState`. GPUI is pinned to the matching `gpui-pre` 0.3.9 snapshot; native platform construction comes from `gpui-pre-platform` 0.3.9.
+The desktop uses GPUI Kit's unstyled `gpui-base` 0.8.0 `Textarea`/`TextareaState` and `Input`/`InputState`. The desktop selects the toolkit's Fast backend. GPUI Fast and its native platform façade are pinned to 0.1.10.
 
 ## Ownership and compatibility
 
@@ -14,7 +14,9 @@ Drafts retain the existing text, UTF-8 selection endpoints, skill references, an
 
 See the [patch inventory](../patches/README.md) for the affected crates, changes, and rationale.
 
-Upstream versions and package paths are verified with `cargo tree -i gpui-pre` and `cargo tree -i taffy`. A GPUI upgrade must recheck all memory controls, not merely retain an unused patch for an older package version.
+Inspect the desktop graph with `cargo tree -p smaller-talk-desktop -e normal,build` and include `dev` to check the test graph. Both use the patched GPUI Fast core and Taffy 0.14.0. The GPUI Kit's original core is optional. Shared macros and utility crates retain their published names.
+
+GPUI Fast composes the macOS browser's native surface between the base drawing and the deferred Pane layout menu, including its backdrop. Other overlays continue to hide the native surface while they cover it. See the [Fast memory patch notes](../patches/gpui-fast.md) for how retained layout changes the previous capacity controls.
 
 ## Verification
 
@@ -22,7 +24,7 @@ The adapter has GPUI-driven tests for Option+Arrow movement and word selection i
 
 `frame_arena` compiles the exact vendored arena source, including its upstream tests. It verifies high-water release, reuse under equally large frames, stale-handle invalidation, and deferred release during nested draws. `layout_context` verifies context drops against the same patched Taffy version used by GPUI. `text_layout_memory` bounds the actual `ShapedLine` and `WrappedLine` types linked into the desktop.
 
-The previous release binary and source snapshot were saved locally under `.dev/gpui-upgrade/` before migration. The deterministic benchmark uses separate databases, fixture responses, fixed 200-message histories, and three open/close cycles. The baseline was built with Rust 1.94.0; the candidate uses Rust 1.99.1. These busy-system observations include both framework and compiler changes and do not establish a performance regression verdict. Live provider execution is not required for these input and memory checks.
+For the October 2026 migration to GPUI 0.3.9, the previous release binary and source snapshot were saved locally under `.dev/gpui-upgrade/` before migration. The deterministic benchmark uses separate databases, fixture responses, fixed 200-message histories, and three open/close cycles. The baseline was built with Rust 1.94.0; the candidate uses Rust 1.99.1. These busy-system observations include both framework and compiler changes and do not establish a performance regression verdict. Live provider execution is not required for these input and memory checks.
 
 ### Final checks (2026-10-23)
 

@@ -1,7 +1,10 @@
 # GPUI Kit Base 0.8.0 app integration
 
-The published `gpui-base` 0.8.0 package has three local changes:
+The published `gpui-base` 0.8.0 package has four local changes:
 
+- `Cargo.toml`: make the original core optional and keep it enabled by
+  default. Smaller Talk disables that default and selects `gpui-fast`, so
+  the application links only one GPUI core.
 - `src/input/base/state.rs`: expose `InputBaseState::transact`, using the existing
   undo manager and before/after selection snapshots. Selecting a skill inserts
   delimiter spaces and an identity-bearing inline token as one undoable edit.

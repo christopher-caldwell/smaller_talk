@@ -1,0 +1,238 @@
+--- a/src/fast/composition.rs
++++ b/src/fast/composition.rs
+@@ -68,10 +68,13 @@
+     /// The GPUI surface drawn by the window's own view and renderer, once the
+     /// window composes its scene.
+     base_surface: Option<CompositionSurfaceId>,
++    default_overlay: Option<CompositionSurfaceId>,
++    base_and_overlay_only: bool,
+     /// Every GPUI surface but the base one.
+     gpui_surfaces: FxHashMap<CompositionSurfaceId, MacGpuiSurface>,
+     /// What the window's renderer was created with, for the surfaces'.
+     renderer_context: renderer::Context,
++    presents_with_transaction: bool,
+     /// Native identities, parents and sibling order, independent of geometry.
+     view_order: Vec<(CompositionSurfaceId, usize, usize)>,
+     native_views: Rc<Vec<usize>>,
+@@ -88,8 +91,11 @@
+     pub(crate) fn new(renderer_context: renderer::Context) -> Self {
+         Self {
+             base_surface: None,
++            default_overlay: None,
++            base_and_overlay_only: false,
+             gpui_surfaces: FxHashMap::default(),
+             renderer_context,
++            presents_with_transaction: false,
+             view_order: Vec::new(),
+             native_views: Rc::new(Vec::new()),
+             input_order: Rc::new(Vec::new()),
+@@ -111,10 +117,16 @@
+     Native(usize),
+ }
+ 
++const IDLE_DRAWABLE_SIZE: Size<DevicePixels> = Size {
++    width: DevicePixels(1),
++    height: DevicePixels(1),
++};
++
+ /// A GPUI surface above the base one: an overlay view and its renderer.
+ struct MacGpuiSurface {
+     view: NonNull<Object>,
+-    renderer: renderer::Renderer,
++    renderer: Option<renderer::Renderer>,
++    has_visible_scene: bool,
+     /// Prepared GPUI hitboxes, shared with the overlay view on the UI thread.
+     input_regions: Rc<RefCell<Vec<gpui::Hitbox>>>,
+ }
+@@ -503,6 +515,34 @@
+         state.renderer.draw(scene.scene());
+         return;
+     };
++    let composition = &mut state.fast_composition;
++    if composition.base_and_overlay_only
++        && let [base, overlay] = scene.layers()
++        && Some(overlay.surface) == composition.default_overlay
++        && base.surface == base_surface
++        && base
++            .ranges
++            .last()
++            .zip(overlay.ranges.first())
++            .is_none_or(|(base, overlay)| base.end <= overlay.start)
++        && let Some(surface) = composition.gpui_surfaces.get_mut(&overlay.surface)
++    {
++        // With only the standard planes in paint order, the base view can draw
++        // and hit-test the whole window just as it does before composition.
++        surface.input_regions.borrow_mut().clear();
++        if surface.renderer.is_some() {
++            unsafe {
++                let _: () = msg_send![surface.view.as_ptr(), setLayer: nil];
++            }
++            surface.renderer = None;
++            surface.has_visible_scene = false;
++        }
++        state.renderer.draw(scene.scene());
++        return;
++    }
++
++    let scale_factor = state.scale_factor();
++    let drawable_size = state.content_size().to_device_pixels(scale_factor);
+     for layer in scene.layers() {
+         let surface_scene = match scene.layer_scene(layer) {
+             Ok(surface_scene) => surface_scene,
+@@ -519,7 +559,36 @@
+                 regions.clear();
+                 regions.extend(scene.layer_hitboxes(layer).iter().cloned());
+             }
+-            surface.renderer.draw(&surface_scene);
++            let visible = !surface_scene.is_empty();
++            if visible && surface.renderer.is_none() {
++                let mut renderer = renderer::new_overlay_renderer(
++                    state.fast_composition.renderer_context.clone(),
++                    &state.renderer,
++                );
++                set_contents_scale(&renderer, scale_factor);
++                renderer.set_presents_with_transaction(
++                    state.fast_composition.presents_with_transaction,
++                );
++                unsafe {
++                    let _: () = msg_send![surface.view.as_ptr(), setLayer: renderer.layer_ptr()];
++                }
++                surface.renderer = Some(renderer);
++            }
++            let Some(renderer) = &mut surface.renderer else {
++                continue;
++            };
++            if visible != surface.has_visible_scene {
++                renderer.update_drawable_size(if visible {
++                    drawable_size
++                } else {
++                    IDLE_DRAWABLE_SIZE
++                });
++                surface.has_visible_scene = visible;
++            } else if !visible {
++                continue;
++            }
++            // Present once on dismissal to clear the last visible pixels.
++            renderer.draw(&surface_scene);
+         } else {
+             log::error!(
+                 "missing AppKit GPUI composition surface {:?}",
+@@ -576,7 +645,26 @@
+         | PlatformCompositionSurfaceContent::ExternalGpu(_) => None,
+     });
+     let base_surface = base_surface.context("composition has no GPUI base surface")?;
+-    lock.fast_composition.base_surface = Some(base_surface);
++    // The first synchronization happens before the composition controller
++    // is returned to the caller, with just the two GPUI roots.
++    let default_pair = match surfaces {
++        [base, overlay]
++            if base.id == base_surface
++                && base.parent.is_none()
++                && overlay.parent.is_none()
++                && matches!(overlay.content, PlatformCompositionSurfaceContent::Gpui) =>
++        {
++            Some(overlay.id)
++        }
++        _ => None,
++    };
++    let composition = &mut lock.fast_composition;
++    if composition.base_surface.is_none() {
++        composition.default_overlay = default_pair;
++    }
++    composition.base_and_overlay_only =
++        default_pair.is_some() && default_pair == composition.default_overlay;
++    composition.base_surface = Some(base_surface);
+ 
+     let active_gpui_surfaces = surfaces
+         .iter()
+@@ -612,7 +700,7 @@
+         {
+             continue;
+         }
+-        let created_surface = unsafe { create_gpui_surface(window_state, &mut lock)? };
++        let created_surface = unsafe { create_gpui_surface(window_state, &lock)? };
+         lock.fast_composition
+             .gpui_surfaces
+             .insert(surface.id, created_surface);
+@@ -740,11 +828,10 @@
+     Ok(())
+ }
+ 
+-/// Creates the overlay view and renderer of a GPUI surface, the size of the
+-/// window's view.
++/// Creates a window-sized overlay view. Its renderer is allocated on first paint.
+ unsafe fn create_gpui_surface(
+     window_state: &Arc<Mutex<MacWindowState>>,
+-    state: &mut MacWindowState,
++    state: &MacWindowState,
+ ) -> Result<MacGpuiSurface> {
+     let input_regions = Rc::new(RefCell::new(Vec::<gpui::Hitbox>::new()));
+     let native_view = state.native_view.as_ptr() as id;
+@@ -764,17 +851,9 @@
+         );
+     }
+ 
+-    let mut renderer = renderer::new_overlay_renderer(
+-        state.fast_composition.renderer_context.clone(),
+-        &state.renderer,
+-    );
+-    let scale_factor = state.scale_factor();
+-    renderer.update_drawable_size(state.content_size().to_device_pixels(scale_factor));
+-    set_contents_scale(&renderer, scale_factor);
+     unsafe {
+         view.setAutoresizingMask_(NSViewWidthSizable | NSViewHeightSizable);
+         view.setWantsLayer(YES);
+-        let _: () = msg_send![view, setLayer: renderer.layer_ptr()];
+         let _: () = msg_send![
+             view,
+             setLayerContentsRedrawPolicy: NSViewLayerContentsRedrawDuringViewResize
+@@ -783,7 +862,8 @@
+     }
+     Ok(MacGpuiSurface {
+         view: NonNull::new(view).context("GPUI composition view is null")?,
+-        renderer,
++        renderer: None,
++        has_visible_scene: false,
+         input_regions,
+     })
+ }
+@@ -793,8 +873,11 @@
+ /// for the window to draw.
+ pub(crate) fn set_presents_with_transaction(state: &mut MacWindowState, enabled: bool) {
+     state.renderer.set_presents_with_transaction(enabled);
++    state.fast_composition.presents_with_transaction = enabled;
+     for surface in state.fast_composition.gpui_surfaces.values_mut() {
+-        surface.renderer.set_presents_with_transaction(enabled);
++        if let Some(renderer) = &mut surface.renderer {
++            renderer.set_presents_with_transaction(enabled);
++        }
+     }
+ }
+ 
+@@ -806,15 +889,23 @@
+     drawable_size: Size<DevicePixels>,
+ ) {
+     for surface in state.fast_composition.gpui_surfaces.values_mut() {
+-        set_contents_scale(&surface.renderer, scale_factor);
+-        surface.renderer.update_drawable_size(drawable_size);
++        if let Some(renderer) = &mut surface.renderer {
++            set_contents_scale(renderer, scale_factor);
++            if surface.has_visible_scene {
++                renderer.update_drawable_size(drawable_size);
++            }
++        }
+     }
+ }
+ 
+ /// Follows the window's new drawable size on every GPUI surface.
+ pub(crate) fn drawable_size_changed(state: &mut MacWindowState, drawable_size: Size<DevicePixels>) {
+     for surface in state.fast_composition.gpui_surfaces.values_mut() {
+-        surface.renderer.update_drawable_size(drawable_size);
++        if surface.has_visible_scene
++            && let Some(renderer) = &mut surface.renderer
++        {
++            renderer.update_drawable_size(drawable_size);
++        }
+     }
+ }
+ 

@@ -570,6 +570,7 @@ impl ChatsView {
                         .w_full()
                         .children(hidden.into_iter().map(|(id, title)| {
                             compact_button(element_id("pane-open-tab", id), "")
+                                .aria_label(title.clone())
                                 .w_full()
                                 .child(div().truncate().text_center().child(title))
                                 .on_click(

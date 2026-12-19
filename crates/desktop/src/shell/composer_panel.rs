@@ -236,6 +236,7 @@ impl ChatsView {
                 Some(id),
                 "model-picker",
                 compact_button("model-picker", "")
+                    .aria_label(format!("Model: {model}"))
                     .h(px(28.))
                     .py_0()
                     .flex()
@@ -268,6 +269,7 @@ impl ChatsView {
                 Some(id),
                 "effort-picker",
                 compact_button("effort-picker", "")
+                    .aria_label(format!("Effort: {effort}"))
                     .h(px(28.))
                     .py_0()
                     .flex()
@@ -408,6 +410,7 @@ impl ChatsView {
             Some(id),
             "permissions-picker",
             compact_button("permissions-picker", "")
+                .aria_label(format!("Permissions: {permission_label}"))
                 .h(px(28.))
                 .py_0()
                 .flex()
@@ -626,6 +629,7 @@ impl ChatsView {
             }
             line = line.child(
                 compact_button(element_id("remove-queued", id), "")
+                    .aria_label("Remove queued message")
                     .w(px(28.))
                     .h(px(28.))
                     .px_0()

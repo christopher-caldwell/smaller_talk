@@ -54,6 +54,7 @@ pub(super) fn control(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .role(gpui::Role::Button)
         .tab_index(0)
         .border_1()
         .border_color(gpui::rgba(0))
@@ -79,6 +80,13 @@ pub(super) fn toggle(
         .flex()
         .items_center()
         .justify_center()
+        .role(gpui::Role::Switch)
+        .aria_label(label.clone())
+        .aria_toggled(if checked {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
         .tooltip(hint(label))
         .child(
             div()
@@ -472,6 +480,7 @@ impl ChatsView {
         .flex()
         .items_center()
         .gap_2()
+        .aria_label(label.clone())
         .child(div().flex_1().min_w(px(0.)).truncate().child(label))
         .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child("⌄"));
         self.picker_control(None, picker.anchor(), selector, cx)
@@ -593,6 +602,7 @@ impl ChatsView {
                         })
                         .px_2()
                         .py_1()
+                        .aria_label("Copy sign-in command")
                         .child("Copy sign-in command"),
                     ),
             );
@@ -998,6 +1008,9 @@ impl ChatsView {
                 .border_b_2()
                 .border_color(if selected { rgb(ACCENT) } else { gpui::rgba(0) })
                 .text_color(rgb(if selected { TEXT } else { MUTED }))
+                .role(gpui::Role::Tab)
+                .aria_label(label)
+                .aria_selected(selected)
                 .child(label),
             );
         }
@@ -1039,6 +1052,7 @@ impl ChatsView {
                         .px_2()
                         .py_1()
                         .text_color(rgb(MUTED))
+                        .aria_label("Back to chat")
                         .child("Back to chat"),
                     ),
             )

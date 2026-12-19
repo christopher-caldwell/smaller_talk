@@ -664,6 +664,7 @@ impl ChatsView {
         .flex()
         .items_center()
         .gap_2()
+        .aria_label(label.clone())
         .child(div().flex_1().min_w(px(0.)).truncate().child(label))
         .child(icon("chevron-down").size(px(11.)).text_color(rgb(MUTED)));
         self.picker_control(None, field.anchor(), button, cx)
@@ -855,6 +856,7 @@ impl ChatsView {
                             .px_2()
                             .py_1()
                             .text_color(rgb(MUTED))
+                            .aria_label("Cancel")
                             .child("Cancel"),
                         )
                         .child(
@@ -865,6 +867,7 @@ impl ChatsView {
                             .py_1()
                             .bg(rgb(ACCENT))
                             .text_color(rgb(TEXT))
+                            .aria_label("Save schedule")
                             .child("Save schedule"),
                         ),
                 ),
@@ -1026,6 +1029,7 @@ impl ChatsView {
                         .px_2()
                         .py_1()
                         .text_color(rgb(ACCENT))
+                        .aria_label("New schedule")
                         .child("New schedule"),
                     )
                 }),

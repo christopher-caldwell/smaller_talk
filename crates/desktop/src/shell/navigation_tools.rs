@@ -304,6 +304,7 @@ impl ChatsView {
                     .unwrap_or_else(|| "Chats".into());
                 list = list.child(
                     button(element_id("archived-chat", id), "")
+                        .aria_label(self.display_title(&chat))
                         .flex()
                         .flex_col()
                         .items_start()

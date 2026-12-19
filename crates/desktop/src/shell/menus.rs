@@ -156,6 +156,7 @@ impl ChatsView {
                     };
                     items = items.child(
                         compact_button(element_id("picker-choice", index), "")
+                            .aria_label(choice.label.clone())
                             .w_full()
                             .py_1()
                             .flex()

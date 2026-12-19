@@ -33,6 +33,7 @@ impl ChatsView {
                 .border_color(quiet_border())
                 .child(
                     icon_button_with_hover("expand-sidebar", "sidebar", NAV_HOVER)
+                        .aria_label("Expand sidebar")
                         .tooltip(hint("Expand sidebar (⌘B)"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.session.sidebar_collapsed = false;
@@ -54,6 +55,7 @@ impl ChatsView {
                 )
                 .child(
                     icon_button_with_hover("rail-archive", "archive", NAV_HOVER)
+                        .aria_label("Archived chats")
                         .tooltip(hint("Archived chats"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_management(ManagementView::Archive(None), window, cx)
@@ -62,6 +64,7 @@ impl ChatsView {
                 .child(div().flex_1())
                 .child(
                     icon_button_with_hover("rail-settings", "settings", NAV_HOVER)
+                        .aria_label("Settings")
                         .bg(rgb(if self.settings_open {
                             CHROME
                         } else {
@@ -96,6 +99,7 @@ impl ChatsView {
                     )
                     .child(
                         icon_button_with_hover("collapse-sidebar", "sidebar", NAV_HOVER)
+                            .aria_label("Collapse sidebar")
                             .tooltip(hint("Collapse sidebar (⌘B)"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.session.sidebar_collapsed = true;
@@ -131,6 +135,7 @@ impl ChatsView {
                     )
                     .child(
                         icon_button_with_hover("filter-projects", "filter", NAV_HOVER)
+                            .aria_label("Filter projects")
                             .bg(rgb(if self.session.navigation.hidden_projects.is_empty() {
                                 NAVIGATION
                             } else {
@@ -144,6 +149,7 @@ impl ChatsView {
                     .when(!self.session.navigation.hidden_projects.is_empty(), |r| {
                         r.child(
                             icon_button_with_hover("reset-project-filter", "close", NAV_HOVER)
+                                .aria_label("Reset project filter")
                                 .tooltip(hint("Reset project filter · Show all"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.session.navigation.hidden_projects.clear();
@@ -205,6 +211,7 @@ impl ChatsView {
                         "",
                         if selected { NAV_SELECTED } else { NAV_HOVER },
                     )
+                    .aria_label(hit.title.clone())
                     .when(selected, |button| {
                         button.bg(rgb(NAV_SELECTED)).text_color(rgb(SELECTED_INK))
                     })
@@ -298,6 +305,7 @@ impl ChatsView {
                                 "",
                                 NAV_HOVER,
                             )
+                            .aria_label(project.name.clone())
                             .flex_1()
                             .min_w(px(0.))
                             .px_0()
@@ -336,6 +344,7 @@ impl ChatsView {
                                 "plus",
                                 NAV_HOVER,
                             )
+                            .aria_label("New chat in this project")
                             .size(px(24.))
                             .tooltip(hint("New chat in this project"))
                             .on_click(
@@ -389,6 +398,7 @@ impl ChatsView {
                             "",
                             NAV_HOVER,
                         )
+                        .aria_label("Start a chat")
                         .w_full()
                         .px_2()
                         .py_1()
@@ -435,6 +445,7 @@ impl ChatsView {
                 .border_color(quiet_border())
                 .child(
                     compact_button_with_hover("new-project", "", NAV_HOVER)
+                        .aria_label("New project")
                         .flex_1()
                         .flex()
                         .items_center()
@@ -449,6 +460,7 @@ impl ChatsView {
                 )
                 .child(
                     icon_button_with_hover("archive-browser", "archive", NAV_HOVER)
+                        .aria_label("Archived chats")
                         .tooltip(hint("Archived chats"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_management(ManagementView::Archive(None), window, cx)
@@ -456,6 +468,7 @@ impl ChatsView {
                 )
                 .child(
                     icon_button_with_hover("settings", "settings", NAV_HOVER)
+                        .aria_label("Settings")
                         .bg(rgb(if self.settings_open {
                             CHROME
                         } else {
@@ -618,6 +631,7 @@ impl ChatsView {
                     if selected { NAV_SELECTED } else { CHROME },
                     if selected { SELECTED_INK } else { MUTED },
                 )
+                .aria_label("Chat actions")
                 .when(self.popup.is_none(), |b| b.tooltip(hint("Chat actions")))
                 .on_click(cx.listener(
                     move |this, event: &gpui::ClickEvent, window, cx| {

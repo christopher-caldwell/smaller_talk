@@ -754,6 +754,7 @@ fn details_toggle(
     cx: &mut Context<ChatsView>,
 ) -> gpui::Stateful<gpui::Div> {
     compact_button("approval-details", "")
+        .aria_label(if expanded { "Hide details" } else { "Details" })
         .debug_selector(|| "approval-details".into())
         .flex()
         .items_center()

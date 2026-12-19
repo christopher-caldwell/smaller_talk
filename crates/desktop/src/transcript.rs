@@ -555,6 +555,7 @@ impl ChatsView {
                     .flex_wrap()
                     .child(
                         button(element_id("copy-response", message_id), "")
+                            .aria_label("Copy response")
                             .w(px(28.))
                             .h(px(28.))
                             .px_0()

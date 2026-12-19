@@ -268,6 +268,7 @@ pub fn icon(name: &'static str) -> gpui::Svg {
 }
 pub fn menu_item(id: impl Into<ElementId>, name: &'static str, label: &str) -> Stateful<gpui::Div> {
     button(id, "")
+        .aria_label(label.to_owned())
         .w_full()
         .flex()
         .items_center()

@@ -374,7 +374,7 @@ impl ChatsView {
         let step = self.current_step(id);
         if let Some(status) = status.filter(|_| !compact_request) {
             let status = row()
-                .child(self.render_activity(id, status, ACCENT, false, cx))
+                .child(self.render_activity(id, status, ACCENT, false, true, cx))
                 .when_some(step, |row, step| {
                     row.child(
                         div()
@@ -497,7 +497,13 @@ impl ChatsView {
             .pending
             .as_ref()
             .is_some_and(|p| !p.request.deferred);
-        if blocking && !compact_request {
+        let holds_draft = {
+            let state = &self.states[&id];
+            !state.composer.read(cx).text().trim().is_empty()
+                || !state.attachments.is_empty()
+                || !state.annotations.is_empty()
+        };
+        if shows_saved_hint(blocking, compact_request, holds_draft) {
             detail = detail.child(
                 div()
                     .flex_shrink_0()
@@ -706,5 +712,24 @@ impl ChatsView {
                         ),
                     )
             })
+    }
+}
+
+/// "Your draft is saved." only reassures when something is held: a blocking request in a
+/// roomy pane, with text, attachments or annotations waiting in the composer.
+fn shows_saved_hint(blocking: bool, compact: bool, holds_draft: bool) -> bool {
+    blocking && !compact && holds_draft
+}
+
+#[cfg(test)]
+mod saved_hint_tests {
+    use super::shows_saved_hint;
+
+    #[test]
+    fn the_hint_needs_a_blocking_roomy_request_and_a_held_draft() {
+        assert!(shows_saved_hint(true, false, true));
+        assert!(!shows_saved_hint(true, false, false));
+        assert!(!shows_saved_hint(true, true, true));
+        assert!(!shows_saved_hint(false, false, true));
     }
 }

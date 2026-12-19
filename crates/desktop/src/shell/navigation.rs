@@ -510,12 +510,14 @@ impl ChatsView {
         } else {
             ACCENT
         };
-        let indicator = shown.map(|a| self.render_activity(id, a, status_color, true, cx));
-        // A chat working out of view says which step it is on; a question comes first.
+        // A chat working out of view says which step it is on; a question comes first. The
+        // step takes the room of the label, leaving the pulsing dot alone.
         let step = shown
             .filter(|a| *a != Activity::Waiting)
             .and_then(|_| self.current_step(id));
         let step_label = shown.map(|a| a.label().to_string());
+        let indicator =
+            shown.map(|a| self.render_activity(id, a, status_color, true, step.is_none(), cx));
         row()
             .id(element_id("chat-row", id))
             .debug_selector(move || format!("chat-row-{id}"))

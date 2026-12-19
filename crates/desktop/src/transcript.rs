@@ -27,6 +27,27 @@ pub(crate) fn plan_host(plan: &ChatPlan, messages: &[Message]) -> Option<usize> 
     turn_end(plan.anchor?, messages)
 }
 
+/// The key a finished task list's expansion is kept under, apart from any run or answer.
+const PLAN_KEY: &str = "task-list";
+
+/// Whether the row at `index` may still be receiving text: the last row while a turn runs.
+/// Earlier rows, and every row once the turn ends, are complete.
+fn may_still_stream(turn_running: bool, index: usize, rows: usize) -> bool {
+    turn_running && index + 1 == rows
+}
+
+#[cfg(test)]
+mod streaming_tests {
+    use super::may_still_stream;
+
+    #[test]
+    fn only_the_last_row_of_a_running_turn_may_still_stream() {
+        assert!(may_still_stream(true, 3, 4));
+        assert!(!may_still_stream(true, 2, 4));
+        assert!(!may_still_stream(false, 3, 4));
+    }
+}
+
 /// The last row of the turn of user message `anchor`, which ends where the next user message
 /// begins.
 fn turn_end(anchor: Uuid, messages: &[Message]) -> Option<usize> {
@@ -549,36 +570,44 @@ impl ChatsView {
         if role == MessageRole::Assistant {
             let source = text;
             let copied = self.states[&chat].copied == Some(message_id);
+            // The last row of a running turn may still be streaming, so it has no full reply to copy.
+            let streaming = may_still_stream(
+                self.states[&chat].activity.is_some(),
+                index,
+                self.states[&chat].messages.len(),
+            );
             body = body.child(
                 row()
                     .gap_1()
                     .flex_wrap()
-                    .child(
-                        button(element_id("copy-response", message_id), "")
-                            .aria_label("Copy response")
-                            .w(px(28.))
-                            .h(px(28.))
-                            .px_0()
-                            .py_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .flex_shrink_0()
-                            .tooltip(hint("Copy response"))
-                            .when(copied, |b| {
-                                b.child(div().text_color(rgb(ACCENT)).child("✓"))
-                            })
-                            .when(!copied, |b| b.child(icon("copy").text_color(rgb(MUTED))))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.copy_with_feedback(
-                                    chat,
-                                    message_id,
-                                    |state| &mut state.copied,
-                                    &source,
-                                    cx,
-                                );
-                            })),
-                    )
+                    .when(!streaming, |r| {
+                        r.child(
+                            button(element_id("copy-response", message_id), "")
+                                .aria_label("Copy response")
+                                .w(px(28.))
+                                .h(px(28.))
+                                .px_0()
+                                .py_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .flex_shrink_0()
+                                .tooltip(hint("Copy response"))
+                                .when(copied, |b| {
+                                    b.child(div().text_color(rgb(ACCENT)).child("✓"))
+                                })
+                                .when(!copied, |b| b.child(icon("copy").text_color(rgb(MUTED))))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.copy_with_feedback(
+                                        chat,
+                                        message_id,
+                                        |state| &mut state.copied,
+                                        &source,
+                                        cx,
+                                    );
+                                })),
+                        )
+                    })
                     .children(self.render_read_aloud_button(chat, message_id, cx))
                     .child(self.render_rewrite_controls(chat, message_id, cx)),
             );
@@ -590,7 +619,7 @@ impl ChatsView {
             body = body.child(runs);
         }
         if self.states[&chat].plan_host() == Some(index) {
-            body = body.child(self.render_plan(chat));
+            body = body.child(self.render_plan(chat, cx));
         }
         // The transcript's words, for a screen reader: who said it, then what. Built only
         // while assistive technology is connected.
@@ -761,8 +790,9 @@ impl ChatsView {
     }
 
     /// The provider's step list as a checklist card under the turn that last changed it.
-    fn render_plan(&self, chat: Uuid) -> AnyElement {
+    fn render_plan(&mut self, chat: Uuid, cx: &mut Context<Self>) -> AnyElement {
         let steps = self.states[&chat].plan.steps();
+        let explanation = self.states[&chat].plan.explanation.clone();
         let done = steps
             .iter()
             .filter(|s| s.status == StepStatus::Completed)
@@ -772,6 +802,17 @@ impl ChatsView {
         // and the header says the list is paused, rather than showing a spinner frozen mid-turn.
         let running = self.states[&chat].activity.is_some();
         let stopped = !running && done < steps.len();
+        // A finished list folds to its count; one with steps left stays open.
+        let finished = !steps.is_empty() && done == steps.len();
+        let open = !finished || self.states[&chat].expanded_runs.contains(PLAN_KEY);
+        let count = format!("{done} of {} done", steps.len());
+        let header = if finished {
+            format!("{count} {}", if open { "⌄" } else { "›" })
+        } else if stopped {
+            format!("{count} · paused")
+        } else {
+            explanation.unwrap_or(count)
+        };
         // Steps still to do are an open bullet in full ink, the current one spins while the
         // turn runs, and finished ones are a green check with quiet text.
         let mut card = div()
@@ -789,15 +830,16 @@ impl ChatsView {
             .line_height(px(20.))
             .child(
                 div()
+                    .id(element_id("plan-summary", chat))
                     .text_size(px(12.))
                     .text_color(rgb(MUTED))
-                    .child(if stopped {
-                        format!("{done} of {} done · paused", steps.len())
-                    } else {
-                        format!("{done} of {} done", steps.len())
-                    }),
+                    .when(finished, |d| {
+                        d.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_plan(chat, cx)))
+                    })
+                    .child(header),
             );
-        for (index, step) in steps.into_iter().enumerate() {
+        for (index, step) in steps.into_iter().enumerate().filter(|_| open) {
             let (name, tint, ink) = match step.status {
                 StepStatus::Pending => ("task-pending", MUTED, TEXT),
                 StepStatus::InProgress if !running => ("task-pending", MUTED, TEXT),
@@ -823,6 +865,7 @@ impl ChatsView {
             };
             card = card.child(
                 div()
+                    .debug_selector(move || format!("plan-step-{index}"))
                     .flex()
                     .items_start()
                     .gap(px(10.))
@@ -979,6 +1022,19 @@ impl ChatsView {
             state.expanded_runs.insert(key.to_owned());
         }
         state.list.remeasure_items(item..item + 1);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_plan(&mut self, chat: Uuid, cx: &mut Context<Self>) {
+        let Some(state) = self.states.get_mut(&chat) else {
+            return;
+        };
+        if !state.expanded_runs.remove(PLAN_KEY) {
+            state.expanded_runs.insert(PLAN_KEY.to_owned());
+        }
+        if let Some(host) = state.plan_host() {
+            state.list.remeasure_items(host..host + 1);
+        }
         cx.notify();
     }
 

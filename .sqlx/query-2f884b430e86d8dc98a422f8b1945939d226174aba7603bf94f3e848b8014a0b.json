@@ -1,0 +1,80 @@
+{
+  "db_name": "SQLite",
+  "query": "-- A thread is scoped to the original binding. Never fall back to that binding when\n-- a routed conversation has been deleted or moved to a different project.\nSELECT r.extension_id, r.request_id, r.thread_id,\n       coalesce(t.target_id, r.chat_id) AS \"chat_id!: String\", r.kind, r.author, r.body,\n       r.received_at, r.answer, r.answered_at, r.resolved_at\nFROM extension_requests AS r\nLEFT JOIN extension_threads AS t USING (extension_id, chat_id, thread_id)\nWHERE r.extension_id = ?1 AND r.chat_id = ?2\n  AND (r.thread_id IS NULL OR EXISTS (\n    SELECT 1 FROM chat_settings a JOIN chat_settings b ON a.project_id = b.project_id\n    WHERE a.chat_id = r.chat_id AND b.chat_id = t.target_id\n  ))\n  AND ((r.kind = 'question' AND r.resolved_at IS NULL)\n       OR r.rowid IN (\n           SELECT rowid FROM extension_requests\n           WHERE extension_id = ?1 AND chat_id = ?2\n           ORDER BY received_at DESC, rowid DESC LIMIT ?3\n       ))\nORDER BY r.received_at, r.rowid;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "extension_id",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "request_id",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "thread_id",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "chat_id!: String",
+        "ordinal": 3,
+        "type_info": "Null"
+      },
+      {
+        "name": "kind",
+        "ordinal": 4,
+        "type_info": "Text"
+      },
+      {
+        "name": "author",
+        "ordinal": 5,
+        "type_info": "Text"
+      },
+      {
+        "name": "body",
+        "ordinal": 6,
+        "type_info": "Text"
+      },
+      {
+        "name": "received_at",
+        "ordinal": 7,
+        "type_info": "Integer"
+      },
+      {
+        "name": "answer",
+        "ordinal": 8,
+        "type_info": "Text"
+      },
+      {
+        "name": "answered_at",
+        "ordinal": 9,
+        "type_info": "Integer"
+      },
+      {
+        "name": "resolved_at",
+        "ordinal": 10,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      null,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "2f884b430e86d8dc98a422f8b1945939d226174aba7603bf94f3e848b8014a0b"
+}

@@ -405,6 +405,7 @@ enum UiEvent {
     Linked(LinkedChatEvent),
     Schedule(ScheduleEvent),
     Extension(ExtensionEvent),
+    ExtensionChat(Chat, ChatPreferences),
     /// A refresh result, numbered in the order the refreshes were started.
     ExtensionRequests(u64, Vec<ExtensionRequest>),
     ExtensionReplied(String, Result<(), String>),
@@ -1688,6 +1689,9 @@ impl ChatsView {
                 self.add_background_chat(chat, preferences);
             }
             UiEvent::Extension(event) => self.extension_event(event),
+            UiEvent::ExtensionChat(chat, preferences) => {
+                self.add_background_chat(chat, preferences)
+            }
             UiEvent::ExtensionRequests(sequence, requests) => {
                 self.extension_requests(sequence, requests)
             }

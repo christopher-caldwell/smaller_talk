@@ -454,8 +454,11 @@ impl ChatsView {
             if req.state() == RequestState::Open {
                 let target = req.id.clone();
                 let discuss = req.id.clone();
-                let active =
-                    self.extension.as_ref().and_then(|e| e.recipient.as_ref()) == Some(&req.id);
+                let active = self
+                    .extension
+                    .as_ref()
+                    .and_then(|e| e.recipients.get(&chat))
+                    == Some(&req.id);
                 body = body.child(
                     row()
                         .gap_1()

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT target_id, created_chat FROM extension_threads\nWHERE extension_id = ? AND chat_id = ? AND thread_id = ?;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "target_id",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "created_chat",
+        "ordinal": 1,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "7a5d80cbdddfbc2e71d77019f02b3fdcf6e0d9acf5eee441cb6b044c3793b56f"
+}

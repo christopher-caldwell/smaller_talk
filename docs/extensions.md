@@ -8,7 +8,7 @@ This guide covers the macOS source tree through [PR 80](https://github.com/chris
 | --- | --- | --- |
 | Look at an existing page and point something out | [Browser and Annotate](browser.md) | User opens a URL. Annotation can include a screenshot and element context. Check the visible page for sensitive information |
 | Explore a tool and discuss a selection | [Local panel](local-panel.md) | A trusted program receives a project folder and serves its own page. An explicit selection can contribute a snapshot to the focused draft |
-| Receive an update or answer a specific question without invoking a model | [Local chat extension](chat-extension.md) | One trusted program is bound to one existing chat. The host persists requests and retries targeted answers until acknowledgment |
+| Receive an update or answer a specific question without invoking a model | [Local chat extension](chat-extension.md) | One trusted program uses an existing chat as its default and can optionally pair with one panel. The host persists requests and retries targeted answers until acknowledgment |
 
 An application may benefit from both protocols. Today they are installed separately. They do not share a process, session, manifest, permission grant or implicit binding. A panel cannot address a chat by name. A request cannot open a panel. Neither protocol exposes transcript history. Keep the composer, model selection, attachments, send decision and conversation in Smaller Talk.
 
@@ -35,7 +35,7 @@ Chat         start with app → hello → request → persist card
              disconnect before ack → reconnect → repeat the same answer
 ```
 
-**Panel.** Install a manifest in the user's data folder, never by automatic discovery in a project. Up to 32 manifests are read on startup. Only one panel or ordinary browser can occupy the pane. A saved chat and a project folder are required. Close the current pane before choosing the next. The helper has ten seconds to report ready. Bind output to the focused chat and the exact open instance. Discard late events from a closed or replaced process. A reopened panel must reconstruct its view. It has no right to earlier drafts.
+**Panel.** Install a manifest in the user's data folder, never by automatic discovery in a project. Up to 32 manifests are read on startup. Only one panel or ordinary browser can occupy the pane. A project folder is required. Unpaired panels also require a saved chat. Close the current pane before choosing the next. The helper has ten seconds to report ready. Bind output to the focused chat and the exact open instance. Discard late events from a closed or replaced process. A reopened panel must reconstruct its view. It has no right to earlier drafts.
 
 **Chat.** The host supplies the configured extension and chat identity to storage. Request IDs are scoped to that pair. Replaying an ID should represent the same logical request. Do not recycle one for a different question. Store authoritative results outside the delivery process and acknowledge duplicates safely. An acknowledgment confirms receipt according to the program's contract. It does not establish completion of a background job.
 
@@ -43,7 +43,7 @@ A pending question must remain reachable after a flood of events. The host shows
 
 A saved answer can arrive twice even without a crash. A delivery can race startup replay. Record the business effect before acknowledging, or have a durable way to recognize a replay. Route by request ID. Never guess from the last message or currently selected chat. A changed binding is a new destination, not a migration of old cards.
 
-**Combining the two.** Treat the panel as disposable. If work must continue after it closes, let an independent controller own that work. Keep questions and receipts recoverable outside the webview. One project can have two chats. A matching project path cannot prove an intended recipient. An opaque host-issued binding, explicit destination confirmation and a combined manifest are possible future designs. None is supported by v1. Before adding such a feature, demonstrate the failure with two chats on the same folder and verify revocation and stale instance handling.
+**Combining the two.** Treat the panel as disposable. If work must continue after it closes, let an independent controller own that work. Keep questions and receipts recoverable outside the webview. One project can have two chats. A matching project path cannot prove an intended recipient. To route separate conversations, explicitly [pair the extension with a panel](chat-extension.md#optional-panel-pairing). Keep the configured chat as the transport binding. Each request ID must be unique across all threads of that binding.
 
 ## Building a local helper
 

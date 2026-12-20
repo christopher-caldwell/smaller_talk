@@ -167,6 +167,10 @@ pub fn loopback_url(url: &str) -> Option<String> {
 pub enum PanelEvent {
     /// The page to show.
     Ready(String),
+    OpenThread {
+        thread: String,
+        request: Option<String>,
+    },
     /// Text the user asked the panel to add to the draft.
     Draft(String),
     /// A titled snapshot to keep separate from editable text until send.
@@ -198,6 +202,22 @@ fn parse_line(line: &[u8], ready: bool) -> Result<PanelEvent, &'static str> {
             .map(PanelEvent::Ready)
             .ok_or("the address is not http://127.0.0.1:PORT/"),
         "ready" => Err("ready was already sent"),
+        "open_thread" if ready => {
+            let thread = text("thread")?;
+            let request = object
+                .contains_key("request")
+                .then(|| text("request"))
+                .transpose()?;
+            if !smaller_talk_domain::valid_id(thread)
+                || request.is_some_and(|id| !smaller_talk_domain::valid_id(id))
+            {
+                return Err("invalid thread or request");
+            }
+            Ok(PanelEvent::OpenThread {
+                thread: thread.into(),
+                request: request.map(str::to_owned),
+            })
+        }
         "draft" if ready => {
             let text = text("text")?;
             if text.len() <= MAX_DRAFT_BYTES && plain_text(text, true) {
@@ -230,8 +250,14 @@ fn parse_line(line: &[u8], ready: bool) -> Result<PanelEvent, &'static str> {
     }
 }
 
-/// One running panel program. Closing never blocks: the program's stdin is closed on its own
-/// task, which kills the program if it has not exited after a short grace.
+/// Context for a panel explicitly paired with the installed chat extension.
+#[derive(Default)]
+pub struct PanelConversation {
+    pub chat: Option<(uuid::Uuid, String)>,
+    pub threads: Vec<String>,
+    pub selected: Option<String>,
+}
+
 pub struct PanelProcess {
     stop: watch::Sender<bool>,
     task: JoinHandle<()>,
@@ -247,9 +273,19 @@ impl PanelProcess {
         project: PathBuf,
         emit: impl Fn(PanelEvent) + Send + Sync + 'static,
     ) -> Self {
+        Self::start_for_chat(runtime, manifest, project, None, emit)
+    }
+
+    pub fn start_for_chat(
+        runtime: &tokio::runtime::Handle,
+        manifest: PanelManifest,
+        project: PathBuf,
+        conversation: Option<PanelConversation>,
+        emit: impl Fn(PanelEvent) + Send + Sync + 'static,
+    ) -> Self {
         let (stop, stopped) = watch::channel(false);
         let task = runtime.spawn(async move {
-            if let Some(reason) = serve(&manifest, &project, &emit, stopped).await {
+            if let Some(reason) = serve(&manifest, &project, conversation, &emit, stopped).await {
                 emit(PanelEvent::Ended(reason));
             }
         });
@@ -280,6 +316,7 @@ impl Drop for PanelProcess {
 async fn serve(
     manifest: &PanelManifest,
     project: &Path,
+    conversation: Option<PanelConversation>,
     emit: &(impl Fn(PanelEvent) + Sync),
     mut stopped: watch::Receiver<bool>,
 ) -> Option<String> {
@@ -319,10 +356,18 @@ async fn serve(
         let _ = child.kill().await;
         return Some("the panel has no stdio".into());
     };
-    let open = format!(
-        "{}\n",
-        json!({"type": "open", "protocol": PROTOCOL, "project": project})
-    );
+    let mut open = json!({"type": "open", "protocol": PROTOCOL, "project": project});
+    if let Some(context) = conversation {
+        open["threads"] = json!(context.threads);
+        if let Some((chat, title)) = context.chat {
+            open["chat"] = json!(chat.to_string());
+            open["chat_title"] = json!(title);
+        }
+        if let Some(selected) = context.selected {
+            open["selected_thread"] = json!(selected);
+        }
+    }
+    let open = format!("{open}\n");
     let ended = match async {
         stdin.write_all(open.as_bytes()).await?;
         stdin.flush().await
@@ -497,6 +542,18 @@ mod tests {
         );
         assert!(line(r#"{"type":"draft","title":"a\nb","text":"body"}"#, true).is_err());
         // A draft needs a ready panel, plain text and the size limit.
+        assert!(line(r#"{"type":"open_thread","thread":"a"}"#, false).is_err());
+        assert!(line(r#"{"type":"open_thread","thread":"bad key"}"#, true).is_err());
+        assert_eq!(
+            line(
+                r#"{"type":"open_thread","thread":"a","request":"q1"}"#,
+                true
+            ),
+            Ok(PanelEvent::OpenThread {
+                thread: "a".into(),
+                request: Some("q1".into())
+            })
+        );
         assert!(line(r#"{"type":"draft","text":"x"}"#, false).is_err());
         assert!(line(r#"{"type":"draft","text":"  "}"#, true).is_err());
         assert!(line(r#"{"type":"draft","text":"a\u0000b"}"#, true).is_err());

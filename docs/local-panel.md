@@ -2,7 +2,7 @@
 
 [Compare surfaces, lifecycle and isolation checks](extensions.md)
 
-An opt-in way to open one page served by a local program you trust, beside a chat, and to copy text from it into that chat's draft. Smaller Talk does not know what a panel is for. Nothing is loaded from projects, and nothing runs until you open a panel. The program runs as your user without a sandbox, so only install programs you trust. This is separate from the [browser](browser.md) setting and from the [local chat extension](chat-extension.md), whose protocol is unchanged.
+An opt-in way to open one page served by a local program you trust, beside a chat, and to copy text from it into that chat's draft. Smaller Talk does not know what a panel is for. Nothing is loaded from projects, and nothing runs until you open a panel. The program runs as your user without a sandbox, so only install programs you trust. This is separate from the [browser](browser.md) setting and from the [local chat extension](chat-extension.md), which supports optional pairing.
 
 ## Install a panel
 
@@ -21,7 +21,7 @@ Manifests are read at startup. Add, change or remove one and restart the app. Re
 
 ## Open and close
 
-Open the **Pane layout** menu (the panes button at the top of a chat). Each installed panel is listed as **Open name**. It needs the focused chat to be saved and in a project whose folder exists; otherwise the menu explains why opening a panel is unavailable. A new chat is saved after the first message. Select an existing project chat to use a panel without sending a message. The panel does not need the browser setting, but it needs a macOS version the browser supports.
+Open the **Pane layout** menu (the panes button at the top of a chat). Each installed panel is listed as **Open name**. By default the focused chat must be saved and in a project whose folder exists; otherwise the menu explains why opening a panel is unavailable. A new chat is saved after the first message. Select an existing project chat to use a panel without sending a message. The panel does not need the browser setting, but it needs a macOS version the browser supports.
 
 - One panel at a time. If the ordinary browser is open, or another panel is, you are told to close it first; nothing is replaced.
 - The pane appears when the program reports its page. If it has not within 10 seconds, it is closed with a message.
@@ -38,7 +38,9 @@ Host to program, once, then stdin stays open:
 {"type":"open","protocol":1,"project":"/absolute/path/to/project"}
 ```
 
-The program is told nothing else: no chat id, messages, drafts or secrets.
+An unpaired program receives only the object above. With [explicit pairing](chat-extension.md#optional-panel-pairing), a panel can also open from an unsaved chat in the connected project. The host adds `threads` (up to 128 recent thread keys in this chat, newest first). For a saved chat it also sends `chat` (ID) and `chat_title` (first 160 characters). No protocol exposes the chat transcript or draft.
+
+After a user asks to visit a conversation, the paired program can emit `{"type":"open_thread","thread":"task-41","request":"q-1"}` after ready. The optional request targets one unanswered question. Without it the host targets a unique open question for this thread. Use `inbox` to access legacy requests. An unknown mapping or stale question cannot redirect input to another chat. On a chat change the host closes this instance and starts a fresh one, adding `selected_thread` to its open message. Reconstruct the selected view from saved state. Opening a conversation never submits a reply.
 
 Program to host (unknown fields are ignored; flush after each line):
 

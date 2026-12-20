@@ -11,7 +11,7 @@ pub(crate) struct ExtensionUi {
     pub service: Arc<ExtensionService>,
     pub requests: Vec<ExtensionRequest>,
     pub connection: ExtensionConnection,
-    pub(crate) recipient: Option<String>,
+    pub(crate) recipients: HashMap<Uuid, String>,
     considered: HashSet<String>,
     pub(super) sending: HashSet<String>,
     /// Refreshes started, and the newest one shown. A slower, older read never replaces a newer.
@@ -28,7 +28,7 @@ impl ExtensionUi {
             service,
             requests: Vec::new(),
             connection: ExtensionConnection::Starting,
-            recipient: None,
+            recipients: HashMap::new(),
             considered: HashSet::new(),
             sending: HashSet::new(),
             requested: 0,
@@ -50,9 +50,14 @@ impl ChatViewState {
     // message indices so a local reply can never become a turn, retry or command.
     pub(super) fn reset_timeline(&mut self, chat: Uuid, extension: Option<&ExtensionUi>) {
         self.extension_rows.clear();
-        if let Some(ext) = extension.filter(|e| e.service.binding().chat == chat) {
+        if let Some(ext) = extension {
             let mut times = Vec::new();
-            for (index, req) in ext.requests.iter().enumerate() {
+            for (index, req) in ext
+                .requests
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.chat == chat)
+            {
                 times.push((req.received_at, index, false));
                 if let Some(at) = req.answered_at {
                     times.push((at, index, true));
@@ -108,9 +113,26 @@ impl ChatsView {
                 let sequence = extension.requested;
                 let service = extension.service.clone();
                 let sender = self.sender.clone();
+                let chats = self.services.chats.clone();
+                let workspace = self.services.workspace.clone();
+                let known: HashSet<_> = self.chats.iter().map(|c| c.id).collect();
                 self.services.runtime.spawn(async move {
                     let _ = sender.send(match service.requests(SHOWN).await {
-                        Ok(requests) => UiEvent::ExtensionRequests(sequence, requests),
+                        Ok(requests) => {
+                            let missing: HashSet<_> = requests
+                                .iter()
+                                .map(|r| r.chat)
+                                .filter(|id| !known.contains(id))
+                                .collect();
+                            for id in missing {
+                                if let Ok(Some(chat)) = chats.find_chat(id).await
+                                    && let Ok(prefs) = workspace.preferences(id).await
+                                {
+                                    let _ = sender.send(UiEvent::ExtensionChat(chat, prefs));
+                                }
+                            }
+                            UiEvent::ExtensionRequests(sequence, requests)
+                        }
                         Err(error) => UiEvent::StorageError(error.to_string()),
                     });
                 });
@@ -131,21 +153,29 @@ impl ChatsView {
                 .iter()
                 .any(|r| &r.id == id && r.state() == RequestState::Open)
         });
-        if extension
-            .recipient
-            .as_ref()
-            .is_some_and(|id| !extension.replies.contains_key(id))
-        {
-            extension.recipient = None;
-            self.focus_composer = true;
-        }
+        let active = self.panes.active();
+        extension.recipients.retain(|chat, id| {
+            let keep = extension.replies.contains_key(id);
+            if !keep && Some(*chat) == active {
+                self.focus_composer = true;
+            }
+            keep
+        });
         extension
             .considered
             .retain(|id| requests.iter().any(|r| &r.id == id));
+        // Indices into this snapshot may change for any conversation after pruning.
+        let affected: HashSet<_> = extension
+            .requests
+            .iter()
+            .chain(&requests)
+            .map(|r| r.chat)
+            .collect();
         extension.requests = requests;
-        let chat = extension.service.binding().chat;
-        if let Some(state) = self.states.get_mut(&chat) {
-            state.reset_timeline(chat, Some(extension));
+        for chat in affected {
+            if let Some(state) = self.states.get_mut(&chat) {
+                state.reset_timeline(chat, Some(extension));
+            }
         }
     }
 
@@ -161,10 +191,14 @@ impl ChatsView {
         extension.sending.remove(&id);
         match result {
             Ok(()) => {
-                if extension.recipient.as_ref() == Some(&id) {
-                    extension.recipient = None;
+                if self
+                    .panes
+                    .active()
+                    .is_some_and(|chat| extension.recipients.get(&chat) == Some(&id))
+                {
                     self.focus_composer = true;
                 }
+                extension.recipients.retain(|_, recipient| recipient != &id);
                 extension.replies.remove(&id);
                 extension.errors.remove(&id);
             }
@@ -181,8 +215,7 @@ impl ChatsView {
     pub(super) fn chat_input(&self, chat: Uuid) -> Entity<Composer> {
         self.extension
             .as_ref()
-            .filter(|e| e.service.binding().chat == chat)
-            .and_then(|e| e.replies.get(e.recipient.as_ref()?))
+            .and_then(|e| e.replies.get(e.recipients.get(&chat)?))
             .cloned()
             .unwrap_or_else(|| self.states[&chat].composer.clone())
     }
@@ -197,24 +230,20 @@ impl ChatsView {
         if !state.loaded || self.active() != Some(chat) {
             return;
         }
-        let Some(ext) = self
-            .extension
-            .as_mut()
-            .filter(|e| e.service.binding().chat == chat)
-        else {
+        let Some(ext) = self.extension.as_mut() else {
             return;
         };
         let mut open = ext
             .requests
             .iter()
-            .filter(|r| r.state() == RequestState::Open);
+            .filter(|r| r.chat == chat && r.state() == RequestState::Open);
         let Some(first) = open.next() else { return };
         if ext.considered.contains(&first.id) {
             return;
         }
         ext.considered.insert(first.id.clone());
         if open.next().is_some()
-            || ext.recipient.is_some()
+            || ext.recipients.contains_key(&chat)
             || !state.messages.is_empty()
             || !state.composer.read(cx).text().is_empty()
             || !state.attachments.is_empty()
@@ -252,15 +281,15 @@ impl ChatsView {
         let Some(extension) = &mut self.extension else {
             return;
         };
-        if active != Some(extension.service.binding().chat)
-            || !extension
-                .requests
-                .iter()
-                .any(|r| r.id == id && r.state() == RequestState::Open)
+        let Some(chat) = active else { return };
+        if !extension
+            .requests
+            .iter()
+            .any(|r| r.chat == chat && r.id == id && r.state() == RequestState::Open)
         {
             return;
         }
-        extension.recipient = Some(id.clone());
+        extension.recipients.insert(chat, id.clone());
         if take_focus {
             self.popup = None;
         }
@@ -310,7 +339,7 @@ impl ChatsView {
         let Some(request) = extension.requests.iter().find(|r| r.id == id) else {
             return;
         };
-        if extension.service.binding().chat != chat
+        if request.chat != chat
             || self.active() != Some(chat)
             || request.kind != RequestKind::Question
             || request.state() != RequestState::Open
@@ -352,12 +381,8 @@ impl ChatsView {
             return false;
         }
         let composer = state.composer.clone();
-        if let Some(ext) = self
-            .extension
-            .as_mut()
-            .filter(|e| e.service.binding().chat == chat)
-        {
-            ext.recipient = None;
+        if let Some(ext) = self.extension.as_mut() {
+            ext.recipients.remove(&chat);
         }
         let existing = composer.read(cx).text().to_owned();
         let separator = match existing.as_str() {
@@ -378,9 +403,7 @@ impl ChatsView {
 
     pub(super) fn close_extension_reply(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(extension) = &mut self.extension {
-            if extension.recipient.as_deref() == Some(id) {
-                extension.recipient = None;
-            }
+            extension.recipients.retain(|_, recipient| recipient != id);
             extension.errors.remove(id);
         }
         self.focus_composer = true;
@@ -392,19 +415,17 @@ impl ChatsView {
         let Some(extension) = &mut self.extension else {
             return;
         };
-        if active != Some(extension.service.binding().chat) {
-            return;
-        }
+        let Some(chat) = active else { return };
         let Some(editor) = extension.replies.get(&id) else {
             return;
         };
         let text = editor.read(cx).content();
-        if extension.recipient.as_ref() != Some(&id)
+        if extension.recipients.get(&chat) != Some(&id)
             || text.trim().is_empty()
             || !extension
                 .requests
                 .iter()
-                .any(|r| r.id == id && r.state() == RequestState::Open)
+                .any(|r| r.chat == chat && r.id == id && r.state() == RequestState::Open)
             || !extension.sending.insert(id.clone())
         {
             return;

@@ -2,7 +2,7 @@
 
 [Compare surfaces, lifecycle and isolation checks](extensions.md)
 
-An opt-in way for one local program you trust to send plain-text updates and questions to one chat, and to receive your typed answers. It is off unless the file below exists. Nothing is loaded from projects, the protocol uses local pipes, and it exposes only targeted answers to the program. The executable runs as your user without a sandbox. It can access local files and the network independently, so only configure trusted programs.
+An opt-in way for one local program you trust to send plain-text updates and questions to a default chat or explicitly routed conversations, and to receive your typed answers. It is off unless the file below exists. Nothing is loaded from projects, the protocol uses local pipes, and it exposes only targeted answers to the program. The executable runs as your user without a sandbox. It can access local files and the network independently, so only configure trusted programs.
 
 ## Turn it on
 
@@ -26,7 +26,7 @@ The app starts the program at launch and closes its stdin at quit (killing it af
 
 ## Wire format
 
-One JSON object per line, UTF-8, at most 64 KiB per line. Unknown fields are ignored; the program cannot name a chat or extension.
+One JSON object per line, UTF-8, at most 64 KiB per line. Unknown fields are ignored. The program cannot change its transport binding.
 
 Program to app:
 
@@ -47,6 +47,18 @@ App to program:
 {"type":"hello","protocol":1}
 {"type":"answer","id":"q-1","text":"Yes"}
 ```
+
+## Optional panel pairing
+
+To enable conversation routing, add `"panel": "my-panel"` to the chat extension configuration, matching the installed [local panel](local-panel.md) id. Restart the app. Only pair programs you trust. This grants the chat program permission to create empty chats and address existing chats in the configured chat’s project. The named panel can see the focused chat’s ID, title and recent thread keys in that project and open a known thread. Remove the field and restart to disable further routing. Unpaired installations retain the single-chat protocol.
+
+```json
+{"type":"request","id":"q-41","kind":"question","author":"Build bot","text":"Which profile?","thread":"build-41","destination":"new","thread_title":"Investigate build 41"}
+```
+
+- Every routed request carries a `thread` key (same limits as request IDs, excluding reserved `inbox`) and a `destination` of `new` or a saved chat UUID. An optional single-line `thread_title` of up to 80 characters names a new conversation. The default is the request author.
+- The first delivery saves the association and first request together. Retrying `new` reuses the conversation. The destination is immutable. Removed chats cannot be recreated by replay. A different project, an archived destination or an unknown UUID cannot receive a new routed request.
+- Keep request IDs unique across threads. Conversation routing never changes the IDs used for replies and acknowledgments. The panel can open a thread while the chat program still has a retained request for it. Delivery and refresh run asynchronously. If the panel opens too early, retry after the request appears.
 
 ## Behavior
 

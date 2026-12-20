@@ -1,8 +1,8 @@
 //! One user-configured local extension bound to one chat: it sends plain-text events and
 //! questions, the user answers a question directly, and the extension acknowledges each answer.
 //!
-//! The host fixes the extension's identity and chat. A request names only its own opaque id, so
-//! the extension cannot pick a destination, read the chat or reach the model.
+//! The binding remains the delivery and acknowledgement scope. An explicitly paired panel
+//! can route conversations to other chats within that same project.
 
 use crate::PersistenceError;
 use async_trait::async_trait;
@@ -121,6 +121,7 @@ pub enum Received {
 }
 
 pub struct ExtensionService {
+    panel: Option<String>,
     store: Arc<dyn ExtensionStore>,
     binding: ExtensionBinding,
     events: mpsc::UnboundedSender<ExtensionEvent>,
@@ -134,11 +135,21 @@ impl ExtensionService {
         events: mpsc::UnboundedSender<ExtensionEvent>,
     ) -> Self {
         Self {
+            panel: None,
             store,
             binding,
             events,
             link: Mutex::new(None),
         }
+    }
+
+    pub fn paired_with(mut self, panel: Option<String>) -> Self {
+        self.panel = panel;
+        self
+    }
+
+    pub fn panel(&self) -> Option<&str> {
+        self.panel.as_deref()
     }
 
     pub fn binding(&self) -> &ExtensionBinding {
@@ -183,7 +194,13 @@ impl ExtensionService {
 
     /// Store a request from the extension, once per id.
     pub async fn receive(&self, request: IncomingRequest) -> Result<Received, ExtensionError> {
+        if request.thread.is_some() && self.panel.is_none() {
+            return Err(refused("thread routing requires a paired panel"));
+        }
         if let Some(existing) = self.store.request(&self.binding, &request.id).await? {
+            if existing.thread.as_deref() != request.thread.as_ref().map(|t| t.key.as_str()) {
+                return Err(refused("the request belongs to a different conversation"));
+            }
             if existing.state() == RequestState::Answered
                 && let Some(text) = existing.answer
             {
@@ -287,6 +304,7 @@ mod tests {
             all.insert(
                 key,
                 ExtensionRequest {
+                    thread: None,
                     extension: binding.id.clone(),
                     chat: binding.chat,
                     id: request.id.clone(),

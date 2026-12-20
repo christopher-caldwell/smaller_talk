@@ -1,4 +1,4 @@
-//! Runs the one local executable the user configured for one chat and speaks [`wire`] with it.
+//! Runs the one local executable the user configured for one binding and speaks [`wire`] with it.
 //!
 //! The host starts it with a cleared environment, no arguments but the configured ones and no
 //! stderr. It sees nothing of the chat: not its history, its draft, its tools or the model.
@@ -28,6 +28,7 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 /// What the user wrote to enable the extension. Without the file, nothing runs.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExtensionConfig {
+    pub panel: Option<String>,
     pub id: String,
     pub chat: Uuid,
     pub command: PathBuf,
@@ -51,7 +52,7 @@ impl ExtensionConfig {
         let object = value.as_object().ok_or("expected a JSON object")?;
         if let Some(unknown) = object
             .keys()
-            .find(|key| !["id", "chat", "command", "args"].contains(&key.as_str()))
+            .find(|key| !["id", "chat", "command", "args", "panel"].contains(&key.as_str()))
         {
             return Err(format!("unknown field {unknown:?}"));
         }
@@ -70,6 +71,20 @@ impl ExtensionConfig {
         {
             return Err("\"id\" must be 1 to 64 letters, digits, '.', '_' or '-'".into());
         }
+        let panel = if object.contains_key("panel") {
+            let panel = text("panel")?;
+            if panel.is_empty()
+                || panel.len() > 64
+                || !panel
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            {
+                return Err("invalid paired panel id".into());
+            }
+            Some(panel.to_owned())
+        } else {
+            None
+        };
         let chat = Uuid::parse_str(text("chat")?).map_err(|_| "\"chat\" must be a chat id")?;
         let command = PathBuf::from(text("command")?);
         if !command.is_absolute() {
@@ -88,6 +103,7 @@ impl ExtensionConfig {
             Some(_) => return Err("\"args\" must be a list of strings".into()),
         };
         Ok(Self {
+            panel,
             id: id.to_owned(),
             chat,
             command,

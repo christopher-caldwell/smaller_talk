@@ -109,6 +109,7 @@ impl Harness {
             events_out,
         ));
         let config = ExtensionConfig {
+            panel: None,
             id: "fixture".into(),
             chat: self.chat,
             command: FIXTURE.into(),
@@ -444,4 +445,97 @@ async fn requests_are_scoped_to_extension_and_chat_and_pending_questions_stay_re
             .iter()
             .all(|r| r.chat == harness.chat && r.extension == "one")
     );
+}
+
+#[tokio::test]
+async fn paired_threads_reuse_their_own_empty_chat_and_keep_the_transport_binding() {
+    let h = Harness::new(&[]).await;
+    let db = store(&h.database).await;
+    let project = Project {
+        id: Uuid::new_v4(),
+        name: "Tests".into(),
+        folder: None,
+    };
+    db.save_project(&project).await.unwrap();
+    let prefs = ChatPreferences {
+        project_id: Some(project.id.to_string()),
+        ..Default::default()
+    };
+    db.save_preferences(h.chat, &prefs).await.unwrap();
+    let binding = ExtensionBinding {
+        id: "fixture".into(),
+        chat: h.chat,
+    };
+    let service =
+        || ExtensionService::new(db.clone(), binding.clone(), mpsc::unbounded_channel().0);
+    let request = |id: &str, key: &str, destination: Option<Uuid>| {
+        let mut q = IncomingRequest::new(id, RequestKind::Question, "Operator", "Which?").unwrap();
+        q.thread = Some(ExtensionThread {
+            key: key.into(),
+            destination,
+            title: "Test conversation".into(),
+        });
+        q
+    };
+    let first = request("q1", "a", None);
+    assert!(service().receive(first.clone()).await.is_err());
+    let paired = || service().paired_with(Some("fixture".into()));
+    assert_eq!(
+        paired().receive(first.clone()).await.unwrap(),
+        Received::Stored
+    );
+    let target = paired().requests(50).await.unwrap()[0].chat;
+    assert_ne!(target, h.chat);
+    assert_eq!(db.preferences(target).await.unwrap(), prefs);
+    assert_eq!(
+        db.find_chat(target).await.unwrap().unwrap().title,
+        "Test conversation"
+    );
+    assert_eq!(
+        paired().receive(first).await.unwrap(),
+        Received::Redelivered
+    );
+    paired().receive(request("q2", "a", None)).await.unwrap();
+    paired()
+        .receive(request("q3", "b", Some(h.chat)))
+        .await
+        .unwrap();
+    assert!(
+        paired()
+            .receive(request("q4", "a", Some(h.chat)))
+            .await
+            .is_err()
+    );
+    assert!(paired().receive(request("q5", "b", None)).await.is_err());
+    let outside = ChatService::new(db.clone(), db.clone())
+        .create_empty_chat()
+        .await
+        .unwrap();
+    assert!(
+        paired()
+            .receive(request("q6", "c", Some(outside.id)))
+            .await
+            .is_err()
+    );
+    assert!(
+        paired()
+            .receive(request("q1", "b", Some(h.chat)))
+            .await
+            .is_err()
+    );
+    let items = paired().requests(50).await.unwrap();
+    assert_eq!(
+        items.iter().map(|q| q.chat).collect::<Vec<_>>(),
+        [target, target, h.chat]
+    );
+    paired().answer("q2", "yes").await.unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    paired().connected(tx).await.unwrap();
+    assert_eq!(rx.try_recv().unwrap().id, "q2");
+    paired().acknowledge("q2").await.unwrap();
+    assert_eq!(
+        paired().requests(50).await.unwrap()[1].state(),
+        RequestState::Resolved
+    );
+    assert_eq!(h.executor.0.load(Ordering::SeqCst), 0);
 }

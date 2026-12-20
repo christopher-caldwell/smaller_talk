@@ -4,12 +4,12 @@
 //! found at startup. Choosing one starts its program for the focused chat's project and, once the
 //! program reports a loopback address, shows that page in the same pane the browser uses. The app
 //! knows nothing about what a panel does. It trusts only the program's validated stdout: the page
-//! has no way to reach the host, and the only thing a panel can do is offer text for the draft.
+//! has no way to reach the host. An explicitly paired program may also open a known thread.
 //!
 //! One panel at a time, bound to the chat that was focused when it was opened and to one
 //! `instance`. Events from any other instance, or that arrive after the chat changed, are ignored.
 use super::*;
-use smaller_talk_infrastructure::{PanelEvent, PanelManifest, PanelProcess};
+use smaller_talk_infrastructure::{PanelConversation, PanelEvent, PanelManifest, PanelProcess};
 
 pub(crate) struct PanelUi {
     installed: Vec<PanelManifest>,
@@ -115,12 +115,8 @@ impl ChatsView {
         else {
             return false;
         };
-        if let Some(ext) = self
-            .extension
-            .as_mut()
-            .filter(|e| e.service.binding().chat == chat)
-        {
-            ext.recipient = None;
+        if let Some(ext) = self.extension.as_mut() {
+            ext.recipients.remove(&chat);
         }
         if !state
             .panel_context
@@ -140,11 +136,49 @@ impl ChatsView {
         true
     }
 
+    fn paired_panel(&self, id: &str) -> bool {
+        self.extension
+            .as_ref()
+            .is_some_and(|ext| ext.service.panel() == Some(id))
+    }
+
+    fn panel_conversation(
+        &self,
+        id: &str,
+        chat: Uuid,
+        selected: Option<String>,
+    ) -> Option<PanelConversation> {
+        let ext = self
+            .extension
+            .as_ref()
+            .filter(|e| e.service.panel() == Some(id))?;
+        let mut threads = Vec::new();
+        for request in ext.requests.iter().rev().filter(|r| r.chat == chat) {
+            if let Some(thread) = &request.thread
+                && !threads.contains(thread)
+            {
+                threads.push(thread.clone());
+                if threads.len() == 128 {
+                    break;
+                }
+            }
+        }
+        Some(PanelConversation {
+            chat: self
+                .chats
+                .iter()
+                .find(|c| c.id == chat)
+                .map(|c| (chat, c.title.chars().take(160).collect())),
+            threads,
+            selected,
+        })
+    }
+
     /// The focused chat and its project folder, if a panel may open for it.
-    pub(super) fn panel_target(&self) -> Result<(Uuid, PathBuf), String> {
+    pub(super) fn panel_target(&self, panel: &str) -> Result<(Uuid, PathBuf), String> {
         let chat = self
             .active()
-            .filter(|chat| !self.is_new_chat(*chat) && self.states.contains_key(chat))
+            .filter(|chat| (!self.is_new_chat(*chat) || self.paired_panel(panel)) && self.states.contains_key(chat))
             .ok_or("Open an existing project chat to use a panel. A new chat is saved after its first message.")?;
         let project = self.states[&chat]
             .preferences
@@ -152,6 +186,17 @@ impl ChatsView {
             .as_deref()
             .and_then(|id| self.projects.iter().find(|p| p.id.to_string() == id))
             .ok_or("A panel needs a chat that belongs to a project.")?;
+        if self.paired_panel(panel) {
+            let bound = self.extension.as_ref().unwrap().service.binding().chat;
+            if self
+                .metadata
+                .get(&bound)
+                .and_then(|p| p.project_id.as_deref())
+                != Some(project.id.to_string().as_str())
+            {
+                return Err("Open this panel in its connected project.".into());
+            }
+        }
         match &project.folder {
             Some(folder) if folder.is_absolute() && folder.is_dir() => Ok((chat, folder.clone())),
             _ => Err(format!(
@@ -184,8 +229,8 @@ impl ChatsView {
         let Some(manifest) = self.panel.installed.iter().find(|m| m.id == id).cloned() else {
             return;
         };
-        match self.panel_target() {
-            Ok((chat, project)) => self.start_panel(manifest, chat, project, window, cx),
+        match self.panel_target(id) {
+            Ok((chat, project)) => self.start_panel(manifest, chat, project, None, window, cx),
             Err(why) => self.banner = Some(why),
         }
         cx.notify();
@@ -196,16 +241,18 @@ impl ChatsView {
         manifest: PanelManifest,
         chat: Uuid,
         project: PathBuf,
+        selected: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.panel.instances += 1;
         let instance = self.panel.instances;
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-        let process = PanelProcess::start(
+        let process = PanelProcess::start_for_chat(
             &self.services.runtime,
             manifest.clone(),
             project,
+            self.panel_conversation(&manifest.id, chat, selected),
             move |event| {
                 let _ = sender.send(event);
             },
@@ -267,6 +314,16 @@ impl ChatsView {
                 }
             },
             PanelEvent::Ready(_) => {}
+            PanelEvent::OpenThread { thread, request } => {
+                if !ready || !self.paired_panel(&session.id) {
+                    return;
+                }
+                let id = session.id.clone();
+                self.browser.clear_error();
+                if let Err(reason) = self.open_panel_thread(&id, thread, request, window, cx) {
+                    self.browser.set_error(reason.into());
+                }
+            }
             PanelEvent::Draft(text) if ready => {
                 let quote = super::extension::quoted_text("Text from", &name, "local panel", &text);
                 if !self.append_quote_to_draft(chat, &quote, window, cx) {
@@ -294,6 +351,75 @@ impl ChatsView {
             }
         }
         cx.notify();
+    }
+
+    fn open_panel_thread(
+        &mut self,
+        panel: &str,
+        thread: String,
+        request: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        let waiting = "Chat is still connecting. Try again in a moment.";
+        let ext = self.extension.as_ref().ok_or(waiting)?;
+        let key = (thread != "inbox").then_some(thread.as_str());
+        let target = if key.is_none() {
+            ext.service.binding().chat
+        } else {
+            ext.requests
+                .iter()
+                .find(|r| r.thread.as_deref() == key)
+                .ok_or(waiting)?
+                .chat
+        };
+        let (_, project) = self
+            .panel_target(panel)
+            .map_err(|_| "Open this panel in its connected project.")?;
+        let bound = ext.service.binding().chat;
+        let target_project = self
+            .metadata
+            .get(&target)
+            .and_then(|p| p.project_id.as_ref())
+            .ok_or(waiting)?;
+        if self
+            .metadata
+            .get(&bound)
+            .and_then(|p| p.project_id.as_ref())
+            != Some(target_project)
+            || self.chat_archived(target)
+        {
+            return Err("The conversation is no longer available in this project.");
+        }
+        let mut open = ext.requests.iter().filter(|r| {
+            r.chat == target
+                && r.thread.as_deref() == key
+                && r.state() == smaller_talk_domain::RequestState::Open
+                && request.as_ref().is_none_or(|id| id == &r.id)
+        });
+        let reply = open
+            .next()
+            .map(|r| r.id.clone())
+            .filter(|_| open.next().is_none());
+        if request.is_some() && reply.is_none() {
+            return Err(waiting);
+        }
+        if self.active() != Some(target) {
+            let manifest = self
+                .panel
+                .installed
+                .iter()
+                .find(|m| m.id == panel)
+                .cloned()
+                .ok_or(waiting)?;
+            self.close_panel(window, cx, None);
+            self.open_chat(target, None, cx);
+            self.start_panel(manifest, target, project, Some(thread), window, cx);
+        }
+        if let Some(id) = reply {
+            self.open_extension_reply(id, window, cx);
+        }
+        Ok(())
     }
 
     /// Close the panel's pane and its program. `reason` is shown if there is one.
@@ -427,6 +553,121 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         panic!("timed out waiting for {what}");
+    }
+
+    #[gpui::test]
+    fn opening_a_paired_thread_switches_to_the_right_question_without_sending(
+        cx: &mut TestAppContext,
+    ) {
+        use smaller_talk_application::{ExtensionBinding, ExtensionService, WorkspaceWrites};
+        use smaller_talk_domain::{ExtensionThread, IncomingRequest, RequestKind};
+        let installed = Installed::new("normal");
+        let mut harness = Harness::new();
+        let bound = harness.chat;
+        let service = Arc::new(
+            ExtensionService::new(
+                harness.store.clone(),
+                ExtensionBinding {
+                    id: "paired".into(),
+                    chat: bound,
+                },
+                mpsc::unbounded_channel().0,
+            )
+            .paired_with(Some("fixture".into())),
+        );
+        harness.services.extension = Some(service.clone());
+        let (view, cx) = open(&mut harness, &installed, cx);
+        let project = view.update(cx, |v, _| {
+            v.metadata
+                .insert(bound, v.states[&bound].preferences.clone());
+            v.projects[0].clone()
+        });
+        let target = harness.runtime.block_on(async {
+            harness.store.save_project(&project).await.unwrap();
+            harness
+                .store
+                .save_preferences(
+                    bound,
+                    &ChatPreferences {
+                        project_id: Some(project.id.to_string()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            for (id, key, destination) in [
+                ("q1", "a", None),
+                ("q2", "b", Some(bound)),
+                ("q3", "c", Some(bound)),
+            ] {
+                let mut q =
+                    IncomingRequest::new(id, RequestKind::Question, "Helper", "Which?").unwrap();
+                q.thread = Some(ExtensionThread {
+                    key: key.into(),
+                    destination,
+                    title: "Separate chat".into(),
+                });
+                service.receive(q).await.unwrap();
+            }
+            service.requests(50).await.unwrap()[0].chat
+        });
+        view.update(cx, |v, _| {
+            v.extension_event(smaller_talk_application::ExtensionEvent::Requests(bound))
+        });
+        wait(&view, cx, |v| {
+            v.metadata.contains_key(&target) && v.states[&bound].extension_rows.len() == 2
+        });
+        toggle(&view, cx);
+        ready(&view, cx);
+        let activate = |key: &str, id: &str, cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |v, window, cx| {
+                let instance = v.panel.session.as_ref().unwrap().instance;
+                v.panel_event(
+                    instance,
+                    PanelEvent::OpenThread {
+                        thread: key.into(),
+                        request: Some(id.into()),
+                    },
+                    window,
+                    cx,
+                );
+            });
+        };
+        activate("a", "q3", cx);
+        assert_eq!(view.read_with(cx, |v, _| v.active()), Some(bound));
+        activate("c", "q3", cx);
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.extension.as_ref().unwrap().recipients[&bound], "q3")
+        });
+        activate("a", "q1", cx);
+        ready(&view, cx);
+        wait(&view, cx, |v| {
+            v.active() == Some(target) && v.states[&target].loaded
+        });
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.states[&target].extension_rows.len(), 1);
+            assert_eq!(v.extension.as_ref().unwrap().recipients[&target], "q1");
+            assert_eq!(v.panel.session.as_ref().unwrap().chat, target);
+            assert_eq!(
+                v.panel_conversation("fixture", target, None)
+                    .unwrap()
+                    .threads,
+                ["a"]
+            );
+        });
+        toggle(&view, cx);
+        view.update(cx, |v, cx| v.new_chat_in_project(project.id, cx));
+        view.read_with(cx, |v, _| {
+            let (chat, _) = v.panel_target("fixture").unwrap();
+            assert!(
+                v.panel_conversation("fixture", chat, None)
+                    .unwrap()
+                    .chat
+                    .is_none()
+            );
+            assert!(v.panel_target("unpaired").is_err());
+        });
+        assert!(harness.sent().is_empty());
     }
 
     #[gpui::test]
@@ -639,7 +880,11 @@ mod tests {
         let (view, cx) = open(&mut harness, &installed, cx);
         view.update(cx, |v, cx| v.new_chat_in_project(v.projects[0].id, cx));
         view.read_with(cx, |v, _| {
-            assert!(v.panel_target().unwrap_err().contains("first message"));
+            assert!(
+                v.panel_target("fixture")
+                    .unwrap_err()
+                    .contains("first message")
+            );
             assert!(!v.panel_is_open());
             assert!(v.banner.is_none());
         });

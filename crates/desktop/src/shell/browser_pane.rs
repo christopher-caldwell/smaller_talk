@@ -66,6 +66,10 @@ impl BrowserUi {
         self.page.url = url.to_owned();
     }
 
+    pub(super) fn clear_error(&mut self) {
+        self.error = None;
+    }
+
     /// Show `error` in the pane's notice bar.
     pub fn set_error(&mut self, error: String) {
         self.error = Some(error);

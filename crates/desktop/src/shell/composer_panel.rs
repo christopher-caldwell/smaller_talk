@@ -9,16 +9,12 @@ impl ChatsView {
     ) -> gpui::AnyElement {
         let state = &self.states[&id];
         let input = self.chat_input(id);
-        let reply = self
-            .extension
-            .as_ref()
-            .filter(|e| e.service.binding().chat == id)
-            .and_then(|e| {
-                e.requests
-                    .iter()
-                    .find(|r| Some(&r.id) == e.recipient.as_ref())
-                    .map(|r| (e, r))
-            });
+        let reply = self.extension.as_ref().and_then(|e| {
+            e.requests
+                .iter()
+                .find(|r| r.chat == id && Some(&r.id) == e.recipients.get(&id))
+                .map(|r| (e, r))
+        });
         let settings = state.preferences.execution.clone();
         let working = state.activity.is_some();
         let settings_locked =

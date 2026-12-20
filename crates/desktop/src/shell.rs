@@ -16,6 +16,7 @@ mod navigation_tools;
 mod schedules;
 use navigation_tools::ManagementView;
 mod pane_view;
+mod panel;
 mod panes;
 mod polish;
 mod read_aloud;
@@ -78,6 +79,8 @@ pub struct Services {
     pub app_approvals: Option<Arc<AppApprovals>>,
     /// Present only when the user configured a local extension.
     pub extension: Option<Arc<ExtensionService>>,
+    /// The panels the user installed, read once at startup.
+    pub panels: Vec<smaller_talk_infrastructure::PanelManifest>,
     pub speech: SpeechServices,
 }
 
@@ -487,6 +490,7 @@ pub struct ChatsView {
     pub(crate) origins: HashMap<Uuid, MessageOrigin>,
     pub(crate) schedule_ui: schedules::ScheduleUi,
     pub(crate) extension: Option<extension::ExtensionUi>,
+    pub(crate) panel: panel::PanelUi,
     pub(crate) queues: HashMap<Uuid, MessageQueue>,
     pub(crate) metadata: HashMap<Uuid, ChatPreferences>,
     pub(crate) session: SessionState,
@@ -789,6 +793,7 @@ impl ChatsView {
             browser: Default::default(),
             lightbox: None,
             instructions: instructions::InstructionUi::new(cx),
+            panel: panel::PanelUi::new(services.panels.clone()),
             services,
             chats,
             projects,

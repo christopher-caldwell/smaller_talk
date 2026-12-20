@@ -417,6 +417,7 @@ fn main() -> anyhow::Result<()> {
         scheduler,
         app_approvals: Some(app_approvals),
         extension: extension.as_ref().map(|(service, _)| service.clone()),
+        panels: startup::installed_panels(&data_dir),
         speech: shell::SpeechServices {
             models: Arc::new(smaller_talk_speech::SpeechPack::new(
                 &data_dir,
@@ -497,14 +498,19 @@ fn main() -> anyhow::Result<()> {
         cx.on_app_quit(move |cx| {
             // Closes the extension's stdin and waits briefly for it to exit.
             let stopping = extension.take();
+            let mut panel = None;
             let receiver = root.update(cx, |view, cx| {
                 // First, and at once: nothing else ends them with the app.
                 view.kill_commands();
                 quitting_router.stop_agent_processes();
+                panel = view.take_panel_process();
                 view.persist_all(cx)
             });
             async move {
                 let _ = receiver.await;
+                if let Some(panel) = panel {
+                    panel.stop().await;
+                }
                 if let Some(supervisor) = stopping {
                     supervisor.stop().await;
                 }

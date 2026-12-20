@@ -55,6 +55,21 @@ impl BrowserUi {
     pub fn saving(&self) -> bool {
         !self.saving.is_empty()
     }
+
+    #[cfg(test)]
+    pub fn address(&self) -> &str {
+        &self.page.url
+    }
+
+    #[cfg(test)]
+    pub fn remember_address(&mut self, url: &str) {
+        self.page.url = url.to_owned();
+    }
+
+    /// Show `error` in the pane's notice bar.
+    pub fn set_error(&mut self, error: String) {
+        self.error = Some(error);
+    }
 }
 
 impl ChatsView {
@@ -100,42 +115,19 @@ impl ChatsView {
     }
 
     pub(super) fn open_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.browser_enabled() || self.browser.is_open() {
+        if !self.browser_enabled() || self.browser.is_open() || self.panel_is_open() {
             return;
         }
-        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let start = if self.browser.page.url.is_empty() {
             browser::START_PAGE.to_owned()
         } else {
             self.browser.page.url.clone()
         };
-        match WebHost::open(window, &start, sender, self.benchmark.is_some()) {
-            Ok(host) => {
-                self.browser.host = Some(Rc::new(host));
-                self.browser.error = None;
-                self.browser.page = PageState {
-                    url: start.clone(),
-                    loading: true,
-                    ..Default::default()
-                };
-            }
-            Err(error) => {
-                self.banner = Some(format!("Could not open browser: {error}"));
-                cx.notify();
-                return;
-            }
+        if let Err(error) = self.attach_host(&start, window, cx) {
+            self.banner = Some(format!("Could not open browser: {error}"));
+            cx.notify();
+            return;
         }
-        // Ends by itself when the host (which owns the sender) is dropped.
-        self.browser._events = Some(cx.spawn_in(window, async move |this, cx| {
-            while let Some(event) = receiver.recv().await {
-                if this
-                    .update_in(cx, |this, window, cx| this.browser_event(event, window, cx))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        }));
         let address = self.browser.address.get_or_insert_with(|| {
             let editor = cx.new(Composer::new_single_line);
             editor.update(cx, |e, _| {
@@ -165,7 +157,42 @@ impl ChatsView {
         cx.notify();
     }
 
+    /// Put a web view on `start` in the pane and listen to it. The caller sets up the toolbar.
+    pub(super) fn attach_host(
+        &mut self,
+        start: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let host = WebHost::open(window, start, sender, self.benchmark.is_some())?;
+        self.browser.host = Some(Rc::new(host));
+        self.browser.error = None;
+        self.browser.page = PageState {
+            url: start.to_owned(),
+            loading: true,
+            ..Default::default()
+        };
+        // Ends by itself when the host (which owns the sender) is dropped.
+        self.browser._events = Some(cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = receiver.recv().await {
+                if this
+                    .update_in(cx, |this, window, cx| this.browser_event(event, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        Ok(())
+    }
+
     pub(super) fn close_browser(&mut self, window: &Window, cx: &mut Context<Self>) {
+        // A panel's program is closed with its pane, and its address is never remembered.
+        let was_panel = self.end_panel_session();
+        if was_panel {
+            self.browser.page.url.clear();
+        }
         let Some(host) = self.browser.host.take() else {
             return;
         };
@@ -183,7 +210,11 @@ impl ChatsView {
         // Close discards the page but remembers its address (in memory only), so the next
         // open reloads it.
         self.browser.page = PageState {
-            url: std::mem::take(&mut self.browser.page.url),
+            url: if was_panel {
+                String::new()
+            } else {
+                std::mem::take(&mut self.browser.page.url)
+            },
             ..Default::default()
         };
         self.browser.error = None;
@@ -247,7 +278,7 @@ impl ChatsView {
     fn annotation_saved(&mut self, host: &WebHost, body: &str, cx: &mut Context<Self>) {
         // Only a comment the user just made in annotation mode counts. The script and its
         // handler are out of the page's reach; this is a second check.
-        if !self.browser.annotating {
+        if !self.browser.annotating || self.panel_is_open() {
             self.browser.pins_for = None;
             return;
         }
@@ -481,8 +512,14 @@ impl ChatsView {
 
     /// Show or hide the web view for this frame and keep its pins in step with the chat.
     pub(super) fn sync_browser(&mut self, overlays: bool, window: &Window, cx: &mut Context<Self>) {
-        // Settings acknowledgements have no Window. Close on the resulting render.
-        if self.browser.is_open() && !self.browser_enabled() {
+        // A panel belongs to the chat it was opened for.
+        if self.panel_chat_changed() {
+            self.close_panel(window, cx, None);
+            return;
+        }
+        // Settings acknowledgements have no Window. Close on the resulting render. A panel does
+        // not depend on the setting.
+        if self.browser.is_open() && !self.browser_enabled() && !self.panel_is_open() {
             self.close_browser(window, cx);
             return;
         }
@@ -559,6 +596,7 @@ impl ChatsView {
             .active()
             .and_then(|id| self.states.get(&id))
             .map_or(0, |s| s.annotations.len());
+        let panel_name = self.panel_name();
         let nav = |id: &'static str, label: &'static str, enabled: bool| {
             compact_button(id, label)
                 .flex_shrink_0()
@@ -605,33 +643,43 @@ impl ChatsView {
                     .rounded_md()
                     .bg(rgb(COMPOSER))
                     .text_size(px(13.))
-                    .children(self.browser.address.clone()),
+                    .when_some(panel_name.clone(), |d, name| d.truncate().child(name))
+                    .when(panel_name.is_none(), |d| {
+                        d.children(self.browser.address.clone())
+                    }),
             )
-            .child(
-                compact_button(
-                    "browser-annotate",
-                    if self.browser.annotating {
-                        format!("Annotating · {count}")
-                    } else {
-                        "Annotate".into()
-                    },
+            .when(panel_name.is_none(), |toolbar| {
+                toolbar.child(
+                    compact_button(
+                        "browser-annotate",
+                        if self.browser.annotating {
+                            format!("Annotating · {count}")
+                        } else {
+                            "Annotate".into()
+                        },
+                    )
+                    .flex_shrink_0()
+                    .when(self.browser.annotating, |b| {
+                        b.bg(rgb(ACCENT)).text_color(rgb(TEXT))
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.browser.annotating = !this.browser.annotating;
+                        let next = this.next_annotation_number();
+                        if let Some(host) = &this.browser.host {
+                            host.set_annotating(this.browser.annotating, next);
+                        }
+                        this.browser.pins_for = None;
+                        cx.notify();
+                    })),
                 )
-                .flex_shrink_0()
-                .when(self.browser.annotating, |b| {
-                    b.bg(rgb(ACCENT)).text_color(rgb(TEXT))
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.browser.annotating = !this.browser.annotating;
-                    let next = this.next_annotation_number();
-                    if let Some(host) = &this.browser.host {
-                        host.set_annotating(this.browser.annotating, next);
-                    }
-                    this.browser.pins_for = None;
-                    cx.notify();
-                })),
-            )
+            })
             .child(
                 icon_button("browser-close", "close")
+                    .aria_label(if panel_name.is_some() {
+                        "Close panel"
+                    } else {
+                        "Close browser"
+                    })
                     .flex_shrink_0()
                     .on_click(cx.listener(|this, _, window, cx| this.close_browser(window, cx))),
             );

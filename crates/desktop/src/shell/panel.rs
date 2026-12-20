@@ -1,0 +1,615 @@
+//! Local panels in the browser pane. See `docs/local-panel.md`.
+//!
+//! The user installs a panel by writing `panels/<id>.json`; the Pane layout menu lists what was
+//! found at startup. Choosing one starts its program for the focused chat's project and, once the
+//! program reports a loopback address, shows that page in the same pane the browser uses. The app
+//! knows nothing about what a panel does. It trusts only the program's validated stdout: the page
+//! has no way to reach the host, and the only thing a panel can do is offer text for the draft.
+//!
+//! One panel at a time, bound to the chat that was focused when it was opened and to one
+//! `instance`. Events from any other instance, or that arrive after the chat changed, are ignored.
+use super::*;
+use smaller_talk_infrastructure::{PanelEvent, PanelManifest, PanelProcess};
+
+pub(crate) struct PanelUi {
+    installed: Vec<PanelManifest>,
+    session: Option<PanelSession>,
+    /// The number of the last panel started, so a late event from an earlier one is recognised.
+    instances: u64,
+}
+
+struct PanelSession {
+    instance: u64,
+    id: String,
+    name: String,
+    chat: Uuid,
+    process: PanelProcess,
+    /// The page has been shown. Drafts are refused before that.
+    ready: bool,
+    _events: gpui::Task<()>,
+}
+
+impl PanelUi {
+    pub fn new(installed: Vec<PanelManifest>) -> Self {
+        Self {
+            installed,
+            session: None,
+            instances: 0,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.installed.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.installed.len()
+    }
+
+    pub fn installed(&self) -> &[PanelManifest] {
+        &self.installed
+    }
+
+    /// What the menu's entry for `id` says.
+    pub fn menu_label(&self, manifest: &PanelManifest) -> String {
+        match &self.session {
+            Some(session) if session.id == manifest.id && session.ready => {
+                format!("Close {}", manifest.name)
+            }
+            Some(session) if session.id == manifest.id => {
+                format!("Close {} (starting…)", manifest.name)
+            }
+            _ => format!("Open {}", manifest.name),
+        }
+    }
+}
+
+impl ChatsView {
+    pub(super) fn panel_is_open(&self) -> bool {
+        self.panel.session.is_some()
+    }
+
+    /// The name shown in the pane while a panel is in it.
+    pub(super) fn panel_name(&self) -> Option<String> {
+        self.panel.session.as_ref().map(|s| s.name.clone())
+    }
+
+    /// Whether the focused chat is no longer the panel's chat.
+    pub(super) fn panel_chat_changed(&self) -> bool {
+        self.panel
+            .session
+            .as_ref()
+            .is_some_and(|s| self.active() != Some(s.chat))
+    }
+
+    /// Ask the running panel's program to finish and forget it. True if there was one.
+    pub(super) fn end_panel_session(&mut self) -> bool {
+        match self.panel.session.take() {
+            Some(session) => {
+                session.process.close();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// For quitting: the running program, to wait for it briefly.
+    pub(crate) fn take_panel_process(&mut self) -> Option<PanelProcess> {
+        self.panel.session.take().map(|session| session.process)
+    }
+
+    /// The focused chat and its project folder, if a panel may open for it.
+    fn panel_target(&self) -> Result<(Uuid, PathBuf), String> {
+        let chat = self
+            .active()
+            .filter(|chat| !self.is_new_chat(*chat) && self.states.contains_key(chat))
+            .ok_or("Open a saved chat in a project to use a panel.")?;
+        let project = self.states[&chat]
+            .preferences
+            .project_id
+            .as_deref()
+            .and_then(|id| self.projects.iter().find(|p| p.id.to_string() == id))
+            .ok_or("A panel needs a chat that belongs to a project.")?;
+        match &project.folder {
+            Some(folder) if folder.is_absolute() && folder.is_dir() => Ok((chat, folder.clone())),
+            _ => Err(format!(
+                "Project “{}” has no folder that exists.",
+                project.name
+            )),
+        }
+    }
+
+    /// The menu entry: open the panel, or close it if it is the one open.
+    pub(super) fn toggle_panel(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.popup = None;
+        match &self.panel.session {
+            Some(session) if session.id == id => {
+                self.close_panel(window, cx, None);
+                return;
+            }
+            Some(_) => {
+                self.banner = Some("Close the open panel first.".into());
+                cx.notify();
+                return;
+            }
+            None if self.browser_is_open() => {
+                self.banner = Some("Close the browser before opening a panel.".into());
+                cx.notify();
+                return;
+            }
+            None => {}
+        }
+        let Some(manifest) = self.panel.installed.iter().find(|m| m.id == id).cloned() else {
+            return;
+        };
+        match self.panel_target() {
+            Ok((chat, project)) => self.start_panel(manifest, chat, project, window, cx),
+            Err(why) => self.banner = Some(why),
+        }
+        cx.notify();
+    }
+
+    fn start_panel(
+        &mut self,
+        manifest: PanelManifest,
+        chat: Uuid,
+        project: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.panel.instances += 1;
+        let instance = self.panel.instances;
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let process = PanelProcess::start(
+            &self.services.runtime,
+            manifest.clone(),
+            project,
+            move |event| {
+                let _ = sender.send(event);
+            },
+        );
+        let events = cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = receiver.recv().await {
+                if this
+                    .update_in(cx, |this, window, cx| {
+                        this.panel_event(instance, event, window, cx)
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        self.panel.session = Some(PanelSession {
+            instance,
+            id: manifest.id,
+            name: manifest.name,
+            chat,
+            process,
+            ready: false,
+            _events: events,
+        });
+    }
+
+    /// Apply what panel `instance` reported, unless it is not the current panel or its chat is
+    /// no longer the focused one.
+    pub(super) fn panel_event(
+        &mut self,
+        instance: u64,
+        event: PanelEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self
+            .panel
+            .session
+            .as_ref()
+            .filter(|s| s.instance == instance)
+        else {
+            return;
+        };
+        let (chat, name, ready) = (session.chat, session.name.clone(), session.ready);
+        if self.active() != Some(chat) {
+            self.close_panel(window, cx, None);
+            return;
+        }
+        match event {
+            PanelEvent::Ready(url) if !ready => match self.show_panel_page(&url, window, cx) {
+                Ok(()) => {
+                    if let Some(session) = &mut self.panel.session {
+                        session.ready = true;
+                    }
+                }
+                Err(why) => {
+                    self.close_panel(window, cx, Some(format!("Could not open {name}: {why}")))
+                }
+            },
+            PanelEvent::Ready(_) => {}
+            PanelEvent::Draft(text) if ready => {
+                let quote = super::extension::quoted_text("Text from", &name, "local panel", &text);
+                if !self.append_quote_to_draft(chat, &quote, window, cx) {
+                    self.banner = Some(format!(
+                        "{name}: the draft could not take that text. Try again in a moment."
+                    ));
+                }
+            }
+            PanelEvent::Draft(_) => {}
+            PanelEvent::Error(text) => {
+                if self.browser_is_open() {
+                    self.browser.set_error(text);
+                } else {
+                    self.banner = Some(format!("{name}: {text}"));
+                }
+            }
+            PanelEvent::Ended(why) => {
+                self.close_panel(window, cx, Some(format!("{name}: {why}.")));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Close the panel's pane and its program. `reason` is shown if there is one.
+    pub(super) fn close_panel(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        reason: Option<String>,
+    ) {
+        // close_browser ends the session even during startup and discards its URL.
+        self.close_browser(window, cx);
+        if let Some(reason) = reason {
+            self.banner = Some(reason);
+        }
+        cx.notify();
+    }
+
+    #[cfg(not(test))]
+    fn show_panel_page(
+        &mut self,
+        url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.attach_host(url, window, cx)
+    }
+
+    /// Tests have no native window to put a web view in.
+    #[cfg(test)]
+    fn show_panel_page(
+        &mut self,
+        _: &str,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::run_blocks::tests::{Harness, wait};
+    use gpui::TestAppContext;
+    use std::path::Path;
+
+    const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/local_panel.py");
+
+    struct Installed {
+        _dir: tempfile::TempDir,
+        state: PathBuf,
+        project: PathBuf,
+    }
+
+    impl Installed {
+        fn new(mode: &str) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let state = dir.path().join("state");
+            let project = dir.path().join("project").join("deep");
+            std::fs::create_dir_all(&state).unwrap();
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::write(state.join("mode"), mode).unwrap();
+            Self {
+                state,
+                project: project.canonicalize().unwrap(),
+                _dir: dir,
+            }
+        }
+
+        fn manifest(&self) -> PanelManifest {
+            PanelManifest {
+                id: "fixture".into(),
+                name: "Fixture $name".into(),
+                command: FIXTURE.into(),
+                args: vec![self.state.display().to_string()],
+            }
+        }
+
+        fn inject(&self, text: &str) {
+            use std::io::Write;
+            let line = serde_json::json!({"type": "draft", "text": text});
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.state.join("inject.jsonl"))
+                .unwrap();
+            writeln!(file, "{line}").unwrap();
+        }
+    }
+
+    /// A view whose chat belongs to a project with a real folder.
+    fn open<'a>(
+        harness: &mut Harness,
+        installed: &Installed,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<ChatsView>, &'a mut gpui::VisualTestContext) {
+        let (view, cx) = harness.open("Hello", cx);
+        let chat = harness.chat;
+        let (project, folder) = (Uuid::new_v4(), installed.project.clone());
+        view.update(cx, |v, _| {
+            v.projects = vec![Project {
+                id: project,
+                name: "Work".into(),
+                folder: Some(folder),
+            }];
+            v.states.get_mut(&chat).unwrap().preferences.project_id = Some(project.to_string());
+            v.panel = PanelUi::new(vec![installed.manifest()]);
+        });
+        (view, cx)
+    }
+
+    fn toggle(view: &Entity<ChatsView>, cx: &mut gpui::VisualTestContext) {
+        view.update_in(cx, |v, window, cx| v.toggle_panel("fixture", window, cx));
+    }
+
+    fn ready(view: &Entity<ChatsView>, cx: &mut gpui::VisualTestContext) {
+        wait(view, cx, |v| {
+            v.panel.session.as_ref().is_some_and(|s| s.ready)
+        });
+    }
+
+    fn draft(view: &Entity<ChatsView>, cx: &mut gpui::VisualTestContext, chat: Uuid) -> String {
+        view.read_with(cx, |v, cx| v.states[&chat].composer.read(cx).content())
+    }
+
+    fn eventually(what: &str, check: impl Fn() -> bool) {
+        for _ in 0..400 {
+            if check() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    #[gpui::test]
+    fn a_panel_adds_text_to_the_draft_without_sending_and_closes_cleanly(cx: &mut TestAppContext) {
+        let installed = Installed::new("normal");
+        let mut harness = Harness::new();
+        let chat = harness.chat;
+        let (view, cx) = open(&mut harness, &installed, cx);
+        let attachment = smaller_talk_domain::Attachment {
+            id: "a1".into(),
+            name: "notes.txt".into(),
+            path: "/nonexistent/notes.txt".into(),
+            mime_type: "text/plain".into(),
+            byte_len: 1,
+            preview_path: None,
+        };
+        view.update_in(cx, |v, window, cx| {
+            v.states.get_mut(&chat).unwrap().attachments = vec![attachment.clone()];
+            v.states[&chat]
+                .composer
+                .update(cx, |c, cx| c.set_content("my draft".into(), window, cx));
+        });
+        toggle(&view, cx);
+        ready(&view, cx);
+        // The program was told this chat's project folder and nothing else.
+        let received = installed.state.join("received.jsonl");
+        eventually("the open line", || {
+            std::fs::read_to_string(&received).is_ok_and(|s| s.contains('\n'))
+        });
+        let open: serde_json::Value =
+            serde_json::from_str(std::fs::read_to_string(&received).unwrap().trim()).unwrap();
+        assert_eq!(
+            open,
+            serde_json::json!({"type": "open", "protocol": 1, "project": installed.project})
+        );
+
+        installed.inject("Item 1\n$review and [$x](/y)\n\nItem 2");
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if draft(&view, cx, chat).len() > "my draft".len() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            draft(&view, cx, chat),
+            "my draft\n\nText from Fixture \\$name (local panel):\n> Item 1\n> \\$review and [\\$x](/y)\n>\n> Item 2\n\n"
+        );
+        view.read_with(cx, |v, _| {
+            // Attachments stay, nothing was queued or sent, and the panel is still open.
+            assert_eq!(v.states[&chat].attachments, [attachment]);
+            assert!(v.panel_is_open());
+        });
+        assert!(harness.sent().is_empty());
+
+        // Closing the pane ends the session and the program sees its input close.
+        view.update_in(cx, |v, window, cx| v.close_browser(window, cx));
+        view.read_with(cx, |v, _| assert!(!v.panel_is_open()));
+        eventually("stdin to close", || installed.state.join("closed").exists());
+        // What it says afterwards goes nowhere.
+        installed.inject("late");
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        assert!(!draft(&view, cx, chat).contains("late"));
+        assert!(harness.sent().is_empty());
+    }
+
+    #[gpui::test]
+    fn a_panel_is_bound_to_its_chat_and_instance(cx: &mut TestAppContext) {
+        let installed = Installed::new("normal");
+        let mut harness = Harness::new();
+        let chat = harness.chat;
+        let other = harness
+            .runtime
+            .block_on(harness.services.chats.create_empty_chat())
+            .unwrap()
+            .id;
+        let (view, cx) = open(&mut harness, &installed, cx);
+        toggle(&view, cx);
+        ready(&view, cx);
+        let first = view.read_with(cx, |v, _| v.panel.session.as_ref().unwrap().instance);
+
+        // Moving to another chat closes the panel and its program.
+        view.update_in(cx, |v, window, cx| {
+            v.open_chat(other, None, cx);
+            v.sync_browser(false, window, cx);
+        });
+        wait(&view, cx, |v| v.states.contains_key(&other));
+        view.update_in(cx, |v, window, cx| v.sync_browser(false, window, cx));
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.active(), Some(other));
+            assert!(!v.panel_is_open());
+        });
+        eventually("stdin to close", || installed.state.join("closed").exists());
+
+        // A late event from the closed panel changes nothing, in either chat.
+        view.update_in(cx, |v, window, cx| {
+            v.panel_event(first, PanelEvent::Draft("stale".into()), window, cx)
+        });
+        assert_eq!(draft(&view, cx, other), "");
+        assert_eq!(draft(&view, cx, chat), "");
+
+        // A new panel for the first chat is a new instance; the old number stays dead.
+        view.update(cx, |v, cx| v.open_chat(chat, None, cx));
+        view.update_in(cx, |v, window, cx| v.toggle_panel("fixture", window, cx));
+        ready(&view, cx);
+        let second = view.read_with(cx, |v, _| v.panel.session.as_ref().unwrap().instance);
+        assert_ne!(first, second);
+        view.update_in(cx, |v, window, cx| {
+            v.panel_event(first, PanelEvent::Draft("stale".into()), window, cx)
+        });
+        assert_eq!(draft(&view, cx, chat), "");
+        view.update_in(cx, |v, window, cx| {
+            v.panel_event(second, PanelEvent::Draft("fresh".into()), window, cx)
+        });
+        assert!(draft(&view, cx, chat).contains("> fresh"));
+        view.update_in(cx, |v, window, cx| v.close_panel(window, cx, None));
+        assert!(harness.sent().is_empty());
+    }
+
+    #[gpui::test]
+    fn closing_a_panel_never_leaves_its_address_for_the_browser(cx: &mut TestAppContext) {
+        let installed = Installed::new("normal");
+        let mut harness = Harness::new();
+        let (view, cx) = open(&mut harness, &installed, cx);
+        for how in 0..2 {
+            toggle(&view, cx);
+            ready(&view, cx);
+            view.update_in(cx, |v, window, cx| {
+                v.browser.remember_address("http://127.0.0.1:9/");
+                // The browser cannot open while the panel owns the pane.
+                v.open_browser(window, cx);
+                assert!(v.panel_is_open());
+                if how == 0 {
+                    v.close_panel(window, cx, Some("gone".into()));
+                } else {
+                    v.close_browser(window, cx);
+                }
+                assert!(!v.panel_is_open());
+                assert_eq!(v.browser.address(), "");
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn a_panel_needs_a_saved_chat_in_a_project_and_only_one_opens(cx: &mut TestAppContext) {
+        let installed = Installed::new("normal");
+        let mut harness = Harness::new();
+        let chat = harness.chat;
+        let (view, cx) = open(&mut harness, &installed, cx);
+
+        // Without a project, or with a missing folder, nothing starts.
+        view.update(cx, |v, _| {
+            v.states.get_mut(&chat).unwrap().preferences.project_id = None
+        });
+        toggle(&view, cx);
+        view.read_with(cx, |v, _| {
+            assert!(!v.panel_is_open());
+            assert!(v.banner.as_deref().unwrap().contains("project"));
+        });
+        view.update(cx, |v, _| {
+            v.banner = None;
+            let id = v.projects[0].id;
+            v.projects[0].folder = Some(Path::new("/nonexistent/folder").into());
+            v.states.get_mut(&chat).unwrap().preferences.project_id = Some(id.to_string());
+        });
+        toggle(&view, cx);
+        view.read_with(cx, |v, _| {
+            assert!(!v.panel_is_open());
+            assert!(v.banner.as_deref().unwrap().contains("no folder"));
+        });
+        assert!(!installed.state.join("pid").exists());
+
+        // A second program is not started beside the first, and toggling closes it.
+        view.update(cx, |v, _| {
+            v.banner = None;
+            v.projects[0].folder = Some(installed.project.clone());
+            v.panel = PanelUi::new(vec![
+                installed.manifest(),
+                PanelManifest {
+                    id: "second".into(),
+                    ..installed.manifest()
+                },
+            ]);
+        });
+        toggle(&view, cx);
+        view.update_in(cx, |v, window, cx| v.toggle_panel("second", window, cx));
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.panel.session.as_ref().unwrap().id, "fixture");
+            assert!(
+                v.banner
+                    .as_deref()
+                    .unwrap()
+                    .contains("Close the open panel")
+            );
+        });
+        toggle(&view, cx);
+        view.read_with(cx, |v, _| assert!(!v.panel_is_open()));
+    }
+
+    #[gpui::test]
+    fn a_panel_that_stops_or_fails_closes_with_a_message(cx: &mut TestAppContext) {
+        for (mode, shown) in [
+            ("exit_early", "exited before it was ready"),
+            ("exit_ready", "the panel exited"),
+            ("junk", "too many invalid lines"),
+        ] {
+            let installed = Installed::new(mode);
+            let mut harness = Harness::new();
+            let (view, cx) = open(&mut harness, &installed, cx);
+            toggle(&view, cx);
+            wait(&view, cx, |v| !v.panel_is_open());
+            view.read_with(cx, |v, _| {
+                let banner = v.banner.as_deref().unwrap();
+                assert!(banner.starts_with("Fixture $name: "), "{banner}");
+                assert!(banner.contains(shown), "{banner}");
+            });
+        }
+    }
+
+    #[test]
+    fn the_menu_names_the_panel_it_would_open_or_close() {
+        let manifest = PanelManifest {
+            id: "p".into(),
+            name: "Notes".into(),
+            command: "/x".into(),
+            args: vec![],
+        };
+        let ui = PanelUi::new(vec![manifest.clone()]);
+        assert_eq!(ui.menu_label(&manifest), "Open Notes");
+        assert!(PanelUi::new(vec![]).is_empty());
+    }
+}

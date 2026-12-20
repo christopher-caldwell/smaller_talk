@@ -186,6 +186,7 @@ impl Harness {
             attachments: Arc::new(LocalAttachments::new(folder.join("attachments"))),
             links: store.clone(),
             extension: None,
+            panels: Vec::new(),
             runtime: runtime.handle().clone(),
             scheduler: Arc::new(SchedulerService::new(
                 SchedulerPorts {

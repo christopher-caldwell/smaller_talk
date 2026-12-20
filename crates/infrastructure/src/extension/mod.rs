@@ -29,6 +29,7 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExtensionConfig {
     pub panel: Option<String>,
+    pub share_thread_history: bool,
     pub id: String,
     pub chat: Uuid,
     pub command: PathBuf,
@@ -50,10 +51,17 @@ impl ExtensionConfig {
         let value: serde_json::Value =
             serde_json::from_str(text).map_err(|error| format!("not valid JSON: {error}"))?;
         let object = value.as_object().ok_or("expected a JSON object")?;
-        if let Some(unknown) = object
-            .keys()
-            .find(|key| !["id", "chat", "command", "args", "panel"].contains(&key.as_str()))
-        {
+        if let Some(unknown) = object.keys().find(|key| {
+            ![
+                "id",
+                "chat",
+                "command",
+                "args",
+                "panel",
+                "share_thread_history",
+            ]
+            .contains(&key.as_str())
+        }) {
             return Err(format!("unknown field {unknown:?}"));
         }
         let text = |key: &str| {
@@ -102,7 +110,13 @@ impl ExtensionConfig {
                 .collect::<Result<_, _>>()?,
             Some(_) => return Err("\"args\" must be a list of strings".into()),
         };
+        let share_thread_history = match object.get("share_thread_history") {
+            None => false,
+            Some(serde_json::Value::Bool(value)) if panel.is_some() => *value,
+            _ => return Err("share_thread_history requires a paired panel and a boolean".into()),
+        };
         Ok(Self {
+            share_thread_history,
             panel,
             id: id.to_owned(),
             chat,

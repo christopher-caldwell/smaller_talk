@@ -283,6 +283,15 @@ fn main() -> anyhow::Result<()> {
     // turn asks.
     let linked_server = smaller_talk_infrastructure::LinkedChatServer::new();
     let app_approvals = Arc::new(AppApprovals::default());
+    // Off unless the user wrote `chat-extension.json` in the data folder.
+    let (extension_output, extension_events) = tokio::sync::mpsc::unbounded_channel();
+    let extension = startup::chat_extension(
+        &runtime,
+        &data_dir,
+        store.clone(),
+        chats.clone(),
+        extension_output,
+    );
     let conversation = Arc::new(
         ConversationService::new(
             store.clone(),
@@ -296,6 +305,7 @@ fn main() -> anyhow::Result<()> {
         .with_accepted_input_writes(store.clone())
         .with_settings(store.clone())
         .with_instructions(instructions.clone(), store.clone())
+        .with_extension(extension.as_ref().map(|(s, _)| s.clone()))
         .with_skills(skills.clone(), store.clone())
         .with_display(store.clone())
         .with_plans(store.clone())
@@ -402,15 +412,6 @@ fn main() -> anyhow::Result<()> {
             generator,
         )
         .with_app_context(store.clone(), store.clone()),
-    );
-    // Off unless the user wrote `chat-extension.json` in the data folder.
-    let (extension_output, extension_events) = tokio::sync::mpsc::unbounded_channel();
-    let extension = startup::chat_extension(
-        &runtime,
-        &data_dir,
-        store.clone(),
-        chats.clone(),
-        extension_output,
     );
     let services = shell::Services {
         diagnostics,

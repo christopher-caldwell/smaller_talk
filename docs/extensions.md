@@ -10,7 +10,7 @@ This guide covers the macOS source tree through [PR 80](https://github.com/chris
 | Explore a tool and discuss a selection | [Local panel](local-panel.md) | A trusted program receives a project folder and serves its own page. An explicit selection can contribute a snapshot to the focused draft |
 | Receive an update or answer a specific question without invoking a model | [Local chat extension](chat-extension.md) | One trusted program uses an existing chat as its default and can optionally pair with one panel. The host persists requests and retries targeted answers until acknowledgment |
 
-An application may benefit from both protocols. Today they are installed separately. They do not share a process, session, manifest, permission grant or implicit binding. A panel cannot address a chat by name. A request cannot open a panel. Neither protocol exposes transcript history. Keep the composer, model selection, attachments, send decision and conversation in Smaller Talk.
+An application may benefit from both protocols. Today they are installed separately. They do not share a process, session, manifest, permission grant or implicit binding. A panel cannot address a chat by name. A request cannot open a panel. Neither protocol exposes transcript history to an extension. The host can [include local messages in model context](chat-extension.md#behavior) for extension-created chats when explicitly configured. Keep the composer, model selection, attachments, send decision and conversation in Smaller Talk.
 
 ## Know which action you are taking
 
@@ -87,7 +87,7 @@ The first two independent panels used a remote issue snapshot and local source a
 
 A native WKWebView sits above a conventional GPUI surface. Redirecting hit tests can protect against accidental clicks, but it cannot make a menu visible above the webview. Hiding every page for every popup broke visual continuity. A static screenshot could preserve appearance briefly but would freeze live work. Composition needs separate painting and correct input routing.
 
-The [GPUI Fast change](https://github.com/christopher-caldwell/smaller_talk/pull/75) uses a native surface and an on-demand overlay. Only the Pane layout menu and dismissal backdrop were migrated. Other overlays and divider drag retain the [browser fallback](browser.md). Test the actual combination before claiming a new control overlays WebKit. Reuse the existing pane and release it on close. Do not create one webview for every installed extension.
+The [GPUI Fast change](https://github.com/christopher-caldwell/smaller_talk/pull/75) uses a native surface and an on-demand overlay. The Pane layout and model menus use this overlay along with their dismissal backdrops. Other overlays and divider drag retain the [browser fallback](browser.md). Test the actual combination before claiming a new control overlays WebKit. Reuse the existing pane and release it on close. Do not create one webview for every installed extension.
 
 | Measurement | Observation and implication |
 | --- | --- |

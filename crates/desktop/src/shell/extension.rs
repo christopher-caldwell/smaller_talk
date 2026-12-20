@@ -1,4 +1,4 @@
-//! Project local requests into the native chat timeline. They stay outside provider history.
+//! Project local requests into the native chat timeline. Provider context is handled separately at turn start.
 //! The composer keeps one independent text buffer for each explicitly addressed reply.
 use super::*;
 use crate::composer::{self, Composer};

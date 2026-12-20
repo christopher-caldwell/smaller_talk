@@ -521,7 +521,7 @@ impl ChatsView {
     }
 
     /// Whether GPUI is drawing something the web view would cover.
-    fn browser_covered(&self, overlays: bool) -> bool {
+    pub(super) fn browser_covered(&self, overlays: bool) -> bool {
         overlays
             || self.popup.as_ref().is_some_and(|p| !p.over_web())
             || self.settings_open

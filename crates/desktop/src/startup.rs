@@ -168,7 +168,8 @@ pub fn chat_extension(
             },
             events.clone(),
         )
-        .paired_with(config.panel.clone()),
+        .paired_with(config.panel.clone())
+        .share_thread_history(config.share_thread_history),
     );
     // Show what an earlier run saved before the extension says anything.
     let _ = events.send(ExtensionEvent::Requests(config.chat));

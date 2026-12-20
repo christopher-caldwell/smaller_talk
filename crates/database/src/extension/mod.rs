@@ -252,15 +252,18 @@ impl ExtensionStore for SqliteChatStore {
         &self,
         binding: &ExtensionBinding,
         limit: u32,
+        dedicated: Option<Uuid>,
     ) -> Result<Vec<ExtensionRequest>, PersistenceError> {
         let chat = binding.chat.to_string();
         let limit = i64::from(limit);
+        let target = dedicated.map(|id| id.to_string());
         sqlx::query_file_as!(
             RequestRow,
             "src/extension/sql/requests.sql",
             binding.id,
             chat,
-            limit
+            limit,
+            target
         )
         .fetch_all(self.pool())
         .await

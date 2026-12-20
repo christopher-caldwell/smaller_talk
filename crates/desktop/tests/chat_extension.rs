@@ -30,15 +30,17 @@ const FAST: Backoff = Backoff {
 };
 
 #[derive(Default)]
-struct CountingExecutor(AtomicUsize);
+struct CountingExecutor(AtomicUsize, std::sync::Mutex<Vec<String>>);
 
 #[async_trait]
 impl ExecutionAdapter for CountingExecutor {
     async fn execute(
         &self,
-        _: ExecutionRequest,
-        _: mpsc::UnboundedSender<ExecutionEvent>,
+        req: ExecutionRequest,
+        events: mpsc::UnboundedSender<ExecutionEvent>,
     ) -> Result<(), ExecutionError> {
+        self.1.lock().unwrap().push(req.full_prompt());
+        let _ = events.send(ExecutionEvent::TextDelta("Answer".into()));
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -110,6 +112,7 @@ impl Harness {
         ));
         let config = ExtensionConfig {
             panel: None,
+            share_thread_history: false,
             id: "fixture".into(),
             chat: self.chat,
             command: FIXTURE.into(),
@@ -360,6 +363,15 @@ fn configuration_is_explicit_and_strict() {
     let chat = Uuid::new_v4();
     let good = format!(r#"{{"id":"demo-1","chat":"{chat}","command":"/bin/echo","args":["a"]}}"#);
     let config = ExtensionConfig::parse(&good).unwrap();
+    assert!(!config.share_thread_history);
+    let paired = format!(
+        r#"{{"id":"d","chat":"{chat}","command":"/bin/echo","panel":"fixture","share_thread_history":true}}"#
+    );
+    assert!(
+        ExtensionConfig::parse(&paired)
+            .unwrap()
+            .share_thread_history
+    );
     assert_eq!((config.chat, config.args), (chat, vec!["a".to_owned()]));
     for bad in [
         format!(r#"{{"id":"d","chat":"{chat}","command":"relative"}}"#),
@@ -529,6 +541,33 @@ async fn paired_threads_reuse_their_own_empty_chat_and_keep_the_transport_bindin
         [target, target, h.chat]
     );
     paired().answer("q2", "yes").await.unwrap();
+    assert!(paired().thread_context(target).await.unwrap().is_none());
+    let shared = Arc::new(paired().share_thread_history(true));
+    assert!(shared.thread_context(h.chat).await.unwrap().is_none());
+    paired()
+        .receive(request("other", "extra", Some(target)))
+        .await
+        .unwrap();
+    let conversation = h.conversation.with_extension(Some(shared));
+    let ask = || {
+        conversation.send_message(
+            SendMessageInput {
+                chat_id: target,
+                prompt: "What is pending?".into(),
+            },
+            mpsc::unbounded_channel().0,
+        )
+    };
+    ask().await.unwrap();
+    let question = h.executor.1.lock().unwrap()[0].clone();
+    assert_eq!(question.matches("Which?").count(), 2);
+    assert!(question.contains("yes") && question.ends_with("What is pending?"));
+    let mut event = request("finished", "a", None);
+    event.kind = RequestKind::Event;
+    event.text = "All finished".into();
+    paired().receive(event).await.unwrap();
+    ask().await.unwrap();
+    assert!(h.executor.1.lock().unwrap()[1].contains("All finished"));
     let (tx, mut rx) = mpsc::unbounded_channel();
     paired().connected(tx).await.unwrap();
     assert_eq!(rx.try_recv().unwrap().id, "q2");
@@ -537,5 +576,5 @@ async fn paired_threads_reuse_their_own_empty_chat_and_keep_the_transport_bindin
         paired().requests(50).await.unwrap()[1].state(),
         RequestState::Resolved
     );
-    assert_eq!(h.executor.0.load(Ordering::SeqCst), 0);
+    assert_eq!(h.executor.0.load(Ordering::SeqCst), 2);
 }

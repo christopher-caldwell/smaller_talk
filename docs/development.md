@@ -39,5 +39,6 @@ DATABASE_URL=sqlite:///absolute/path/to/chats.sqlite3 cargo sqlx prepare --works
 
 - [GPUI Kit input and rendering](gpui-kit-migration.md)
 - [Local chat extension](chat-extension.md)
+- [Local panels](local-panel.md)
 - [Memory benchmarks](memory-benchmark.md)
 - [Obsidian backlog guide](<../vault/Backlog Guide.md>)

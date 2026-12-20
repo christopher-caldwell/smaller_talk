@@ -1,0 +1,65 @@
+# Local panels
+
+An opt-in way to open one page served by a local program you trust, beside a chat, and to copy text from it into that chat's draft. Smaller Talk does not know what a panel is for. Nothing is loaded from projects, and nothing runs until you open a panel. The program runs as your user without a sandbox, so only install programs you trust. This is separate from the [browser](browser.md) setting and from the [local chat extension](chat-extension.md), whose protocol is unchanged.
+
+## Install a panel
+
+Write `panels/<id>.json` in the [data folder](chat-workspace.md#local-data) (`SMALLER_TALK_DATA_DIR` if set):
+
+```json
+{"id": "my-panel", "name": "My panel", "command": "/absolute/path/to/executable", "args": ["optional"]}
+```
+
+- `id`: 1 to 64 letters, digits, `.`, `_` or `-`. The file must be named `<id>.json`.
+- `name`: up to 80 characters on one line. It labels the menu entry, the pane and quoted text.
+- `command`: an absolute path to an executable file. `args`: strings.
+- Unknown fields, relative paths and bad names are reported on stderr and that panel is left out. At most 32 are read.
+
+Manifests are read at startup. Add, change or remove one and restart the app. Removing the file removes the menu entry; a panel already open keeps running until you close it.
+
+## Open and close
+
+Open the **Pane layout** menu (the panes button at the top of a chat). Each installed panel is listed as **Open name**. It needs the focused chat to be saved and in a project whose folder exists; otherwise a message says why. The panel does not need the browser setting, but it needs a macOS version the browser supports.
+
+- One panel at a time. If the ordinary browser is open, or another panel is, you are told to close it first; nothing is replaced.
+- The pane appears when the program reports its page. If it has not within 10 seconds, it is closed with a message.
+- The pane has back, forward, reload and close. It has no address bar and no annotation button, and you can close it from the Pane layout menu.
+- It is closed, and its program told to exit, when you close the pane, change the focused chat or pane, the program ends, or the app quits. A panel never moves to another chat.
+
+## Program interface
+
+The program starts with its own folder as the working directory and only `HOME`, `PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin` and `LANG=en_US.UTF-8`. stdin and stdout carry one JSON object per line, UTF-8, at most 64 KiB per line. stderr is discarded; it is never read as protocol.
+
+Host to program, once, then stdin stays open:
+
+```json
+{"type":"open","protocol":1,"project":"/absolute/path/to/project"}
+```
+
+The program is told nothing else: no chat id, messages, drafts or secrets.
+
+Program to host (unknown fields are ignored; flush after each line):
+
+```json
+{"type":"ready","url":"http://127.0.0.1:49152/"}
+{"type":"draft","text":"plain text"}
+{"type":"error","text":"short message"}
+```
+
+- `ready`: once. The address must be exactly `http://127.0.0.1:PORT/`: the literal IPv4 loopback address, an explicit port 1 to 65535 and the root path. Anything else is ignored.
+- `draft`: only after `ready`, and only when you asked the panel to add something (for example with a button in the page). At most 8192 UTF-8 bytes of non-blank text with only newlines and tabs as control characters.
+- `error`: one line, at most 200 characters. It shows in the pane.
+- Invalid lines are ignored; after 20 the panel is closed.
+
+To close, the host closes stdin. The program should exit promptly; after 2 seconds it is killed. Closing never waits on the program in the window's thread. If stdout ends, the panel closes with a message.
+
+## What a panel can and cannot do
+
+- Drafts are appended to the focused chat's composer in one undoable edit, after any existing draft, headed `Text from name (local panel):` with every line prefixed `> `. Each `$` is escaped so the text cannot create a skill mention or start a command. Your draft, attachments, mentions and annotations are kept, and the composer is focused so you can edit it.
+- Nothing is sent, queued or answered. Sending stays your action.
+- The page can run its own scripts but has no way to call the app: the only input the app trusts is the program's stdout. Page scripts cannot insert drafts. Like any browser page it can follow links, and the host does not restrict where.
+- Events from a closed panel, an older panel or another chat are ignored. If the draft cannot take the text right now, a message says so and nothing is lost silently.
+
+## Try it with the test fixture
+
+`crates/desktop/tests/fixtures/local_panel.py STATE_DIR` is a standalone program that knows nothing about this app. Install a manifest for it with `STATE_DIR` as its argument; lines appended to `STATE_DIR/inject.jsonl` are forwarded to the host, and `STATE_DIR/mode` picks failure behaviors (see its header). The tests are `cargo test -p smaller-talk-desktop --test local_panel` and the `shell::panel` unit tests.

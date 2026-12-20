@@ -5,6 +5,8 @@ mod codex;
 mod elicitation;
 mod extension;
 pub use extension::{Backoff, ExtensionConfig, ExtensionSupervisor};
+mod panel;
+pub use panel::{PanelEvent, PanelManifest, PanelProcess, discover_panels, loopback_url};
 mod live_processes;
 
 pub use attachments::LocalAttachments;

@@ -678,6 +678,26 @@ impl ChatsView {
                 menu_item("split-down", "split-down", "Split down  ⇧⌘D")
                     .on_click(cx.listener(|this, _, _, cx| this.split_pane(Axis::Column, cx))),
             )
+            .when(
+                !self.panel.is_empty() && crate::browser::host::supported(),
+                |menu| {
+                    let mut menu = menu.child(div().h(px(1.)).mx_2().my_1().bg(rgb(BORDER)));
+                    for manifest in self.panel.installed() {
+                        let id = manifest.id.clone();
+                        menu = menu.child(
+                            menu_item(
+                                element_id("open-panel", &manifest.id),
+                                "panes",
+                                &self.panel.menu_label(manifest),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| this.toggle_panel(&id, window, cx),
+                            )),
+                        );
+                    }
+                    menu
+                },
+            )
             .when(split, |menu| {
                 menu.child(div().h(px(1.)).mx_2().my_1().bg(rgb(BORDER)))
                     .child(

@@ -145,11 +145,28 @@ impl ChatsView {
             return;
         }
         let quote = quoted_question(&request.author, &request.text);
+        self.append_quote_to_draft(chat, &quote, window, cx);
+    }
+
+    /// Append `quote` to `chat`'s composer as one undoable edit, after any draft already there,
+    /// and focus the composer. The draft, its attachments, skills and annotations stay. Returns
+    /// whether it was added; it is not when the chat is not on screen, its draft is not ready
+    /// or the composer cannot take edits right now.
+    pub(super) fn append_quote_to_draft(
+        &mut self,
+        chat: Uuid,
+        quote: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.active() != Some(chat) {
+            return false;
+        }
         let Some(state) = self.states.get(&chat) else {
-            return;
+            return false;
         };
         if !state.loaded || state.queue_edit_pending {
-            return;
+            return false;
         }
         let composer = state.composer.clone();
         let existing = composer.read(cx).text().to_owned();
@@ -161,8 +178,12 @@ impl ChatsView {
         composer.update(cx, |composer, cx| {
             composer.append(&format!("{separator}{quote}"), cx)
         });
+        if composer.read(cx).text().len() == existing.len() {
+            return false;
+        }
         composer.focus_handle(cx).focus(window, cx);
         self.draft_changed(chat, cx);
+        true
     }
 
     fn close_extension_reply(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -339,12 +360,17 @@ impl ChatsView {
 /// never start a command. Each `$` is backslash-escaped, which the skill parser treats as literal,
 /// so neither the author nor the text can create a `$skill` or `[$skill](path)` mention. Ends with a blank line to type below.
 fn quoted_question(author: &str, text: &str) -> String {
-    let (author, text) = (author.replace('$', "\\$"), text.replace('$', "\\$"));
-    let author: String = author
+    quoted_text("Question from", author, "local extension", text)
+}
+
+/// `"{verb} {source} ({origin}):"` and then `text` quoted line by line. See [`quoted_question`].
+pub(super) fn quoted_text(verb: &str, source: &str, origin: &str, text: &str) -> String {
+    let (source, text) = (source.replace('$', "\\$"), text.replace('$', "\\$"));
+    let source: String = source
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    let mut quote = format!("Question from {} (local extension):\n", author.trim());
+    let mut quote = format!("{verb} {} ({origin}):\n", source.trim());
     for line in text.lines() {
         quote.push_str(if line.is_empty() { ">" } else { "> " });
         quote.push_str(line);

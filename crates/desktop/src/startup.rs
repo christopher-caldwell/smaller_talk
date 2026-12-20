@@ -106,6 +106,17 @@ pub fn managed_claude_policy_paths() -> Vec<PathBuf> {
     ]
 }
 
+/// The panels the user installed in `panels/` of the data folder. Nothing is started; a manifest
+/// that cannot be used is reported and left out.
+pub fn installed_panels(data_dir: &Path) -> Vec<smaller_talk_infrastructure::PanelManifest> {
+    let folder = data_dir.join("panels");
+    let (panels, problems) = smaller_talk_infrastructure::discover_panels(&folder);
+    for problem in problems {
+        eprintln!("Panel not available: {problem}");
+    }
+    panels
+}
+
 /// Start the local extension the user configured, if any. The file is the only switch: with
 /// no `chat-extension.json` in the data folder nothing is read, started or shown, and a file
 /// that cannot be used is reported and ignored, so a typo cannot stop the app.

@@ -2,7 +2,7 @@
 //!
 //! The host starts it with a cleared environment, no arguments but the configured ones and no
 //! stderr. It sees nothing of the chat: not its history, its draft, its tools or the model.
-mod wire;
+pub(crate) mod wire;
 use wire::Inbound;
 
 use smaller_talk_application::{DiagnosticEvent, ExtensionService, OutboundAnswer, ResolveOutcome};

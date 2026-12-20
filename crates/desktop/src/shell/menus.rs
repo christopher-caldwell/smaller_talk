@@ -774,7 +774,14 @@ impl ChatsView {
                 Popup::Assign(_) => (self.projects.len() as f32 * 34. + 90.).min(350.),
                 Popup::ProjectMenu(_) => 245.,
                 Popup::Chat(_) => 220.,
-                Popup::Panes if self.panes.is_split() => 170.,
+                Popup::Panes => {
+                    let panels = if crate::browser::host::supported() {
+                        self.panel.len() as f32 * 34. + 8.
+                    } else {
+                        0.
+                    };
+                    panels + if self.panes.is_split() { 170. } else { 150. }
+                }
                 _ => 150.,
             };
             let top = (self.context_anchor.y - px(12.))

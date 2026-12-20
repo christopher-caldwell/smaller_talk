@@ -295,6 +295,7 @@ mod tests {
                     text: request.text.clone(),
                     received_at: at,
                     answer: None,
+                    answered_at: None,
                     resolved_at: None,
                 },
             );
@@ -312,13 +313,14 @@ mod tests {
             binding: &ExtensionBinding,
             id: &str,
             answer: &str,
-            _: DateTime<Utc>,
+            at: DateTime<Utc>,
         ) -> Result<AnswerOutcome, PersistenceError> {
             let mut all = self.0.lock().unwrap();
             Ok(match all.get_mut(&key(binding, id)) {
                 None => AnswerOutcome::Unknown,
                 Some(r) if r.state() == RequestState::Open => {
                     r.answer = Some(answer.to_owned());
+                    r.answered_at = Some(at);
                     AnswerOutcome::Recorded
                 }
                 Some(_) => AnswerOutcome::NotOpen,

@@ -17,6 +17,7 @@ struct RequestRow {
     body: String,
     received_at: i64,
     answer: Option<String>,
+    answered_at: Option<i64>,
     resolved_at: Option<i64>,
 }
 
@@ -40,6 +41,7 @@ impl TryFrom<RequestRow> for ExtensionRequest {
             text: row.body,
             received_at: time(row.received_at)?,
             answer: row.answer,
+            answered_at: row.answered_at.map(time).transpose()?,
             resolved_at: row.resolved_at.map(time).transpose()?,
         })
     }

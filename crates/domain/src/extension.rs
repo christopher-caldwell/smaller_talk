@@ -117,6 +117,7 @@ pub struct ExtensionRequest {
     pub text: String,
     pub received_at: DateTime<Utc>,
     pub answer: Option<String>,
+    pub answered_at: Option<DateTime<Utc>>,
     pub resolved_at: Option<DateTime<Utc>>,
 }
 

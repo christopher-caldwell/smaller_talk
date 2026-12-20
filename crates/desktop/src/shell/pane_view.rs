@@ -320,7 +320,7 @@ impl ChatsView {
             && state.width != width
         {
             state.width = width;
-            state.list.remeasure_items(0..state.messages.len());
+            state.list.remeasure_items(0..state.list.item_count());
             if state.follow {
                 state.list.scroll_to_end();
             }
@@ -331,15 +331,17 @@ impl ChatsView {
             window.viewport_size().height - (self.panes_area.height - size.height).max(px(0.));
         let mut detail = div().flex_1().min_w(px(0.)).min_h(px(0.)).flex().flex_col();
         let pending = self.states[&id].pending.is_some() || self.offers.contains_key(&id);
+        self.select_pending_reply(id, window, cx);
+        let input = self.chat_input(id);
         if focused && self.focus_composer && self.states[&id].loaded && !self.settings_open {
             if pending && height < px(600.) {
                 self.focus.focus(window, cx);
             } else {
-                self.states[&id].composer.focus_handle(cx).focus(window, cx);
+                input.focus_handle(cx).focus(window, cx);
             }
             self.focus_composer = false;
         }
-        self.states[&id].composer.update(cx, |composer, cx| {
+        input.update(cx, |composer, cx| {
             composer.set_max_rows(composer_rows(f32::from(height), pending), cx)
         });
         if let Some(started_by) = self.render_started_by(id, cx) {

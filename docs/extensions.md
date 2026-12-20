@@ -18,9 +18,9 @@ An application may benefit from both protocols. Today they are installed separat
 | --- | --- | --- |
 | Titled panel draft | Compact chip. Click to inspect or × to remove. Stored with the draft. Identical source, title and text collapse to one chip | No host reply or chat history |
 | Untitled panel draft | Attributed text appended as one undoable edit | No host reply |
-| Add to draft on an open question | Editable quoted question. Preserves any unsent direct reply | No answer |
+| Discuss with model on an open question | Removable question attachment. Preserves any unsent direct reply | No answer |
 | Send in the composer | Normal chat delivery includes the selected context. Titled snapshots become attributed plain text on enqueue | No targeted extension answer |
-| Reply on a question | Host saves a direct answer separately. The composer stays intact | An `answer` for one question. May be redelivered until `ack` |
+| Reply on a question | The composer targets that request and preserves the normal draft | An `answer` for one question. May be redelivered until `ack` |
 
 A title is a display hint. Include enough identity and evidence in the text itself to stand alone. Older hosts may ignore the title. Distinct selections with the same display name need distinguishing text, such as an immutable revision or action ID. The host escapes skill syntax in quoted text. The content may still be misleading or instruct a model. Review it before sending.
 
@@ -76,7 +76,7 @@ For the protocol layer use the [panel fixture](local-panel.md#try-it-with-the-te
 | Switch chats, including two on the same project | Old helper closes. Late output is ignored. Previous draft stays in its own chat |
 | Quit while a panel is live, then reopen | Clean shutdown, no orphan helper. Saved draft and snapshot return. Ordinary browser does not inherit a dead loopback address |
 | Remove A's manifest, restart, use B. Reverse the test | Each can run alone on the same binary. Previously saved context remains independent of its producer |
-| Discuss a fixture question, then reply to it | The ordinary draft and reply field are independent. Only Reply produces an answer |
+| Discuss a fixture question, then reply to it | Switching recipients restores each draft. Only Send addressed to the program produces an answer |
 | Restart with a question pending, then interrupt before ack | Card remains reachable. Same response ID is delivered again. The fixture should handle a duplicate without repeating work |
 
 The first two independent panels used a remote issue snapshot and local source analysis. These exercised very different data paths without a domain-specific host patch. The trial verified closing, switching projects, restarting and uninstalling each panel independently. The table also includes regression targets for future changes. A successful panel test alone says nothing about question delivery or proof of destination.

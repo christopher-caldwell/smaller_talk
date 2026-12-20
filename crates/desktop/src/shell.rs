@@ -162,6 +162,7 @@ pub(crate) struct ChatViewState {
     pub attachments: Vec<Attachment>,
     pub files: HashMap<Uuid, Vec<Attachment>>,
     pub messages: Vec<Message>,
+    pub extension_rows: Vec<extension::TimelineEntry>,
     pub preferences: ChatPreferences,
     pub list: ListState,
     pub follow: bool,
@@ -216,7 +217,7 @@ impl ChatViewState {
             && let Some(index) = self.messages.iter().position(|m| m.id == message)
         {
             self.list.scroll_to(ListOffset {
-                item_ix: index,
+                item_ix: self.transcript_index(index),
                 offset_in_item: px(0.),
             });
             self.follow = false;
@@ -1155,6 +1156,7 @@ impl ChatsView {
                     attachments: vec![],
                     files: HashMap::new(),
                     messages: vec![],
+                    extension_rows: Vec::new(),
                     preferences: self.metadata.get(&id).cloned().unwrap_or_default(),
                     list,
                     follow: true,
@@ -1505,15 +1507,22 @@ impl ChatsView {
                     for (message, file) in loaded.files {
                         state.files.entry(message).or_default().push(file);
                     }
-                    state.list.reset(state.messages.len());
+                    state.reset_timeline(id, self.extension.as_ref());
                     if let Some((index, offset)) =
                         self.session.scroll_positions.get(&id.to_string())
                     {
-                        state.list.scroll_to(ListOffset {
-                            item_ix: *index,
-                            offset_in_item: px(*offset),
-                        });
-                        state.follow = *index >= state.messages.len();
+                        state.follow = *index >= state.list.item_count()
+                            || (!state.extension_rows.is_empty()
+                                && *index == state.messages.len()
+                                && *offset == 0.);
+                        if state.follow {
+                            state.list.scroll_to_end();
+                        } else {
+                            state.list.scroll_to(ListOffset {
+                                item_ix: *index,
+                                offset_in_item: px(*offset),
+                            });
+                        }
                     }
                     let failed_user = loaded
                         .last_turn
@@ -1682,7 +1691,7 @@ impl ChatsView {
             UiEvent::ExtensionRequests(sequence, requests) => {
                 self.extension_requests(sequence, requests)
             }
-            UiEvent::ExtensionReplied(id, result) => self.extension_replied(id, result),
+            UiEvent::ExtensionReplied(id, result) => self.extension_replied(id, result, cx),
             UiEvent::Schedule(ScheduleEvent::RunStarted(run)) => {
                 self.schedule_ui.chats.insert(run.chat.id, run.schedule);
                 self.add_background_chat(run.chat, run.preferences);
@@ -2035,7 +2044,7 @@ impl ChatsView {
                 let old_host = state.plan_host();
                 state.plan = plan;
                 for host in [old_host, state.plan_host()].into_iter().flatten() {
-                    state.list.remeasure_items(host..host + 1);
+                    state.remeasure_message(host);
                 }
                 return;
             }
@@ -2043,7 +2052,7 @@ impl ChatsView {
                 let old_run_hosts = state.delegation_hosts();
                 state.delegations = delegations;
                 for host in old_run_hosts.into_iter().chain(state.delegation_hosts()) {
-                    state.list.remeasure_items(host..host + 1);
+                    state.remeasure_message(host);
                 }
                 return;
             }
@@ -2144,15 +2153,19 @@ impl ChatsView {
             }
         };
         if changed < old_len {
-            state.list.remeasure_items(changed..changed + 1);
+            state.remeasure_message(changed);
         } else {
-            state.list.splice(old_len..old_len, 1);
+            if state.extension_rows.is_empty() {
+                state.list.splice(old_len..old_len, 1);
+            } else {
+                state.reset_timeline(id, self.extension.as_ref());
+            }
             // Only appending an assistant row can move cards off the previous last row.
             if old_len > 0
                 && state.messages[changed].role == MessageRole::Assistant
                 && (!state.plan.is_empty() || !state.delegations.is_empty())
             {
-                state.list.remeasure_items(old_len - 1..old_len);
+                state.remeasure_message(old_len - 1);
             }
         }
         if state.follow {
@@ -2234,7 +2247,7 @@ impl ChatsView {
         if let Some(state) = self.states.get(&chat)
             && let Some(index) = state.messages.iter().rposition(|m| m.id == message)
         {
-            state.list.remeasure_items(index..index + 1);
+            state.remeasure_message(index);
             if state.follow {
                 state.list.scroll_to_end();
             }
@@ -2261,6 +2274,7 @@ impl ChatsView {
         let messages = std::mem::take(&mut state.messages);
         #[cfg(target_os = "macos")]
         let reclaim_memory = messages.iter().map(|m| m.body.len()).sum::<usize>() >= 256 * 1024;
+        state.extension_rows.clear();
         state.list.reset(0);
         state.rich = HashMap::new();
         state.selection = SharedSelection::default();
@@ -2331,7 +2345,7 @@ impl ChatsView {
                 id.to_string(),
                 (
                     if state.follow {
-                        state.messages.len()
+                        state.list.item_count()
                     } else {
                         position.item_ix
                     },

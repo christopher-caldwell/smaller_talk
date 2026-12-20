@@ -100,6 +100,46 @@ impl ChatsView {
         self.panel.session.take().map(|session| session.process)
     }
 
+    pub(super) fn attach_draft_context(
+        &mut self,
+        chat: Uuid,
+        source: String,
+        title: String,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(state) = self
+            .states
+            .get_mut(&chat)
+            .filter(|s| s.loaded && !s.queue_edit_pending)
+        else {
+            return false;
+        };
+        if let Some(ext) = self
+            .extension
+            .as_mut()
+            .filter(|e| e.service.binding().chat == chat)
+        {
+            ext.recipient = None;
+        }
+        if !state
+            .panel_context
+            .iter()
+            .any(|item| item.source == source && item.text == text && item.title == title)
+        {
+            state.panel_context.push(smaller_talk_domain::PanelContext {
+                id: Uuid::new_v4().to_string(),
+                source,
+                title,
+                text,
+            });
+            self.draft_changed(chat, cx);
+        }
+        self.focus_composer = true;
+        cx.notify();
+        true
+    }
+
     /// The focused chat and its project folder, if a panel may open for it.
     pub(super) fn panel_target(&self) -> Result<(Uuid, PathBuf), String> {
         let chat = self
@@ -236,26 +276,7 @@ impl ChatsView {
                 }
             }
             PanelEvent::Context { title, text } if ready => {
-                if let Some(state) = self
-                    .states
-                    .get_mut(&chat)
-                    .filter(|s| s.loaded && !s.queue_edit_pending)
-                {
-                    if !state
-                        .panel_context
-                        .iter()
-                        .any(|item| item.source == name && item.text == text && item.title == title)
-                    {
-                        state.panel_context.push(smaller_talk_domain::PanelContext {
-                            id: Uuid::new_v4().to_string(),
-                            source: name,
-                            title,
-                            text,
-                        });
-                        self.draft_changed(chat, cx);
-                    }
-                    self.focus_composer = true;
-                } else {
+                if !self.attach_draft_context(chat, name.clone(), title, text, cx) {
                     self.banner =
                         Some(format!("{name}: the draft is busy. Try again in a moment."));
                 }

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "-- The newest requests of this extension and chat, plus every question not yet resolved, so a\n-- pending question stays reachable however many newer events arrived.\nSELECT extension_id, request_id, chat_id, kind, author, body, received_at, answer, resolved_at\nFROM (\n    SELECT rowid AS position, extension_id, request_id, chat_id, kind, author, body, received_at,\n           answer, resolved_at\n    FROM extension_requests\n    WHERE extension_id = ?1 AND chat_id = ?2\n      AND ((kind = 'question' AND resolved_at IS NULL)\n           OR rowid IN (\n               SELECT rowid FROM extension_requests\n               WHERE extension_id = ?1 AND chat_id = ?2\n               ORDER BY received_at DESC, rowid DESC LIMIT ?3\n           ))\n)\nORDER BY received_at, position;\n",
+  "query": "SELECT extension_id, request_id, chat_id, kind, author, body, received_at, answer, answered_at, resolved_at\nFROM extension_requests WHERE extension_id = ? AND chat_id = ? AND request_id = ?;\n",
   "describe": {
     "columns": [
       {
@@ -44,8 +44,13 @@
         "type_info": "Text"
       },
       {
-        "name": "resolved_at",
+        "name": "answered_at",
         "ordinal": 8,
+        "type_info": "Integer"
+      },
+      {
+        "name": "resolved_at",
+        "ordinal": 9,
         "type_info": "Integer"
       }
     ],
@@ -61,8 +66,9 @@
       false,
       false,
       true,
+      true,
       true
     ]
   },
-  "hash": "b96a9854af63bc9a2cbd81009c003e6eb603bdacf3e3a5bc4243951cc2e5da71"
+  "hash": "a8602d90d38abfb1ae8edc02a3d483342fb71418bba8a45f2b0026de55de5726"
 }

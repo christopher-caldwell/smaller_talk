@@ -50,14 +50,14 @@ App to program:
 
 ## Behavior
 
-- Requests appear under the bound chat's transcript with author and kind. They are not chat messages and are never sent to a model.
-- A question shows **Reply**. The reply field is separate from the composer, so the draft is untouched. The reply goes only to that question, once.
-- **Add to draft** (next to **Reply** on an open question) appends the question to this chat's composer as quoted plain text, headed by its author, after any draft you already have. It keeps your draft, attachments and any unsent Reply text, then focuses the composer so you can edit or delete the quote and discuss it with the chat's model as usual. It sends nothing and answers nothing: the program hears back only through **Reply**, and sending a normal chat message never replies to it. It does nothing if the question is no longer open or its chat is not the focused one. Every quoted line is prefixed with `> ` and each `$` is escaped as `\$`, so the quote cannot start a command or create a skill mention; your own mentions are unchanged.
-- The reply is saved first. The card says **Sent, waiting for confirmation** until the program sends `ack`; only then does it say **Answered**.
+- Questions, progress and answers share the chat timeline with model messages. They remain local records, excluded from provider history. Only a direct answer is delivered to the program.
+- Check the recipient in the composer. A single pending question can address an empty composer automatically in a chat without model messages. A model draft, attachments or multiple open questions require choosing **Reply** on the intended message. Send or Return delivers plain text to that question without invoking a model. Attachments, skills and commands belong to the model destination.
+- **Use model** restores the chat draft. **Discuss with model** also attaches the question as a removable context chip. The model receives the quoted question only if you send the draft. Choose **Reply** again to return to your answer. Unsent direct replies stay in memory across switches and are lost on quit.
+- Submitted answers are saved before delivery. A pending reply shows **Waiting for delivery** until acknowledged.
 - If the program is down, the reply stays saved and is sent when it reconnects. Answers are repeated on every (re)connection (an answer saved just as the program connects may arrive twice) and whenever the program asks the same question again, until acknowledged, so the program must treat an `answer` for an id it already handled as a duplicate and acknowledge it again.
 - Everything is scoped to the configured `id` and `chat`: request ids only need to be unique within that pair. If you change either one, earlier requests stay with their old pair (an id sent again under the new pair is a new request) and are not shown, answered or acknowledged from the new one.
 - Send each request as often as you like. A request id already stored is not shown again. After a relaunch, send unresolved questions again: they keep their place and any saved answer.
-- Limits: 100 unanswered questions; the newest 500 requests are kept (older events and resolved questions are dropped, so a very old id sent again would show again); the chat shows the latest request and all unacknowledged questions first. History expands the most recent 50 plus any older unacknowledged questions. Invalid lines and acknowledgments of unknown or unanswered requests count toward the 20-line limit.
+- Limits: 100 unanswered questions; the newest 500 requests are kept (older events and resolved questions are dropped, so a very old id sent again would show again); the transcript includes retained requests and their answers in chronological order. Invalid lines and acknowledgments of unknown or unanswered requests count toward the 20-line limit.
 
 ## Try it with the test fixture
 
@@ -76,4 +76,4 @@ JSON
 just run    # the question appears under that chat; Reply, then check $state/received.jsonl
 ```
 
-Automated coverage: `cargo test -p smaller-talk-desktop --test chat_extension` (real SQLite, the fixture process, relaunch while pending) and `cargo test -p smaller-talk-desktop --bin smaller-talk-desktop shell::extension` (the reply and Add to draft paths in the real view).
+Automated coverage: `cargo test -p smaller-talk-desktop --test chat_extension` (real SQLite, the fixture process, relaunch while pending) and `cargo test -p smaller-talk-desktop --bin smaller-talk-desktop shell::extension` (the timeline and composer routing paths in the real view).

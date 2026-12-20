@@ -150,6 +150,29 @@ fn selection_tracker(group: SharedSelection) -> impl IntoElement {
     .size_0()
 }
 
+fn message_body(width: gpui::Pixels) -> gpui::Div {
+    div()
+        .w(width)
+        .max_w(width)
+        .flex_shrink_0()
+        .min_w(px(0.))
+        .flex()
+        .flex_col()
+        .gap_2()
+        .py_3()
+}
+fn user_bubble() -> gpui::Div {
+    div()
+        .max_w(px(650.))
+        .min_w(px(0.))
+        .px_3()
+        .py_2()
+        .rounded_lg()
+        .bg(rgb(PANEL_HOVER))
+        .text_size(px(15.))
+        .line_height(px(24.))
+}
+
 impl ChatsView {
     pub(crate) fn render_transcript(
         &mut self,
@@ -169,9 +192,7 @@ impl ChatsView {
                 .child(muted("Loading conversation…"))
                 .into_any_element();
         }
-        let extension = self.render_extension_requests(id, cx);
-        let state = &self.states[&id];
-        if state.messages.is_empty() && extension.is_none() {
+        if state.messages.is_empty() && state.extension_rows.is_empty() {
             return div()
                 .flex_1()
                 .min_h(px(0.))
@@ -210,7 +231,6 @@ impl ChatsView {
             .flex_col()
             .child(tracker)
             .child(conversation)
-            .children(extension)
             .when(!state.follow, |view| {
                 view.child(
                     div()
@@ -399,6 +419,81 @@ impl ChatsView {
         .detach();
     }
 
+    fn render_local_message(
+        &mut self,
+        chat: Uuid,
+        req: smaller_talk_domain::ExtensionRequest,
+        answer: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use smaller_talk_domain::RequestState;
+        let key = format!("local:{answer}:{}", req.id);
+        let text = if answer {
+            req.answer.clone().unwrap_or_default()
+        } else {
+            req.text.clone()
+        };
+        // Use selectable transcript text. A local request can never create executable code controls.
+        let content = self.text_view(chat, (chat, key.clone()), text.clone(), vec![], vec![], cx);
+        let mut body = message_body(self.states[&chat].width);
+        let author = if answer { "You" } else { &req.author };
+        if answer {
+            body = body.items_end().child(user_bubble().child(content));
+            if req.state() == RequestState::Answered {
+                body = body.child(muted("Waiting for delivery"));
+            }
+        } else {
+            body = body
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child(req.author.clone()),
+                )
+                .child(div().text_size(px(15.)).line_height(px(24.)).child(content));
+            if req.state() == RequestState::Open {
+                let target = req.id.clone();
+                let discuss = req.id.clone();
+                let active =
+                    self.extension.as_ref().and_then(|e| e.recipient.as_ref()) == Some(&req.id);
+                body = body.child(
+                    row()
+                        .gap_1()
+                        .when(!active, |r| {
+                            r.child(
+                                compact_button(element_id("reply", &req.id), "Reply")
+                                    .aria_label(format!("Reply to {}", req.author))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_extension_reply(target.clone(), window, cx)
+                                    })),
+                            )
+                        })
+                        .child(
+                            compact_button(element_id("discuss", &req.id), "Discuss with model")
+                                .tooltip(hint(
+                                    "Quote this question in your model draft without answering it",
+                                ))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.add_extension_question_to_draft(chat, &discuss, window, cx)
+                                })),
+                        ),
+                );
+            }
+        }
+        div()
+            .id(element_id("message", key))
+            .role(gpui::Role::Article)
+            .aria_label(format!("{author}: {text}"))
+            .w_full()
+            .min_w(px(0.))
+            .px(self.content_inset)
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(body)
+            .into_any_element()
+    }
+
     fn render_message(
         &mut self,
         chat: Uuid,
@@ -406,6 +501,20 @@ impl ChatsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let rows = &self.states[&chat].extension_rows;
+        let before = rows.partition_point(|item| item.row < index);
+        if let Some(entry) = rows.get(before).filter(|item| item.row == index) {
+            let Some(req) = self
+                .extension
+                .as_ref()
+                .and_then(|e| e.requests.get(entry.request))
+                .cloned()
+            else {
+                return div().into_any_element();
+            };
+            return self.render_local_message(chat, req, entry.answer, cx);
+        }
+        let index = index - before;
         let Some(message) = self.states[&chat].messages.get(index) else {
             return div().into_any_element();
         };
@@ -425,34 +534,15 @@ impl ChatsView {
             .get(&message_id)
             .cloned()
             .unwrap_or_default();
-        let mut body = div()
-            .w(self.states[&chat].width)
-            .max_w(self.states[&chat].width)
-            .flex_shrink_0()
-            .min_w(px(0.))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .py_3();
+        let mut body = message_body(self.states[&chat].width);
         if let Some(origin) = note {
             body = body.child(self.render_note(chat, index, &origin, window, cx));
         } else if role == MessageRole::User {
             let content = self.render_markdown(chat, message_id, &text, window, cx);
             let has_text = !text.trim().is_empty();
-            body = body.items_end().when(has_text, |body| {
-                body.child(
-                    div()
-                        .max_w(px(650.))
-                        .min_w(px(0.))
-                        .px_3()
-                        .py_2()
-                        .rounded_lg()
-                        .bg(rgb(PANEL_HOVER))
-                        .text_size(px(15.))
-                        .line_height(px(24.))
-                        .child(content),
-                )
-            });
+            body = body
+                .items_end()
+                .when(has_text, |body| body.child(user_bubble().child(content)));
             if let Some(chip) = chip {
                 body = body.child(
                     div()
@@ -1024,7 +1114,7 @@ impl ChatsView {
         if !state.expanded_runs.remove(key) {
             state.expanded_runs.insert(key.to_owned());
         }
-        state.list.remeasure_items(item..item + 1);
+        state.remeasure_message(item);
         cx.notify();
     }
 
@@ -1036,7 +1126,7 @@ impl ChatsView {
             state.expanded_runs.insert(PLAN_KEY.to_owned());
         }
         if let Some(host) = state.plan_host() {
-            state.list.remeasure_items(host..host + 1);
+            state.remeasure_message(host);
         }
         cx.notify();
     }
@@ -1049,7 +1139,7 @@ impl ChatsView {
             state.expanded_runs.insert(id.to_owned());
         }
         for host in state.delegation_hosts() {
-            state.list.remeasure_items(host..host + 1);
+            state.remeasure_message(host);
         }
         cx.notify();
     }

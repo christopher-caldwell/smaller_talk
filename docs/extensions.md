@@ -71,6 +71,7 @@ For the protocol layer use the [panel fixture](local-panel.md#try-it-with-the-te
 | --- | --- |
 | Start with both manifests, open the menu | Both entries appear. No helper starts until selected |
 | Open A, type a short message, add the same selection twice | One inspectable chip. Original message unchanged. No automatic send |
+| Type `abc` in an embedded text field, press Left, Right, Shift-Left, then `x`. Repeat in the chat composer | The arrows leave the byte count unchanged, then the selected letter is replaced to give `abx`. No control characters or edits in the other field |
 | Change selection in A | Existing chip still describes the original item |
 | Close A and open B | A exits. The chip remains. B gets the selected project only |
 | Switch chats, including two on the same project | Old helper closes. Late output is ignored. Previous draft stays in its own chat |

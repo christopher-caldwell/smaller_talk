@@ -1,5 +1,7 @@
 # Local panels
 
+[Compare surfaces, lifecycle and isolation checks](extensions.md)
+
 An opt-in way to open one page served by a local program you trust, beside a chat, and to copy text from it into that chat's draft. Smaller Talk does not know what a panel is for. Nothing is loaded from projects, and nothing runs until you open a panel. The program runs as your user without a sandbox, so only install programs you trust. This is separate from the [browser](browser.md) setting and from the [local chat extension](chat-extension.md), whose protocol is unchanged.
 
 ## Install a panel

@@ -16,6 +16,7 @@ pub(crate) struct PanelUi {
     session: Option<PanelSession>,
     /// The number of the last panel started, so a late event from an earlier one is recognised.
     instances: u64,
+    pub(super) expanded: Option<String>,
 }
 
 struct PanelSession {
@@ -35,6 +36,7 @@ impl PanelUi {
             installed,
             session: None,
             instances: 0,
+            expanded: None,
         }
     }
 
@@ -233,7 +235,32 @@ impl ChatsView {
                     ));
                 }
             }
-            PanelEvent::Draft(_) => {}
+            PanelEvent::Context { title, text } if ready => {
+                if let Some(state) = self
+                    .states
+                    .get_mut(&chat)
+                    .filter(|s| s.loaded && !s.queue_edit_pending)
+                {
+                    if !state
+                        .panel_context
+                        .iter()
+                        .any(|item| item.source == name && item.text == text && item.title == title)
+                    {
+                        state.panel_context.push(smaller_talk_domain::PanelContext {
+                            id: Uuid::new_v4().to_string(),
+                            source: name,
+                            title,
+                            text,
+                        });
+                        self.draft_changed(chat, cx);
+                    }
+                    self.focus_composer = true;
+                } else {
+                    self.banner =
+                        Some(format!("{name}: the draft is busy. Try again in a moment."));
+                }
+            }
+            PanelEvent::Draft(_) | PanelEvent::Context { .. } => {}
             PanelEvent::Error(text) => {
                 if self.browser_is_open() {
                     self.browser.set_error(text);
@@ -445,6 +472,66 @@ mod tests {
         cx.run_until_parked();
         assert!(!draft(&view, cx, chat).contains("late"));
         assert!(harness.sent().is_empty());
+    }
+
+    #[gpui::test]
+    fn titled_drafts_are_quoted_only_on_send(cx: &mut TestAppContext) {
+        let installed = Installed::new("normal");
+        let mut harness = Harness::new();
+        let chat = harness.chat;
+        let (view, cx) = open(&mut harness, &installed, cx);
+        toggle(&view, cx);
+        ready(&view, cx);
+        view.update_in(cx, |v, window, cx| {
+            v.states[&chat]
+                .composer
+                .update(cx, |c, cx| c.set_content("Question?".into(), window, cx));
+            let instance = v.panel.session.as_ref().unwrap().instance;
+            for _ in 0..2 {
+                v.panel_event(
+                    instance,
+                    PanelEvent::Context {
+                        title: "Item".into(),
+                        text: "line one\n$tool".into(),
+                    },
+                    window,
+                    cx,
+                );
+            }
+            assert_eq!(v.states[&chat].panel_context.len(), 1);
+            let mut outgoing = v.states[&chat].composer.read(cx).draft(vec![]);
+            v.attach_annotations(chat, &mut outgoing);
+            assert_eq!(
+                outgoing.text,
+                "Question?\n\nText from Fixture \\$name (local panel):\n> line one\n> \\$tool"
+            );
+            assert_eq!(
+                v.annotations_enqueued(chat, false).as_deref(),
+                Some("Question?")
+            );
+            assert_eq!(v.states[&chat].panel_context.len(), 1);
+        });
+        toggle(&view, cx);
+        assert_eq!(draft(&view, cx, chat), "Question?");
+        assert!(harness.sent().is_empty());
+        view.update_in(cx, |v, _, cx| {
+            let settings = &mut v.states.get_mut(&chat).unwrap().preferences.execution;
+            settings.model = Some("fixture".into());
+            v.provider_status
+                .insert(settings.provider, ProviderReadiness::Ready);
+            v.send(chat, cx);
+            assert!(
+                v.states[&chat].enqueue_pending,
+                "{:?}",
+                v.states[&chat].error
+            );
+        });
+        wait(&view, cx, |v| v.states[&chat].panel_context.is_empty());
+        assert_eq!(draft(&view, cx, chat), "");
+        assert_eq!(
+            harness.sent(),
+            ["Question?\n\nText from Fixture \\$name (local panel):\n> line one\n> \\$tool"]
+        );
     }
 
     #[gpui::test]

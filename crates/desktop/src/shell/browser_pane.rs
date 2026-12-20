@@ -473,13 +473,27 @@ impl ChatsView {
         let Some(state) = self.states.get_mut(&id) else {
             return;
         };
-        if state.annotations.is_empty() {
+        if state.annotations.is_empty() && state.panel_context.is_empty() {
             return;
         }
-        let (text, images) = browser::outgoing(&draft.text, &state.annotations);
+        let mut prompt = draft.text.clone();
+        for item in &state.panel_context {
+            if !prompt.is_empty() {
+                prompt.push_str("\n\n");
+            }
+            let quote =
+                super::extension::quoted_text("Text from", &item.source, "local panel", &item.text);
+            prompt.push_str(quote.trim_end_matches('\n'));
+        }
+        let (text, images) = browser::outgoing(&prompt, &state.annotations);
         state.annotations_sent = Some((
             std::mem::replace(&mut draft.text, text),
-            state.annotations.iter().map(|a| a.mark.clone()).collect(),
+            state
+                .annotations
+                .iter()
+                .map(|a| a.mark.clone())
+                .chain(state.panel_context.iter().map(|item| item.id.clone()))
+                .collect(),
         ));
         draft.attachments.extend(images);
     }
@@ -491,6 +505,7 @@ impl ChatsView {
         let (typed, marks) = state.annotations_sent.take()?;
         if ok {
             state.annotations.retain(|a| !marks.contains(&a.mark));
+            state.panel_context.retain(|item| !marks.contains(&item.id));
             if self.browser.list_open == Some(id) && state.annotations.is_empty() {
                 self.browser.list_open = None;
             }

@@ -331,8 +331,7 @@ impl ChatsView {
             window.viewport_size().height - (self.panes_area.height - size.height).max(px(0.));
         let mut detail = div().flex_1().min_w(px(0.)).min_h(px(0.)).flex().flex_col();
         let pending = self.states[&id].pending.is_some() || self.offers.contains_key(&id);
-        self.select_pending_reply(id, window, cx);
-        let input = self.chat_input(id);
+        let input = self.states[&id].composer.clone();
         if focused && self.focus_composer && self.states[&id].loaded && !self.settings_open {
             if pending && height < px(600.) {
                 self.focus.focus(window, cx);
@@ -480,6 +479,18 @@ impl ChatsView {
                     .px(self.content_inset)
                     .pt_2()
                     .child(player),
+            );
+        }
+        if let Some(question) = self.pending_question(id, window, cx) {
+            detail = detail.child(
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .px(self.content_inset)
+                    .pt_2()
+                    .child(question),
             );
         }
         // Keep a compact composer available for queuing while an approval is pending.

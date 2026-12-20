@@ -39,9 +39,9 @@ impl ChatsView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let state = &self.states[&id];
-        let input = self.chat_input(id);
         let mut composer = div()
             .id("chat-composer")
+            .debug_selector(|| "assistant-composer".into())
             .w_full()
             .max_w(px(800.))
             .min_w(px(0.))
@@ -49,7 +49,7 @@ impl ChatsView {
             .py(px(10.))
             .rounded_xl()
             .border_1()
-            .border_color(if input.focus_handle(cx).is_focused(window) {
+            .border_color(if state.composer.focus_handle(cx).is_focused(window) {
                 gpui::rgba((FOCUS << 8) | 0x88)
             } else {
                 quiet_border()
@@ -58,15 +58,6 @@ impl ChatsView {
             .flex()
             .flex_col()
             .gap(px(6.));
-        if let Some(pending) = self.pending_question(id, cx) {
-            composer = composer.child(pending);
-        }
-        if let Some(ext) = &self.extension
-            && let Some(target) = ext.recipient(id)
-            && let Some(request) = ext.open_questions(id).find(|r| r.id == target)
-        {
-            return self.direct_reply(composer, input, ext, request, cx);
-        }
         let settings = state.preferences.execution.clone();
         let working = state.activity.is_some();
         let settings_locked =

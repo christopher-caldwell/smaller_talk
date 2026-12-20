@@ -7,7 +7,7 @@ use smaller_talk_domain::{ExtensionConnection, ExtensionRequest, RequestKind, Re
 
 const SHOWN: u32 = smaller_talk_domain::MAX_KEPT_REQUESTS as u32;
 
-/// The question in view and the destination of the shared composer must agree.
+/// A pinned question can expand its own editor without changing the chat composer.
 struct QuestionSelection {
     id: String,
     direct: bool,
@@ -18,13 +18,12 @@ pub(crate) struct ExtensionUi {
     pub requests: Vec<ExtensionRequest>,
     pub connection: ExtensionConnection,
     selection: HashMap<Uuid, QuestionSelection>,
-    considered: HashSet<String>,
     pub(super) sending: HashSet<String>,
     /// Refreshes started, and the newest one shown. A slower, older read never replaces a newer.
     requested: u64,
     applied: u64,
     /// Open reply fields by request id. Each keeps its own text.
-    replies: HashMap<String, Entity<Composer>>,
+    pub(super) replies: HashMap<String, Entity<Composer>>,
     pub(super) errors: HashMap<String, String>,
 }
 
@@ -51,7 +50,7 @@ impl ExtensionUi {
             .insert(chat, QuestionSelection { id, direct: false });
     }
 
-    pub(super) fn use_assistant(&mut self, chat: Uuid) {
+    fn collapse_reply(&mut self, chat: Uuid) {
         if let Some(selection) = self.selection.get_mut(&chat) {
             selection.direct = false;
         }
@@ -63,7 +62,6 @@ impl ExtensionUi {
             requests: Vec::new(),
             connection: ExtensionConnection::Starting,
             selection: HashMap::new(),
-            considered: HashSet::new(),
             sending: HashSet::new(),
             requested: 0,
             applied: 0,
@@ -197,9 +195,6 @@ impl ChatsView {
             }
             keep
         });
-        extension
-            .considered
-            .retain(|id| requests.iter().any(|r| &r.id == id));
         // Indices into this snapshot may change for any conversation after pruning.
         let affected: HashSet<_> = extension
             .requests
@@ -250,67 +245,9 @@ impl ChatsView {
         }
     }
 
-    pub(super) fn chat_input(&self, chat: Uuid) -> Entity<Composer> {
-        self.extension
-            .as_ref()
-            .and_then(|e| e.replies.get(e.recipient(chat)?))
-            .cloned()
-            .unwrap_or_else(|| self.states[&chat].composer.clone())
-    }
-
-    pub(super) fn select_pending_reply(
-        &mut self,
-        chat: Uuid,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let state = &self.states[&chat];
-        if !state.loaded || self.active() != Some(chat) {
-            return;
-        }
-        let Some(ext) = self.extension.as_mut() else {
-            return;
-        };
-        let (id, multiple) = {
-            let mut open = ext.open_questions(chat);
-            let Some(first) = open.next() else { return };
-            if ext.considered.contains(&first.id) {
-                return;
-            }
-            (first.id.clone(), open.next().is_some())
-        };
-        ext.considered.insert(id.clone());
-        if multiple
-            || ext.recipient(chat).is_some()
-            || !state.messages.is_empty()
-            || !state.composer.read(cx).text().is_empty()
-            || !state.attachments.is_empty()
-            || !state.annotations.is_empty()
-            || !state.panel_context.is_empty()
-            || state.activity.is_some()
-            || state.enqueue_pending
-            || state.importing
-            || state.queue_edit_pending
-        {
-            return;
-        }
-        let take_focus = state.composer.focus_handle(cx).is_focused(window) || self.focus_composer;
-        self.target_reply(id, take_focus, window, cx);
-    }
-
     pub(crate) fn open_extension_reply(
         &mut self,
         id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.target_reply(id, true, window, cx);
-    }
-
-    fn target_reply(
-        &mut self,
-        id: String,
-        take_focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -329,16 +266,16 @@ impl ChatsView {
                 direct: true,
             },
         );
-        if take_focus {
-            self.popup = None;
-        }
+        self.popup = None;
+        self.focus_composer = false;
         let editor = extension
             .replies
             .entry(id.clone())
             .or_insert_with(|| {
                 let editor = cx.new(Composer::new);
-                editor.update(cx, |editor, _| {
-                    editor.set_placeholder("Type a reply…");
+                editor.update(cx, |editor, cx| {
+                    editor.set_placeholder("Write a direct reply…");
+                    editor.set_max_rows(3, cx);
                     editor.set_font_size(15.);
                 });
                 let submit = id.clone();
@@ -356,9 +293,7 @@ impl ChatsView {
                 editor
             })
             .clone();
-        if take_focus {
-            editor.focus_handle(cx).focus(window, cx);
-        }
+        editor.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
@@ -395,7 +330,7 @@ impl ChatsView {
                 ext.discuss(chat, id.to_string());
             }
             if self.states[&chat].composer.read(cx).text().is_empty() {
-                self.append_quote_to_draft(chat, "Help me decide how to answer this question. Explain the options and trade-offs.", window, cx);
+                self.append_quote_to_draft(chat, "What is this asking me to decide?", window, cx);
             }
             self.states[&chat]
                 .composer
@@ -425,9 +360,6 @@ impl ChatsView {
             return false;
         }
         let composer = state.composer.clone();
-        if let Some(ext) = self.extension.as_mut() {
-            ext.use_assistant(chat);
-        }
         let existing = composer.read(cx).text().to_owned();
         let separator = match existing.as_str() {
             "" => "",
@@ -452,7 +384,7 @@ impl ChatsView {
                 .active()
                 .filter(|chat| extension.recipient(*chat) == Some(id))
             {
-                extension.use_assistant(chat);
+                extension.collapse_reply(chat);
             }
             extension.errors.remove(id);
         }
@@ -548,14 +480,16 @@ mod tests {
             v.states[&chat]
                 .composer
                 .update(cx, |c, cx| c.set_content("my draft".into(), window, cx));
-            assert_eq!(v.chat_input(chat), v.states[&chat].composer);
+            assert_eq!(v.extension.as_ref().unwrap().recipient(chat), None);
             v.open_extension_reply("q2".into(), window, cx);
             let editor = v.extension.as_ref().unwrap().replies["q2"].clone();
-            editor.update(cx, |e, cx| e.set_content("blue".into(), window, cx));
-            assert_eq!(v.chat_input(chat), editor);
+
+            assert_ne!(v.states[&chat].composer, editor);
+            assert_eq!(v.states[&chat].composer.read(cx).text(), "my draft");
             v.send_extension_reply("q1".into(), cx);
-            v.send_extension_reply("q2".into(), cx);
         });
+        cx.simulate_input("blue");
+        cx.simulate_keystrokes("enter");
         wait(&view, cx, |v| {
             v.extension.as_ref().unwrap().replies.is_empty()
         });
@@ -566,7 +500,6 @@ mod tests {
             let state = &v.states[&chat];
             assert_eq!(state.list.item_count(), state.messages.len() + 3);
             assert!(state.extension_rows.last().unwrap().answer);
-            assert_eq!(v.chat_input(chat), state.composer);
             let ext = v.extension.as_ref().unwrap();
             assert_eq!(ext.selected(chat), None);
             assert_eq!(ext.recipient(chat), None);
@@ -714,6 +647,71 @@ mod tests {
     }
 
     #[gpui::test]
+    fn opening_a_question_never_moves_or_retargets_the_assistant(cx: &mut TestAppContext) {
+        let mut harness = Harness::new();
+        let chat = harness.chat;
+        let (view, cx) = open_with_questions(&mut harness, chat, cx);
+        for width in [940., 390.] {
+            cx.simulate_resize(gpui::size(px(width), px(760.)));
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds("assistant-composer").unwrap();
+            super::super::run_blocks::tests::click("question-reply", cx);
+            assert_eq!(cx.debug_bounds("assistant-composer"), Some(bounds));
+            let question = cx.debug_bounds("extension-question").unwrap();
+            assert!(question.bottom() <= bounds.top());
+            assert!(question.contains(&cx.debug_bounds("question-reply").unwrap().center()));
+            view.update_in(cx, |v, window, cx| {
+                let ext = v.extension.as_ref().unwrap();
+                assert_eq!(ext.recipient(chat), Some("q1"));
+                assert!(ext.replies["q1"].focus_handle(cx).is_focused(window));
+            });
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            view.read_with(cx, |v, _| {
+                assert_eq!(v.extension.as_ref().unwrap().recipient(chat), None)
+            });
+        }
+        assert!(harness.sent().is_empty());
+    }
+
+    #[gpui::test]
+    fn sending_from_chat_does_not_submit_the_expanded_reply(cx: &mut TestAppContext) {
+        let mut harness = Harness::new();
+        let chat = harness.chat;
+        let (view, cx) = open_with_questions(&mut harness, chat, cx);
+        view.update_in(cx, |v, window, cx| {
+            let settings = &mut v.states.get_mut(&chat).unwrap().preferences.execution;
+            settings.model = Some("fixture".into());
+            v.provider_status
+                .insert(settings.provider, ProviderReadiness::Ready);
+            v.open_extension_reply("q1".into(), window, cx);
+        });
+        cx.simulate_input("staging");
+        view.update_in(cx, |v, window, cx| {
+            v.states[&chat].composer.focus_handle(cx).focus(window, cx);
+        });
+        cx.simulate_input("What does this mean?");
+        cx.simulate_keystrokes("enter");
+        wait(&view, cx, |v| {
+            !v.states[&chat].enqueue_pending && !harness.sent().is_empty()
+        });
+        assert_eq!(harness.sent(), ["What does this mean?"]);
+        view.read_with(cx, |v, cx| {
+            let ext = v.extension.as_ref().unwrap();
+            assert_eq!(ext.replies["q1"].read(cx).text(), "staging");
+            assert!(ext.sending.is_empty());
+        });
+        let requests = harness
+            .runtime
+            .block_on(harness.services.extension.as_ref().unwrap().requests(50))
+            .unwrap();
+        assert_eq!(
+            requests.iter().find(|q| q.id == "q1").unwrap().state(),
+            RequestState::Open
+        );
+    }
+
+    #[gpui::test]
     fn discuss_attaches_context_and_keeps_the_draft_attachments_and_reply(cx: &mut TestAppContext) {
         let mut harness = Harness::new();
         let chat = harness.chat;
@@ -746,7 +744,6 @@ mod tests {
                     .text
                     .contains("awaiting their decision:\nShip it?")
             );
-            assert_eq!(v.chat_input(chat), state.composer);
             let ext = v.extension.as_ref().unwrap();
             assert_eq!(ext.selected(chat), Some("q1"));
             assert_eq!(ext.recipient(chat), None);

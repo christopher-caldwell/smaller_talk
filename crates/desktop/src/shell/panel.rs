@@ -155,9 +155,6 @@ impl ChatsView {
         else {
             return false;
         };
-        if let Some(ext) = self.extension.as_mut() {
-            ext.use_assistant(chat);
-        }
         if !state
             .panel_context
             .iter()
@@ -478,16 +475,11 @@ impl ChatsView {
         {
             return Err("The conversation is no longer available in this project.");
         }
-        let reply = {
-            let mut open = ext.open_questions(target).filter(|r| {
-                r.thread.as_deref() == key && request.as_ref().is_none_or(|id| id == &r.id)
-            });
-            match (open.next(), open.next()) {
-                (Some(question), None) => Some(question.id.clone()),
-                _ => None,
-            }
-        };
-        if request.is_some() && reply.is_none() {
+        if let Some(id) = &request
+            && !ext
+                .open_questions(target)
+                .any(|r| r.thread.as_deref() == key && &r.id == id)
+        {
             return Err(waiting);
         }
         if self.active() != Some(target)
@@ -511,7 +503,7 @@ impl ChatsView {
             self.open_chat(target, None, cx);
             self.start_panel(manifest, target, project, Some(thread), window, cx);
         }
-        if let Some(id) = reply {
+        if let Some(id) = request {
             self.open_extension_reply(id, window, cx);
         }
         Ok(())

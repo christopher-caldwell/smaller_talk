@@ -40,7 +40,7 @@ Host to program, once, then stdin stays open:
 
 An unpaired program receives only the object above. With [explicit pairing](chat-extension.md#optional-panel-pairing), a panel can also open from an unsaved chat in the connected project. The host adds `threads` (up to 128 recent thread keys in this chat, newest first). For a saved chat it also sends `chat` (ID) and `chat_title` (first 160 characters). No protocol exposes the chat transcript or draft.
 
-After a user asks to visit a conversation, the paired program can emit `{"type":"open_thread","thread":"task-41","request":"q-1"}` after ready. The optional request targets one unanswered question. Without it the host targets a unique open question for this thread. Use `inbox` to access legacy requests. An unknown mapping or stale question cannot redirect input to another chat. By default, on a chat change the host closes this instance and starts a fresh one, adding `selected_thread` to its open message. Reconstruct the selected view from saved state. Opening a conversation never submits a reply.
+After a user asks to visit a conversation, the paired program can emit `{"type":"open_thread","thread":"task-41","request":"q-1"}` after ready. The optional request opens the reply field for one unanswered question. Without it the host navigates to the chat without opening a reply. The assistant composer keeps its destination. Use `inbox` to access legacy requests. An unknown mapping or stale question cannot redirect input to another chat. By default, on a chat change the host closes this instance and starts a fresh one, adding `selected_thread` to its open message. Reconstruct the selected view from saved state. Opening a conversation never submits a reply.
 
 ### Keep a paired panel open across chats
 

@@ -57,7 +57,7 @@ App to program:
 - If the program is down, the reply stays saved and is sent when it reconnects. Answers are repeated on every (re)connection (an answer saved just as the program connects may arrive twice) and whenever the program asks the same question again, until acknowledged, so the program must treat an `answer` for an id it already handled as a duplicate and acknowledge it again.
 - Everything is scoped to the configured `id` and `chat`: request ids only need to be unique within that pair. If you change either one, earlier requests stay with their old pair (an id sent again under the new pair is a new request) and are not shown, answered or acknowledged from the new one.
 - Send each request as often as you like. A request id already stored is not shown again. After a relaunch, send unresolved questions again: they keep their place and any saved answer.
-- Limits: 100 unanswered questions; the newest 500 requests are kept (older events and resolved questions are dropped, so a very old id sent again would show again); the last 50 are shown, plus every question not yet acknowledged, however many newer events there are. Invalid lines and acknowledgments of unknown or unanswered requests count toward the 20-line limit.
+- Limits: 100 unanswered questions; the newest 500 requests are kept (older events and resolved questions are dropped, so a very old id sent again would show again); the chat shows the latest request and all unacknowledged questions first. History expands the most recent 50 plus any older unacknowledged questions. Invalid lines and acknowledgments of unknown or unanswered requests count toward the 20-line limit.
 
 ## Try it with the test fixture
 

@@ -13,6 +13,7 @@ pub(crate) struct ExtensionUi {
     pub service: Arc<ExtensionService>,
     pub requests: Vec<ExtensionRequest>,
     pub connection: ExtensionConnection,
+    history: bool,
     /// Refreshes started, and the newest one shown. A slower, older read never replaces a newer.
     requested: u64,
     applied: u64,
@@ -27,6 +28,7 @@ impl ExtensionUi {
             service,
             requests: Vec::new(),
             connection: ExtensionConnection::Starting,
+            history: false,
             requested: 0,
             applied: 0,
             replies: HashMap::new(),
@@ -234,7 +236,27 @@ impl ChatsView {
             )),
         };
         let mut cards = Vec::new();
-        for request in extension.requests.clone() {
+        // A fresh panel starts at the top. Keep questions actionable even after a
+        // burst of updates, without making old events take over the chat.
+        let mut visible: Vec<_> = extension
+            .requests
+            .iter()
+            .rev()
+            .enumerate()
+            .filter(|(index, request)| {
+                extension.history || *index == 0 || unresolved(request.state())
+            })
+            .map(|(_, request)| request)
+            .collect();
+        visible.sort_by_key(|r| !unresolved(r.state()));
+        let hidden = extension.requests.len() - visible.len();
+        let show_toggle = extension.history || hidden > 0;
+        let toggle = if extension.history {
+            "Hide history".to_owned()
+        } else {
+            format!("History ({hidden})")
+        };
+        for request in visible {
             let state = request.state();
             let reply = extension.replies.get(&request.id).cloned();
             let error = extension.errors.get(&request.id).cloned();
@@ -264,6 +286,7 @@ impl ChatsView {
                 .line_height(px(20.))
                 .child(
                     row()
+                        .flex_wrap()
                         .child(
                             div()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -292,6 +315,7 @@ impl ChatsView {
                         let open = id.clone();
                         card.child(
                             row()
+                                .flex_wrap()
                                 .child(
                                     compact_button(element_id("extension-reply", &id), "Reply")
                                         .aria_label(format!("Reply to {}", request.author))
@@ -307,6 +331,7 @@ impl ChatsView {
                         let cancel = id.clone();
                         card.child(
                             row()
+                                .flex_wrap()
                                 .child(
                                     div()
                                         .flex_1()
@@ -340,20 +365,45 @@ impl ChatsView {
         }
         Some(
             div()
-                .id("extension-requests")
-                .flex_shrink_0()
                 .w_full()
-                .max_h(px(240.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .children(
-                    offline.map(|why| div().px_3().py_1().text_size(px(12.)).child(muted(why))),
+                .flex_shrink_0()
+                .when(show_toggle, |section| {
+                    section.child(compact_button("extension-history", toggle).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(ext) = this.extension.as_mut() {
+                                ext.history = !ext.history;
+                                cx.notify();
+                            }
+                        }),
+                    ))
+                })
+                .child(
+                    div()
+                        .id(if extension.history {
+                            "extension-history-list"
+                        } else {
+                            "extension-latest"
+                        })
+                        .flex_shrink_0()
+                        .w_full()
+                        .max_h(px(240.))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .children(
+                            offline.map(|why| {
+                                div().px_3().py_1().text_size(px(12.)).child(muted(why))
+                            }),
+                        )
+                        .children(cards),
                 )
-                .children(cards)
                 .into_any_element(),
         )
     }
+}
+
+fn unresolved(state: RequestState) -> bool {
+    matches!(state, RequestState::Open | RequestState::Answered)
 }
 
 /// A plain-text quote with its author, every line prefixed so it reads as quoted material and can

@@ -1,5 +1,7 @@
 # Local chat extension
 
+[Compare surfaces, lifecycle and isolation checks](extensions.md)
+
 An opt-in way for one local program you trust to send plain-text updates and questions to one chat, and to receive your typed answers. It is off unless the file below exists. Nothing is loaded from projects, the protocol uses local pipes, and it exposes only targeted answers to the program. The executable runs as your user without a sandbox. It can access local files and the network independently, so only configure trusted programs.
 
 ## Turn it on

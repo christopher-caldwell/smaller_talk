@@ -6,8 +6,8 @@
 //! knows nothing about what a panel does. It trusts only the program's validated stdout: the page
 //! has no way to reach the host. An explicitly paired program may also open a known thread.
 //!
-//! One panel at a time, bound to the chat that was focused when it was opened and to one
-//! `instance`. Events from any other instance, or that arrive after the chat changed, are ignored.
+//! One panel instance at a time. Paired panels can opt into project scope.
+//! Drafts and thread navigation must match both the instance and current focus.
 use super::*;
 use smaller_talk_infrastructure::{PanelConversation, PanelEvent, PanelManifest, PanelProcess};
 
@@ -25,6 +25,8 @@ struct PanelSession {
     name: String,
     chat: Uuid,
     process: PanelProcess,
+    focus: Option<u64>,
+    waiting: Option<String>,
     /// The page has been shown. Drafts are refused before that.
     ready: bool,
     _events: gpui::Task<()>,
@@ -76,12 +78,52 @@ impl ChatsView {
         self.panel.session.as_ref().map(|s| s.name.clone())
     }
 
-    /// Whether the focused chat is no longer the panel's chat.
-    pub(super) fn panel_chat_changed(&self) -> bool {
-        self.panel
-            .session
-            .as_ref()
-            .is_some_and(|s| self.active() != Some(s.chat))
+    /// Rebind an opted-in panel only within its original paired project. Invalidate
+    /// queued commands before exposing the new conversation to the helper.
+    pub(super) fn panel_chat_changed(&mut self) -> bool {
+        let Some(s) = self.panel.session.as_ref() else {
+            return false;
+        };
+        if self.active() == Some(s.chat) {
+            return false;
+        }
+        let Some(focus) = s.focus else { return true };
+        let Ok((chat, _)) = self.panel_target(&s.id) else {
+            return true;
+        };
+        let Some(context) = self.panel_conversation(&s.id, chat, None) else {
+            return true;
+        };
+        let s = self.panel.session.as_mut().unwrap();
+        s.chat = chat;
+        s.waiting = None;
+        s.focus = Some(focus + 1);
+        s.process.focus_changed(focus + 1, context.chat);
+        self.browser.clear_error();
+        false
+    }
+
+    pub(super) fn open_waiting_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = &self.panel.session else { return };
+        if self.active() != Some(s.chat) {
+            return;
+        }
+        let Some(thread) = s.waiting.clone() else {
+            return;
+        };
+        let Some(ext) = &self.extension else { return };
+        if !ext
+            .requests
+            .iter()
+            .any(|r| r.thread.as_ref() == Some(&thread) && self.metadata.contains_key(&r.chat))
+        {
+            return;
+        }
+        let id = s.id.clone();
+        self.panel.session.as_mut().unwrap().waiting = None;
+        if let Err(reason) = self.open_panel_thread(&id, thread, None, window, cx) {
+            self.browser.set_error(reason.into());
+        }
     }
 
     /// Ask the running panel's program to finish and forget it. True if there was one.
@@ -180,10 +222,15 @@ impl ChatsView {
             .active()
             .filter(|chat| (!self.is_new_chat(*chat) || self.paired_panel(panel)) && self.states.contains_key(chat))
             .ok_or("Open an existing project chat to use a panel. A new chat is saved after its first message.")?;
-        let project = self.states[&chat]
-            .preferences
-            .project_id
-            .as_deref()
+        let state = &self.states[&chat];
+        let project_id = if state.loaded || self.is_new_chat(chat) {
+            state.preferences.project_id.as_deref()
+        } else {
+            self.metadata
+                .get(&chat)
+                .and_then(|m| m.project_id.as_deref())
+        };
+        let project = project_id
             .and_then(|id| self.projects.iter().find(|p| p.id.to_string() == id))
             .ok_or("A panel needs a chat that belongs to a project.")?;
         if self.paired_panel(panel) {
@@ -275,6 +322,8 @@ impl ChatsView {
             name: manifest.name,
             chat,
             process,
+            focus: None,
+            waiting: None,
             ready: false,
             _events: events,
         });
@@ -289,6 +338,10 @@ impl ChatsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.panel_chat_changed() {
+            self.close_panel(window, cx, None);
+            return;
+        }
         let Some(session) = self
             .panel
             .session
@@ -302,29 +355,47 @@ impl ChatsView {
             self.close_panel(window, cx, None);
             return;
         }
+        let workspace =
+            matches!(event, PanelEvent::WorkspaceReady(_)) && self.paired_panel(&session.id);
         match event {
-            PanelEvent::Ready(url) if !ready => match self.show_panel_page(&url, window, cx) {
-                Ok(()) => {
-                    if let Some(session) = &mut self.panel.session {
-                        session.ready = true;
+            PanelEvent::Ready(url) | PanelEvent::WorkspaceReady(url) if !ready => {
+                match self.show_panel_page(&url, window, cx) {
+                    Ok(()) => {
+                        if let Some(session) = &mut self.panel.session {
+                            session.ready = true;
+                            session.focus = workspace.then_some(0);
+                        }
+                    }
+                    Err(why) => {
+                        self.close_panel(window, cx, Some(format!("Could not open {name}: {why}")))
                     }
                 }
-                Err(why) => {
-                    self.close_panel(window, cx, Some(format!("Could not open {name}: {why}")))
+            }
+            PanelEvent::Ready(_) | PanelEvent::WorkspaceReady(_) => {}
+            PanelEvent::OpenThread {
+                thread,
+                request,
+                focus,
+            } => {
+                if focus != session.focus {
+                    return;
                 }
-            },
-            PanelEvent::Ready(_) => {}
-            PanelEvent::OpenThread { thread, request } => {
                 if !ready || !self.paired_panel(&session.id) {
                     return;
                 }
                 let id = session.id.clone();
                 self.browser.clear_error();
+                if focus.is_some() && request.is_none() && thread != "inbox" {
+                    self.panel.session.as_mut().unwrap().waiting = Some(thread);
+                    self.open_waiting_thread(window, cx);
+                    return;
+                }
+                self.panel.session.as_mut().unwrap().waiting = None;
                 if let Err(reason) = self.open_panel_thread(&id, thread, request, window, cx) {
                     self.browser.set_error(reason.into());
                 }
             }
-            PanelEvent::Draft(text) if ready => {
+            PanelEvent::Draft(text) if ready && session.focus.is_none() => {
                 let quote = super::extension::quoted_text("Text from", &name, "local panel", &text);
                 if !self.append_quote_to_draft(chat, &quote, window, cx) {
                     self.banner = Some(format!(
@@ -332,10 +403,25 @@ impl ChatsView {
                     ));
                 }
             }
-            PanelEvent::Context { title, text } if ready => {
+            PanelEvent::Context {
+                title,
+                text,
+                focus,
+                prompt,
+            } if ready => {
+                if session.focus != focus {
+                    self.browser.set_error(
+                        "The active chat changed. Attach again in the intended chat.".into(),
+                    );
+                    return;
+                }
                 if !self.attach_draft_context(chat, name.clone(), title, text, cx) {
                     self.banner =
                         Some(format!("{name}: the draft is busy. Try again in a moment."));
+                } else if let Some(prompt) = prompt
+                    && self.states[&chat].composer.read(cx).text().is_empty()
+                {
+                    self.append_quote_to_draft(chat, &prompt, window, cx);
                 }
             }
             PanelEvent::Draft(_) | PanelEvent::Context { .. } => {}
@@ -404,7 +490,16 @@ impl ChatsView {
         if request.is_some() && reply.is_none() {
             return Err(waiting);
         }
-        if self.active() != Some(target) {
+        if self.active() != Some(target)
+            && self
+                .panel
+                .session
+                .as_ref()
+                .is_some_and(|s| s.focus.is_some())
+        {
+            self.open_chat(target, None, cx);
+            self.panel_chat_changed();
+        } else if self.active() != Some(target) {
             let manifest = self
                 .panel
                 .installed
@@ -625,6 +720,7 @@ mod tests {
                 v.panel_event(
                     instance,
                     PanelEvent::OpenThread {
+                        focus: None,
                         thread: key.into(),
                         request: Some(id.into()),
                     },
@@ -653,6 +749,31 @@ mod tests {
                     .unwrap()
                     .threads,
                 ["a"]
+            );
+        });
+        view.update(cx, |v, cx| {
+            v.panel.session.as_mut().unwrap().focus = Some(0);
+            v.open_chat(bound, None, cx);
+            assert!(!v.panel_chat_changed());
+            let session = v.panel.session.as_ref().unwrap();
+            assert_eq!(session.chat, bound);
+            assert_eq!(session.focus, Some(1));
+        });
+        view.update_in(cx, |v, window, cx| {
+            let instance = v.panel.session.as_ref().unwrap().instance;
+            let draft = |focus| PanelEvent::Context {
+                focus: Some(focus),
+                prompt: Some("Explain this change".into()),
+                title: "Change".into(),
+                text: "New text".into(),
+            };
+            v.panel_event(instance, draft(0), window, cx);
+            assert!(v.states[&bound].panel_context.is_empty());
+            v.panel_event(instance, draft(1), window, cx);
+            assert_eq!(v.states[&bound].panel_context.len(), 1);
+            assert_eq!(
+                v.states[&bound].composer.read(cx).text(),
+                "Explain this change"
             );
         });
         toggle(&view, cx);
@@ -753,6 +874,8 @@ mod tests {
                 v.panel_event(
                     instance,
                     PanelEvent::Context {
+                        focus: None,
+                        prompt: None,
                         title: "Item".into(),
                         text: "line one\n$tool".into(),
                     },

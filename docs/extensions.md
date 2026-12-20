@@ -18,7 +18,7 @@ An application may benefit from both protocols. Today they are installed separat
 | --- | --- | --- |
 | Titled panel draft | Compact chip. Click to inspect or × to remove. Stored with the draft. Identical source, title and text collapse to one chip | No host reply or chat history |
 | Untitled panel draft | Attributed text appended as one undoable edit | No host reply |
-| Discuss with model on an open question | Removable question attachment. Preserves any unsent direct reply | No answer |
+| Ask my assistant on an open question | Removable question attachment. Preserves any unsent direct reply | No answer |
 | Send in the composer | Normal chat delivery includes the selected context. Titled snapshots become attributed plain text on enqueue | No targeted extension answer |
 | Reply on a question | The composer targets that request and preserves the normal draft | An `answer` for one question. May be redelivered until `ack` |
 
@@ -28,14 +28,15 @@ A title is a display hint. Include enough identity and evidence in the text itse
 
 ```text
 Panel        open on user gesture → start helper → ready → selection → draft
-             close / change chat / quit → close stdin → helper exits
+             project scope → same-project chat change → focus update
+             close / leave scope / quit → close stdin → helper exits
 
 Chat         start with app → hello → request → persist card
              explicit reply → persist answer → deliver → ack
              disconnect before ack → reconnect → repeat the same answer
 ```
 
-**Panel.** Install a manifest in the user's data folder, never by automatic discovery in a project. Up to 32 manifests are read on startup. Only one panel or ordinary browser can occupy the pane. A project folder is required. Unpaired panels also require a saved chat. Close the current pane before choosing the next. The helper has ten seconds to report ready. Bind output to the focused chat and the exact open instance. Discard late events from a closed or replaced process. A reopened panel must reconstruct its view. It has no right to earlier drafts.
+**Panel.** Install a manifest in the user's data folder, never by automatic discovery in a project. Up to 32 manifests are read on startup. Only one panel or ordinary browser can occupy the pane. A project folder is required. Unpaired panels also require a saved chat. Close the current pane before choosing the next. The helper has ten seconds to report ready. Bind output to the focused chat and the exact open instance. A paired panel can [opt into project scope](local-panel.md#keep-a-paired-panel-open-across-chats) to keep its view while changing conversations. Discard late events from a closed or replaced process. A reopened panel must reconstruct its view. It has no right to earlier drafts.
 
 **Chat.** The host supplies the configured extension and chat identity to storage. Request IDs are scoped to that pair. Replaying an ID should represent the same logical request. Do not recycle one for a different question. Store authoritative results outside the delivery process and acknowledge duplicates safely. An acknowledgment confirms receipt according to the program's contract. It does not establish completion of a background job.
 

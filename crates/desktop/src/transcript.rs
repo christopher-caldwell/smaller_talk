@@ -443,44 +443,50 @@ impl ChatsView {
                 body = body.child(muted("Waiting for delivery"));
             }
         } else {
-            body = body
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child(req.author.clone()),
-                )
-                .child(div().text_size(px(15.)).line_height(px(24.)).child(content));
+            let source = self
+                .extension
+                .as_ref()
+                .and_then(|e| e.service.panel())
+                .and_then(|id| self.panel.installed().iter().find(|p| p.id == id))
+                .map(|p| p.name.as_str())
+                .unwrap_or("Extension");
+            let label = match req.author.split_once(" · ") {
+                Some((prefix, rest))
+                    if source == prefix || source.starts_with(&format!("{prefix} ")) =>
+                {
+                    format!("{source} · {rest}")
+                }
+                _ if req.author == source => req.author.clone(),
+                _ => format!("{source} · {}", req.author),
+            };
+            body = body.child(
+                div()
+                    .w_full()
+                    .border_l_2()
+                    .border_color(rgb(ACCENT))
+                    .pl_3()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(rgb(ACCENT)).child(label))
+                    .child(div().text_size(px(15.)).line_height(px(24.)).child(content)),
+            );
             if req.state() == RequestState::Open {
                 let target = req.id.clone();
-                let discuss = req.id.clone();
-                let active = self
-                    .extension
-                    .as_ref()
-                    .and_then(|e| e.recipients.get(&chat))
-                    == Some(&req.id);
-                body = body.child(
-                    row()
-                        .gap_1()
-                        .when(!active, |r| {
-                            r.child(
-                                compact_button(element_id("reply", &req.id), "Reply")
-                                    .aria_label(format!("Reply to {}", req.author))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_extension_reply(target.clone(), window, cx)
-                                    })),
-                            )
-                        })
-                        .child(
-                            compact_button(element_id("discuss", &req.id), "Discuss with model")
-                                .tooltip(hint(
-                                    "Quote this question in your model draft without answering it",
-                                ))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.add_extension_question_to_draft(chat, &discuss, window, cx)
-                                })),
-                        ),
-                );
+                if self.extension.as_ref().is_some_and(|ext| {
+                    ext.requests
+                        .iter()
+                        .filter(|r| r.chat == chat && r.state() == RequestState::Open)
+                        .count()
+                        > 1
+                }) {
+                    body = body.child(
+                        compact_button(element_id("reply", &req.id), "Reply to this question")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_extension_reply(target.clone(), window, cx)
+                            })),
+                    );
+                }
             }
         }
         div()

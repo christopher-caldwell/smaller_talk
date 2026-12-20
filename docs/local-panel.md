@@ -26,7 +26,7 @@ Open the **Pane layout** menu (the panes button at the top of a chat). Each inst
 - One panel at a time. If the ordinary browser is open, or another panel is, you are told to close it first; nothing is replaced.
 - The pane appears when the program reports its page. If it has not within 10 seconds, it is closed with a message.
 - The pane has back, forward, reload and close. It has no address bar and no annotation button, and you can close it from the Pane layout menu.
-- It is closed, and its program told to exit, when you close the pane, change the focused chat or pane, the program ends, or the app quits. A panel never moves to another chat.
+- It is closed, and its program told to exit, when you close the pane, change the focused chat or pane, the program ends, or the app quits. Paired programs can opt into the same-project exception below.
 
 ## Program interface
 
@@ -40,7 +40,15 @@ Host to program, once, then stdin stays open:
 
 An unpaired program receives only the object above. With [explicit pairing](chat-extension.md#optional-panel-pairing), a panel can also open from an unsaved chat in the connected project. The host adds `threads` (up to 128 recent thread keys in this chat, newest first). For a saved chat it also sends `chat` (ID) and `chat_title` (first 160 characters). No protocol exposes the chat transcript or draft.
 
-After a user asks to visit a conversation, the paired program can emit `{"type":"open_thread","thread":"task-41","request":"q-1"}` after ready. The optional request targets one unanswered question. Without it the host targets a unique open question for this thread. Use `inbox` to access legacy requests. An unknown mapping or stale question cannot redirect input to another chat. On a chat change the host closes this instance and starts a fresh one, adding `selected_thread` to its open message. Reconstruct the selected view from saved state. Opening a conversation never submits a reply.
+After a user asks to visit a conversation, the paired program can emit `{"type":"open_thread","thread":"task-41","request":"q-1"}` after ready. The optional request targets one unanswered question. Without it the host targets a unique open question for this thread. Use `inbox` to access legacy requests. An unknown mapping or stale question cannot redirect input to another chat. By default, on a chat change the host closes this instance and starts a fresh one, adding `selected_thread` to its open message. Reconstruct the selected view from saved state. Opening a conversation never submits a reply.
+
+### Keep a paired panel open across chats
+
+When a paired open includes `"focus":0`, the program may include `"scope":"project"` in its ready message. The webview stays mounted as the user changes conversations within the bound project. Leaving the project closes it. For each change the host sends a newer focus number on stdin, for example `{"type":"focus","focus":1,"chat":"…","chat_title":"…"}`. Unsaved chats omit both chat fields. Only the latest focus matters and intermediate updates may be skipped.
+
+Echo the focus captured at the user's click on every titled draft and open_thread message. The host ignores stale destinations. For a newly created thread, an open_thread without a request can wait for the first matching extension event. Changing chat cancels that pending navigation. An extension cannot open arbitrary chat IDs.
+
+A titled draft can include an optional `prompt` of up to 400 UTF-8 bytes on one line, with no leading slash or dollar signs. It seeds an empty assistant composer. The existing draft wins if occupied. Attaching context never sends a message. The host owns placement, including the persistent question and reply controls above the composer.
 
 Program to host (unknown fields are ignored; flush after each line):
 

@@ -13,6 +13,7 @@ pub(crate) struct ExtensionUi {
     pub connection: ExtensionConnection,
     pub(crate) recipients: HashMap<Uuid, String>,
     considered: HashSet<String>,
+    pub(super) pinned: HashMap<Uuid, String>,
     pub(super) sending: HashSet<String>,
     /// Refreshes started, and the newest one shown. A slower, older read never replaces a newer.
     requested: u64,
@@ -30,6 +31,7 @@ impl ExtensionUi {
             connection: ExtensionConnection::Starting,
             recipients: HashMap::new(),
             considered: HashSet::new(),
+            pinned: HashMap::new(),
             sending: HashSet::new(),
             requested: 0,
             applied: 0,
@@ -171,6 +173,11 @@ impl ChatsView {
             .chain(&requests)
             .map(|r| r.chat)
             .collect();
+        extension.pinned.retain(|chat, id| {
+            requests
+                .iter()
+                .any(|r| r.chat == *chat && r.id == *id && r.state() == RequestState::Open)
+        });
         extension.requests = requests;
         for chat in affected {
             if let Some(state) = self.states.get_mut(&chat) {
@@ -289,6 +296,7 @@ impl ChatsView {
         {
             return;
         }
+        extension.pinned.insert(chat, id.clone());
         extension.recipients.insert(chat, id.clone());
         if take_focus {
             self.popup = None;
@@ -346,13 +354,18 @@ impl ChatsView {
         {
             return;
         }
-        if self.attach_draft_context(
-            chat,
-            request.author.clone(),
-            "Question".into(),
-            request.text.clone(),
-            cx,
-        ) {
+        let author = request.author.clone();
+        let context = format!(
+            "Question from {author} to the user, awaiting their decision:\n{}",
+            request.text
+        );
+        if self.attach_draft_context(chat, author, "Pending question".into(), context, cx) {
+            if let Some(ext) = &mut self.extension {
+                ext.pinned.insert(chat, id.to_string());
+            }
+            if self.states[&chat].composer.read(cx).text().is_empty() {
+                self.append_quote_to_draft(chat, "Help me decide how to answer this question. Explain the options and trade-offs.", window, cx);
+            }
             self.states[&chat]
                 .composer
                 .focus_handle(cx)
@@ -691,7 +704,11 @@ mod tests {
         view.read_with(cx, |v, cx| {
             let state = &v.states[&chat];
             assert_eq!(state.panel_context.len(), 1);
-            assert!(state.panel_context[0].text.starts_with("Ship it?"));
+            assert!(
+                state.panel_context[0]
+                    .text
+                    .contains("awaiting their decision:\nShip it?")
+            );
             assert_eq!(v.chat_input(chat), state.composer);
             assert_eq!(state.attachments, [attachment]);
             let editor = v.extension.as_ref().unwrap().replies["q1"].clone();

@@ -3111,6 +3111,7 @@ impl Render for ChatsView {
         } else {
             (review, None)
         };
+        self.open_waiting_thread(window, cx);
         self.sync_browser(
             navigation_overlay.is_some() || review_overlay.is_some() || self.lightbox.is_some(),
             window,

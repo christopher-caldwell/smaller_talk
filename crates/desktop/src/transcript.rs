@@ -473,13 +473,11 @@ impl ChatsView {
             );
             if req.state() == RequestState::Open {
                 let target = req.id.clone();
-                if self.extension.as_ref().is_some_and(|ext| {
-                    ext.requests
-                        .iter()
-                        .filter(|r| r.chat == chat && r.state() == RequestState::Open)
-                        .count()
-                        > 1
-                }) {
+                if self
+                    .extension
+                    .as_ref()
+                    .is_some_and(|ext| ext.open_questions(chat).nth(1).is_some())
+                {
                     body = body.child(
                         compact_button(element_id("reply", &req.id), "Reply to this question")
                             .on_click(cx.listener(move |this, _, window, cx| {

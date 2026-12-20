@@ -7,13 +7,18 @@ use smaller_talk_domain::{ExtensionConnection, ExtensionRequest, RequestKind, Re
 
 const SHOWN: u32 = smaller_talk_domain::MAX_KEPT_REQUESTS as u32;
 
+/// The question in view and the destination of the shared composer must agree.
+struct QuestionSelection {
+    id: String,
+    direct: bool,
+}
+
 pub(crate) struct ExtensionUi {
     pub service: Arc<ExtensionService>,
     pub requests: Vec<ExtensionRequest>,
     pub connection: ExtensionConnection,
-    pub(crate) recipients: HashMap<Uuid, String>,
+    selection: HashMap<Uuid, QuestionSelection>,
     considered: HashSet<String>,
-    pub(super) pinned: HashMap<Uuid, String>,
     pub(super) sending: HashSet<String>,
     /// Refreshes started, and the newest one shown. A slower, older read never replaces a newer.
     requested: u64,
@@ -24,14 +29,41 @@ pub(crate) struct ExtensionUi {
 }
 
 impl ExtensionUi {
+    pub(crate) fn open_questions(&self, chat: Uuid) -> impl Iterator<Item = &ExtensionRequest> {
+        self.requests
+            .iter()
+            .filter(move |r| r.chat == chat && r.state() == RequestState::Open)
+    }
+
+    pub(super) fn selected(&self, chat: Uuid) -> Option<&str> {
+        self.selection.get(&chat).map(|s| s.id.as_str())
+    }
+
+    pub(super) fn recipient(&self, chat: Uuid) -> Option<&str> {
+        self.selection
+            .get(&chat)
+            .filter(|s| s.direct)
+            .map(|s| s.id.as_str())
+    }
+
+    pub(super) fn discuss(&mut self, chat: Uuid, id: String) {
+        self.selection
+            .insert(chat, QuestionSelection { id, direct: false });
+    }
+
+    pub(super) fn use_assistant(&mut self, chat: Uuid) {
+        if let Some(selection) = self.selection.get_mut(&chat) {
+            selection.direct = false;
+        }
+    }
+
     pub fn new(service: Arc<ExtensionService>) -> Self {
         Self {
             service,
             requests: Vec::new(),
             connection: ExtensionConnection::Starting,
-            recipients: HashMap::new(),
+            selection: HashMap::new(),
             considered: HashSet::new(),
-            pinned: HashMap::new(),
             sending: HashSet::new(),
             requested: 0,
             applied: 0,
@@ -156,9 +188,11 @@ impl ChatsView {
                 .any(|r| &r.id == id && r.state() == RequestState::Open)
         });
         let active = self.panes.active();
-        extension.recipients.retain(|chat, id| {
-            let keep = extension.replies.contains_key(id);
-            if !keep && Some(*chat) == active {
+        extension.selection.retain(|chat, selection| {
+            let keep = requests.iter().any(|r| {
+                r.chat == *chat && r.id == selection.id && r.state() == RequestState::Open
+            });
+            if !keep && selection.direct && Some(*chat) == active {
                 self.focus_composer = true;
             }
             keep
@@ -173,11 +207,6 @@ impl ChatsView {
             .chain(&requests)
             .map(|r| r.chat)
             .collect();
-        extension.pinned.retain(|chat, id| {
-            requests
-                .iter()
-                .any(|r| r.chat == *chat && r.id == *id && r.state() == RequestState::Open)
-        });
         extension.requests = requests;
         for chat in affected {
             if let Some(state) = self.states.get_mut(&chat) {
@@ -201,11 +230,13 @@ impl ChatsView {
                 if self
                     .panes
                     .active()
-                    .is_some_and(|chat| extension.recipients.get(&chat) == Some(&id))
+                    .is_some_and(|chat| extension.recipient(chat) == Some(id.as_str()))
                 {
                     self.focus_composer = true;
                 }
-                extension.recipients.retain(|_, recipient| recipient != &id);
+                extension
+                    .selection
+                    .retain(|_, selection| selection.id != id);
                 extension.replies.remove(&id);
                 extension.errors.remove(&id);
             }
@@ -222,7 +253,7 @@ impl ChatsView {
     pub(super) fn chat_input(&self, chat: Uuid) -> Entity<Composer> {
         self.extension
             .as_ref()
-            .and_then(|e| e.replies.get(e.recipients.get(&chat)?))
+            .and_then(|e| e.replies.get(e.recipient(chat)?))
             .cloned()
             .unwrap_or_else(|| self.states[&chat].composer.clone())
     }
@@ -240,17 +271,17 @@ impl ChatsView {
         let Some(ext) = self.extension.as_mut() else {
             return;
         };
-        let mut open = ext
-            .requests
-            .iter()
-            .filter(|r| r.chat == chat && r.state() == RequestState::Open);
-        let Some(first) = open.next() else { return };
-        if ext.considered.contains(&first.id) {
-            return;
-        }
-        ext.considered.insert(first.id.clone());
-        if open.next().is_some()
-            || ext.recipients.contains_key(&chat)
+        let (id, multiple) = {
+            let mut open = ext.open_questions(chat);
+            let Some(first) = open.next() else { return };
+            if ext.considered.contains(&first.id) {
+                return;
+            }
+            (first.id.clone(), open.next().is_some())
+        };
+        ext.considered.insert(id.clone());
+        if multiple
+            || ext.recipient(chat).is_some()
             || !state.messages.is_empty()
             || !state.composer.read(cx).text().is_empty()
             || !state.attachments.is_empty()
@@ -263,7 +294,6 @@ impl ChatsView {
         {
             return;
         }
-        let id = first.id.clone();
         let take_focus = state.composer.focus_handle(cx).is_focused(window) || self.focus_composer;
         self.target_reply(id, take_focus, window, cx);
     }
@@ -289,15 +319,16 @@ impl ChatsView {
             return;
         };
         let Some(chat) = active else { return };
-        if !extension
-            .requests
-            .iter()
-            .any(|r| r.chat == chat && r.id == id && r.state() == RequestState::Open)
-        {
+        if !extension.open_questions(chat).any(|r| r.id == id) {
             return;
         }
-        extension.pinned.insert(chat, id.clone());
-        extension.recipients.insert(chat, id.clone());
+        extension.selection.insert(
+            chat,
+            QuestionSelection {
+                id: id.clone(),
+                direct: true,
+            },
+        );
         if take_focus {
             self.popup = None;
         }
@@ -361,7 +392,7 @@ impl ChatsView {
         );
         if self.attach_draft_context(chat, author, "Pending question".into(), context, cx) {
             if let Some(ext) = &mut self.extension {
-                ext.pinned.insert(chat, id.to_string());
+                ext.discuss(chat, id.to_string());
             }
             if self.states[&chat].composer.read(cx).text().is_empty() {
                 self.append_quote_to_draft(chat, "Help me decide how to answer this question. Explain the options and trade-offs.", window, cx);
@@ -395,7 +426,7 @@ impl ChatsView {
         }
         let composer = state.composer.clone();
         if let Some(ext) = self.extension.as_mut() {
-            ext.recipients.remove(&chat);
+            ext.use_assistant(chat);
         }
         let existing = composer.read(cx).text().to_owned();
         let separator = match existing.as_str() {
@@ -416,7 +447,13 @@ impl ChatsView {
 
     pub(super) fn close_extension_reply(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(extension) = &mut self.extension {
-            extension.recipients.retain(|_, recipient| recipient != id);
+            if let Some(chat) = self
+                .panes
+                .active()
+                .filter(|chat| extension.recipient(*chat) == Some(id))
+            {
+                extension.use_assistant(chat);
+            }
             extension.errors.remove(id);
         }
         self.focus_composer = true;
@@ -433,12 +470,9 @@ impl ChatsView {
             return;
         };
         let text = editor.read(cx).content();
-        if extension.recipients.get(&chat) != Some(&id)
+        if extension.recipient(chat) != Some(id.as_str())
             || text.trim().is_empty()
-            || !extension
-                .requests
-                .iter()
-                .any(|r| r.chat == chat && r.id == id && r.state() == RequestState::Open)
+            || !extension.open_questions(chat).any(|r| r.id == id)
             || !extension.sending.insert(id.clone())
         {
             return;
@@ -533,6 +567,9 @@ mod tests {
             assert_eq!(state.list.item_count(), state.messages.len() + 3);
             assert!(state.extension_rows.last().unwrap().answer);
             assert_eq!(v.chat_input(chat), state.composer);
+            let ext = v.extension.as_ref().unwrap();
+            assert_eq!(ext.selected(chat), None);
+            assert_eq!(ext.recipient(chat), None);
         });
         let states: Vec<_> = harness
             .runtime
@@ -710,6 +747,9 @@ mod tests {
                     .contains("awaiting their decision:\nShip it?")
             );
             assert_eq!(v.chat_input(chat), state.composer);
+            let ext = v.extension.as_ref().unwrap();
+            assert_eq!(ext.selected(chat), Some("q1"));
+            assert_eq!(ext.recipient(chat), None);
             assert_eq!(state.attachments, [attachment]);
             let editor = v.extension.as_ref().unwrap().replies["q1"].clone();
             assert_eq!(editor.read(cx).content(), "half a reply");

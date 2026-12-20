@@ -91,14 +91,12 @@ impl ChatsView {
         let Ok((chat, _)) = self.panel_target(&s.id) else {
             return true;
         };
-        let Some(context) = self.panel_conversation(&s.id, chat, None) else {
-            return true;
-        };
+        let context = self.panel_chat(chat);
         let s = self.panel.session.as_mut().unwrap();
         s.chat = chat;
         s.waiting = None;
         s.focus = Some(focus + 1);
-        s.process.focus_changed(focus + 1, context.chat);
+        s.process.focus_changed(focus + 1, context);
         self.browser.clear_error();
         false
     }
@@ -158,7 +156,7 @@ impl ChatsView {
             return false;
         };
         if let Some(ext) = self.extension.as_mut() {
-            ext.recipients.remove(&chat);
+            ext.use_assistant(chat);
         }
         if !state
             .panel_context
@@ -184,6 +182,13 @@ impl ChatsView {
             .is_some_and(|ext| ext.service.panel() == Some(id))
     }
 
+    fn panel_chat(&self, chat: Uuid) -> Option<(Uuid, String)> {
+        self.chats
+            .iter()
+            .find(|c| c.id == chat)
+            .map(|c| (chat, c.title.chars().take(160).collect()))
+    }
+
     fn panel_conversation(
         &self,
         id: &str,
@@ -206,11 +211,7 @@ impl ChatsView {
             }
         }
         Some(PanelConversation {
-            chat: self
-                .chats
-                .iter()
-                .find(|c| c.id == chat)
-                .map(|c| (chat, c.title.chars().take(160).collect())),
+            chat: self.panel_chat(chat),
             threads,
             selected,
         })
@@ -477,16 +478,15 @@ impl ChatsView {
         {
             return Err("The conversation is no longer available in this project.");
         }
-        let mut open = ext.requests.iter().filter(|r| {
-            r.chat == target
-                && r.thread.as_deref() == key
-                && r.state() == smaller_talk_domain::RequestState::Open
-                && request.as_ref().is_none_or(|id| id == &r.id)
-        });
-        let reply = open
-            .next()
-            .map(|r| r.id.clone())
-            .filter(|_| open.next().is_none());
+        let reply = {
+            let mut open = ext.open_questions(target).filter(|r| {
+                r.thread.as_deref() == key && request.as_ref().is_none_or(|id| id == &r.id)
+            });
+            match (open.next(), open.next()) {
+                (Some(question), None) => Some(question.id.clone()),
+                _ => None,
+            }
+        };
         if request.is_some() && reply.is_none() {
             return Err(waiting);
         }
@@ -733,7 +733,7 @@ mod tests {
         assert_eq!(view.read_with(cx, |v, _| v.active()), Some(bound));
         activate("c", "q3", cx);
         view.read_with(cx, |v, _| {
-            assert_eq!(v.extension.as_ref().unwrap().recipients[&bound], "q3")
+            assert_eq!(v.extension.as_ref().unwrap().recipient(bound), Some("q3"))
         });
         activate("a", "q1", cx);
         ready(&view, cx);
@@ -742,7 +742,7 @@ mod tests {
         });
         view.read_with(cx, |v, _| {
             assert_eq!(v.states[&target].extension_rows.len(), 1);
-            assert_eq!(v.extension.as_ref().unwrap().recipients[&target], "q1");
+            assert_eq!(v.extension.as_ref().unwrap().recipient(target), Some("q1"));
             assert_eq!(v.panel.session.as_ref().unwrap().chat, target);
             assert_eq!(
                 v.panel_conversation("fixture", target, None)

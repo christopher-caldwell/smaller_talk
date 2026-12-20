@@ -100,11 +100,33 @@ pub(crate) fn set_menus(cx: &mut App, browser: bool) {
         MenuItem::separator(),
         MenuItem::action("Quit Smaller Talk", Quit),
     ]);
-    cx.set_menus(vec![Menu {
+    let app = Menu {
         name: "Smaller Talk".into(),
         disabled: false,
         items,
-    }]);
+    };
+    // Native views use the macOS responder chain instead of GPUI's input bindings.
+    #[cfg(target_os = "macos")]
+    let menus = {
+        use gpui::OsAction;
+        use gpui_base::input::{Copy, Cut, Paste, SelectAll};
+
+        let edit = Menu {
+            name: "Edit".into(),
+            disabled: false,
+            items: vec![
+                MenuItem::os_action("Cut", Cut, OsAction::Cut),
+                MenuItem::os_action("Copy", Copy, OsAction::Copy),
+                MenuItem::os_action("Paste", Paste, OsAction::Paste),
+                MenuItem::separator(),
+                MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+            ],
+        };
+        vec![app, edit]
+    };
+    #[cfg(not(target_os = "macos"))]
+    let menus = vec![app];
+    cx.set_menus(menus);
 }
 impl Global for Root {}
 

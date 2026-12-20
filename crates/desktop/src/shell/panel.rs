@@ -101,11 +101,11 @@ impl ChatsView {
     }
 
     /// The focused chat and its project folder, if a panel may open for it.
-    fn panel_target(&self) -> Result<(Uuid, PathBuf), String> {
+    pub(super) fn panel_target(&self) -> Result<(Uuid, PathBuf), String> {
         let chat = self
             .active()
             .filter(|chat| !self.is_new_chat(*chat) && self.states.contains_key(chat))
-            .ok_or("Open a saved chat in a project to use a panel.")?;
+            .ok_or("Open an existing project chat to use a panel. A new chat is saved after its first message.")?;
         let project = self.states[&chat]
             .preferences
             .project_id
@@ -609,6 +609,19 @@ mod tests {
                 assert_eq!(v.browser.address(), "");
             });
         }
+    }
+
+    #[gpui::test]
+    fn a_new_chat_explains_how_to_open_panels_without_starting_one(cx: &mut TestAppContext) {
+        let installed = Installed::new("normal");
+        let mut harness = Harness::new();
+        let (view, cx) = open(&mut harness, &installed, cx);
+        view.update(cx, |v, cx| v.new_chat_in_project(v.projects[0].id, cx));
+        view.read_with(cx, |v, _| {
+            assert!(v.panel_target().unwrap_err().contains("first message"));
+            assert!(!v.panel_is_open());
+            assert!(v.banner.is_none());
+        });
     }
 
     #[gpui::test]

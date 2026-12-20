@@ -683,6 +683,22 @@ impl ChatsView {
                 !self.panel.is_empty() && crate::browser::host::supported(),
                 |menu| {
                     let mut menu = menu.child(div().h(px(1.)).mx_2().my_1().bg(rgb(BORDER)));
+                    if !self.panel_is_open()
+                        && let Err(reason) = self.panel_target()
+                    {
+                        for manifest in self.panel.installed() {
+                            menu = menu
+                                .child(div().px_3().py_1().text_sm().child(manifest.name.clone()));
+                        }
+                        return menu.child(
+                            div()
+                                .px_3()
+                                .py_1()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child(reason),
+                        );
+                    }
                     for manifest in self.panel.installed() {
                         let id = manifest.id.clone();
                         menu = menu.child(

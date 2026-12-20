@@ -21,7 +21,7 @@ Manifests are read at startup. Add, change or remove one and restart the app. Re
 
 ## Open and close
 
-Open the **Pane layout** menu (the panes button at the top of a chat). Each installed panel is listed as **Open name**. It needs the focused chat to be saved and in a project whose folder exists; otherwise a message says why. The panel does not need the browser setting, but it needs a macOS version the browser supports.
+Open the **Pane layout** menu (the panes button at the top of a chat). Each installed panel is listed as **Open name**. It needs the focused chat to be saved and in a project whose folder exists; otherwise the menu explains why opening a panel is unavailable. A new chat is saved after the first message. Select an existing project chat to use a panel without sending a message. The panel does not need the browser setting, but it needs a macOS version the browser supports.
 
 - One panel at a time. If the ordinary browser is open, or another panel is, you are told to close it first; nothing is replaced.
 - The pane appears when the program reports its page. If it has not within 10 seconds, it is closed with a message.

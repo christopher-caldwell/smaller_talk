@@ -87,7 +87,7 @@ The first two independent panels used a remote issue snapshot and local source a
 
 A native WKWebView sits above a conventional GPUI surface. Redirecting hit tests can protect against accidental clicks, but it cannot make a menu visible above the webview. Hiding every page for every popup broke visual continuity. A static screenshot could preserve appearance briefly but would freeze live work. Composition needs separate painting and correct input routing.
 
-The [GPUI Fast change](https://github.com/christopher-caldwell/smaller_talk/pull/75) uses a native surface and an on-demand overlay. The Pane layout and model menus use this overlay along with their dismissal backdrops. Other overlays and divider drag retain the [browser fallback](browser.md). Test the actual combination before claiming a new control overlays WebKit. Reuse the existing pane and release it on close. Do not create one webview for every installed extension.
+The [GPUI Fast change](https://github.com/christopher-caldwell/smaller_talk/pull/75) uses a native surface and an on-demand overlay. The Pane layout, attachment, model, effort and permission menus use this overlay with their dismissal backdrops. The divider resizes the live native view. Other overlays retain the [browser fallback](browser.md). Test the actual combination before claiming a new control overlays WebKit. Reuse the existing pane and release it on close. Do not create one webview for every installed extension.
 
 | Measurement | Observation and implication |
 | --- | --- |

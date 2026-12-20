@@ -116,6 +116,19 @@ impl ChatViewState {
         }
     }
 
+    // At the bottom, the final transcript row sits directly above the reply controls.
+    pub(super) fn question_is_adjacent(&self, ext: &ExtensionUi, id: &str) -> bool {
+        self.follow
+            && self.extension_rows.last().is_some_and(|entry| {
+                !entry.answer
+                    && entry.row + 1 == self.list.item_count()
+                    && ext
+                        .requests
+                        .get(entry.request)
+                        .is_some_and(|row| row.id == id)
+            })
+    }
+
     pub(super) fn transcript_index(&self, index: usize) -> usize {
         let mut row = index;
         for entry in &self.extension_rows {
@@ -604,6 +617,29 @@ mod tests {
         chat: Uuid,
     ) -> String {
         view.read_with(cx, |v, cx| v.states[&chat].composer.read(cx).content())
+    }
+
+    #[gpui::test]
+    fn only_collapse_the_pin_when_its_question_is_the_last_visible_row(cx: &mut TestAppContext) {
+        let mut harness = Harness::new();
+        let chat = harness.chat;
+        let (view, cx) = open_with_questions(&mut harness, chat, cx);
+        view.update(cx, |v, _| {
+            let ext = v.extension.as_mut().unwrap();
+            let state = v.states.get_mut(&chat).unwrap();
+            state.follow = true;
+            ext.requests[0].received_at = chrono::Utc::now() + chrono::Duration::seconds(10);
+            state.reset_timeline(chat, Some(ext));
+            assert!(state.question_is_adjacent(ext, "q1"));
+            assert!(!state.question_is_adjacent(ext, "other"));
+            state.follow = false;
+            assert!(!state.question_is_adjacent(ext, "q1"));
+            state.follow = true;
+            ext.requests[1].received_at =
+                ext.requests[0].received_at + chrono::Duration::seconds(1);
+            state.reset_timeline(chat, Some(ext));
+            assert!(!state.question_is_adjacent(ext, "q1"));
+        });
     }
 
     #[gpui::test]

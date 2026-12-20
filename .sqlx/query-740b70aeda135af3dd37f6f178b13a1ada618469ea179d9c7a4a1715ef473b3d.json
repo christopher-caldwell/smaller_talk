@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "-- A thread is scoped to the original binding. Never fall back to that binding when\n-- a routed conversation has been deleted or moved to a different project.\nSELECT r.extension_id, r.request_id, r.thread_id,\n       coalesce(t.target_id, r.chat_id) AS \"chat_id!: String\", r.kind, r.author, r.body,\n       r.received_at, r.answer, r.answered_at, r.resolved_at\nFROM extension_requests AS r\nLEFT JOIN extension_threads AS t USING (extension_id, chat_id, thread_id)\nWHERE r.extension_id = ?1 AND r.chat_id = ?2\n  AND (?4 IS NULL OR (t.created_chat = 1 AND t.target_id = ?4))\n  AND (r.thread_id IS NULL OR EXISTS (\n    SELECT 1 FROM chat_settings a JOIN chat_settings b ON a.project_id = b.project_id\n    WHERE a.chat_id = r.chat_id AND b.chat_id = t.target_id\n  ))\n  AND ((r.kind = 'question' AND r.resolved_at IS NULL)\n       OR r.rowid IN (\n           SELECT rowid FROM extension_requests\n           WHERE extension_id = ?1 AND chat_id = ?2\n           ORDER BY received_at DESC, rowid DESC LIMIT ?3\n       ))\nORDER BY r.received_at, r.rowid;\n",
+  "query": "-- A thread is scoped to the original binding. Never fall back to that binding when\n-- a routed conversation has been deleted or moved to a different project.\nSELECT r.extension_id, r.request_id, r.thread_id,\n       coalesce(t.target_id, r.chat_id) AS \"chat_id!: String\", r.kind, r.author, r.body,\n       r.received_at, r.answer, r.answered_at, r.resolved_at\nFROM extension_requests AS r\nLEFT JOIN extension_threads AS t USING (extension_id, chat_id, thread_id)\nWHERE r.extension_id = ?1 AND r.chat_id = ?2\n  AND (?4 IS NULL OR (t.target_id = ?4 AND EXISTS (\n    SELECT 1 FROM extension_threads owner\n    WHERE owner.extension_id = r.extension_id AND owner.chat_id = r.chat_id\n      AND owner.target_id = t.target_id AND owner.created_chat = 1\n  )))\n  AND (r.thread_id IS NULL OR EXISTS (\n    SELECT 1 FROM chat_settings a JOIN chat_settings b ON a.project_id = b.project_id\n    WHERE a.chat_id = r.chat_id AND b.chat_id = t.target_id\n  ))\n  AND ((r.kind = 'question' AND r.resolved_at IS NULL)\n       OR r.rowid IN (\n           SELECT rowid FROM extension_requests\n           WHERE extension_id = ?1 AND chat_id = ?2\n           ORDER BY received_at DESC, rowid DESC LIMIT ?3\n       ))\nORDER BY r.received_at, r.rowid;\n",
   "describe": {
     "columns": [
       {
@@ -76,5 +76,5 @@
       true
     ]
   },
-  "hash": "1c846946ce532303e6877c63c3b159388e150a0b3c1798c00ba222a27a8a0cd9"
+  "hash": "740b70aeda135af3dd37f6f178b13a1ada618469ea179d9c7a4a1715ef473b3d"
 }

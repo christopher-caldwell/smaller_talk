@@ -927,11 +927,18 @@ mod tests {
         let first = view.read_with(cx, |v, _| v.panel.session.as_ref().unwrap().instance);
 
         view.update_in(cx, |v, window, cx| {
-            v.open_picker(Popup::Models, window, cx);
-            v.sync_browser(false, window, cx);
-            assert!(!v.browser_covered(false));
-            assert_eq!(v.panel.session.as_ref().unwrap().instance, first);
-            v.dismiss_popup(window, cx);
+            for popup in [
+                Popup::Models,
+                Popup::Attachments,
+                Popup::Effort,
+                Popup::Permissions,
+            ] {
+                v.open_picker(popup, window, cx);
+                v.sync_browser(false, window, cx);
+                assert!(!v.browser_covered(false));
+                assert_eq!(v.panel.session.as_ref().unwrap().instance, first);
+                v.dismiss_popup(window, cx);
+            }
         });
 
         // Moving to another chat closes the panel and its program.

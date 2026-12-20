@@ -17,6 +17,7 @@ impl ChatsView {
         let question = *questions.get(index)?;
         let id = question.id.clone();
         let ask = id.clone();
+        let adjacent = self.states.get(&chat)?.question_is_adjacent(ext, &id);
         let expanded = ext.recipient(chat) == Some(id.as_str());
         let mut header = row().w_full().gap_1().child(
             div()
@@ -84,14 +85,16 @@ impl ChatsView {
             .py_2()
             .gap_1()
             .child(header)
-            .child(
-                div()
-                    .id("pending-question")
-                    .text_sm()
-                    .line_clamp(3)
-                    .child(question.text.clone())
-                    .tooltip(hint(question.text.clone())),
-            );
+            .when(!adjacent, |card| {
+                card.child(
+                    div()
+                        .id("pending-question")
+                        .text_sm()
+                        .line_clamp(3)
+                        .child(question.text.clone())
+                        .tooltip(hint(question.text.clone())),
+                )
+            });
         if expanded && let Some(editor) = ext.replies.get(&question.id) {
             let target = question.id.clone();
             let enabled =

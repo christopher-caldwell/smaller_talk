@@ -544,10 +544,23 @@ async fn paired_threads_reuse_their_own_empty_chat_and_keep_the_transport_bindin
     assert!(paired().thread_context(target).await.unwrap().is_none());
     let shared = Arc::new(paired().share_thread_history(true));
     assert!(shared.thread_context(h.chat).await.unwrap().is_none());
+    let mut reused = request("other", "extra", Some(target));
+    reused.text = "Which region?".into();
+    paired().receive(reused).await.unwrap();
+    let mut unrelated = request("unrelated", "elsewhere", None);
+    unrelated.text = "Private in another chat".into();
+    paired().receive(unrelated).await.unwrap();
+    let existing = ChatService::new(db.clone(), db.clone())
+        .create_empty_chat()
+        .await
+        .unwrap()
+        .id;
+    db.save_preferences(existing, &prefs).await.unwrap();
     paired()
-        .receive(request("other", "extra", Some(target)))
+        .receive(request("manual", "ordinary", Some(existing)))
         .await
         .unwrap();
+    assert!(shared.thread_context(existing).await.unwrap().is_none());
     let conversation = h.conversation.with_extension(Some(shared));
     let ask = || {
         conversation.send_message(
@@ -562,12 +575,18 @@ async fn paired_threads_reuse_their_own_empty_chat_and_keep_the_transport_bindin
     let question = h.executor.1.lock().unwrap()[0].clone();
     assert_eq!(question.matches("Which?").count(), 2);
     assert!(question.contains("yes") && question.ends_with("What is pending?"));
-    let mut event = request("finished", "a", None);
+    assert!(question.contains("Which region?") && !question.contains("Private in another chat"));
+    let mut event = request("finished", "extra", Some(target));
     event.kind = RequestKind::Event;
     event.text = "All finished".into();
     paired().receive(event).await.unwrap();
     ask().await.unwrap();
-    assert!(h.executor.1.lock().unwrap()[1].contains("All finished"));
+    let completion = h.executor.1.lock().unwrap()[1].clone();
+    let latest = completion
+        .lines()
+        .find(|line| line.starts_with("Latest extension message"))
+        .unwrap();
+    assert!(latest.contains("All finished") && latest.contains("extra"));
     let (tx, mut rx) = mpsc::unbounded_channel();
     paired().connected(tx).await.unwrap();
     assert_eq!(rx.try_recv().unwrap().id, "q2");

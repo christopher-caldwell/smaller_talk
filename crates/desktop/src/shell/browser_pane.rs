@@ -526,7 +526,6 @@ impl ChatsView {
             || self.popup.as_ref().is_some_and(|p| !p.over_web())
             || self.settings_open
             || self.management.is_some()
-            || self.browser.resizing
     }
 
     /// Show or hide the web view for this frame and keep its pins in step with the chat.

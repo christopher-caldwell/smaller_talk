@@ -190,6 +190,7 @@ pub(crate) struct ChatViewState {
     pub width: gpui::Pixels,
     /// The provider's step-by-step list, shown after the turn that last changed it.
     pub plan: ChatPlan,
+    pub panel_context: Vec<smaller_talk_domain::PanelContext>,
     /// Browser comments saved for this chat's next message.
     pub annotations: Vec<crate::browser::Annotation>,
     /// The typed text and annotation marks of a send that is being queued.
@@ -1179,6 +1180,7 @@ impl ChatsView {
                     enqueue_pending: false,
                     width: px(0.),
                     plan: ChatPlan::default(),
+                    panel_context: Vec::new(),
                     annotations: Vec::new(),
                     annotations_sent: None,
                     retry_comments: None,
@@ -1481,9 +1483,12 @@ impl ChatsView {
                     }
                     state.messages = messages;
                     state.preferences = loaded.preferences;
-                    if state.composer.read(cx).content().is_empty() && state.attachments.is_empty()
+                    if state.composer.read(cx).content().is_empty()
+                        && state.attachments.is_empty()
+                        && state.panel_context.is_empty()
                     {
                         state.attachments = loaded.draft.attachments.clone();
+                        state.panel_context = loaded.draft.panel_context.clone();
                         state
                             .composer
                             .update(cx, |s, cx| s.load_draft(&loaded.draft, cx));
@@ -1530,8 +1535,13 @@ impl ChatsView {
                         // A command result was never typed, so it does not go back into
                         // the composer to be sent again.
                         let typed = crate::run::parse_result(&last.body).is_none();
-                        if typed && loaded.draft.text.is_empty() && state.attachments.is_empty() {
+                        if typed
+                            && loaded.draft.text.is_empty()
+                            && state.attachments.is_empty()
+                            && state.panel_context.is_empty()
+                        {
                             let draft = Draft {
+                                panel_context: vec![],
                                 skills: loaded.skills.get(&last.id).cloned().unwrap_or_default(),
                                 text: last.body.clone(),
                                 attachments: state.files.get(&last.id).cloned().unwrap_or_default(),
@@ -1853,6 +1863,7 @@ impl ChatsView {
                 state.error = Some(error.to_string());
                 if state.composer.read(cx).content().is_empty()
                     && state.attachments.is_empty()
+                    && state.panel_context.is_empty()
                     && let Some(draft) = state.submitted.take()
                 {
                     browser_pane::restore_sent_draft(state, draft, cx);
@@ -2292,7 +2303,8 @@ impl ChatsView {
         if let Some(state) = self.states.get_mut(&id)
             && state.loaded
         {
-            let draft = state.composer.read(cx).draft(state.attachments.clone());
+            let mut draft = state.composer.read(cx).draft(state.attachments.clone());
+            draft.panel_context.clone_from(&state.panel_context);
             let resent = browser_pane::with_retry_comments(state, &draft);
             if state.retry_of.is_some()
                 && state
@@ -2367,6 +2379,7 @@ impl ChatsView {
         let mut draft = state.composer.read(cx).draft(state.attachments.clone());
         if draft.text.trim().is_empty()
             && draft.attachments.is_empty()
+            && state.panel_context.is_empty()
             && state.annotations.is_empty()
         {
             return;

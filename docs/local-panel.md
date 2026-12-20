@@ -43,6 +43,7 @@ Program to host (unknown fields are ignored; flush after each line):
 ```json
 {"type":"ready","url":"http://127.0.0.1:49152/"}
 {"type":"draft","text":"plain text"}
+{"type":"draft","title":"Item 42","text":"snapshot to attach"}
 {"type":"error","text":"short message"}
 ```
 
@@ -55,7 +56,8 @@ To close, the host closes stdin. The program should exit promptly; after 2 secon
 
 ## What a panel can and cannot do
 
-- Drafts are appended to the focused chat's composer in one undoable edit, after any existing draft, headed `Text from name (local panel):` with every line prefixed `> `. Each `$` is escaped so the text cannot create a skill mention or start a command. Your draft, attachments, mentions and annotations are kept, and the composer is focused so you can edit it.
+- An optional single-line `title` (1–160 characters) attaches the text as a snapshot in the saved draft. Select the chip to inspect the text or × to remove it. Identical snapshots appear once. On send the host quotes the text with its source. Older hosts ignore the title and insert text directly.
+- Untitled drafts are appended to the focused chat's composer in one undoable edit, after any existing draft, headed `Text from name (local panel):` with every line prefixed `> `. Each `$` is escaped so the text cannot create a skill mention or start a command. Your draft, attachments, mentions and annotations are kept, and the composer is focused so you can edit it.
 - Nothing is sent, queued or answered. Sending stays your action.
 - The page can run its own scripts but has no way to call the app: the only input the app trusts is the program's stdout. Page scripts cannot insert drafts. Like any browser page it can follow links, and the host does not restrict where.
 - Events from a closed panel, an older panel or another chat are ignored. If the draft cannot take the text right now, a message says so and nothing is lost silently.

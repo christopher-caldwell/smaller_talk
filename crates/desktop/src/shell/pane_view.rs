@@ -500,6 +500,7 @@ impl ChatsView {
         let holds_draft = {
             let state = &self.states[&id];
             !state.composer.read(cx).text().trim().is_empty()
+                || !state.panel_context.is_empty()
                 || !state.attachments.is_empty()
                 || !state.annotations.is_empty()
         };

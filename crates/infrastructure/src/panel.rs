@@ -169,6 +169,8 @@ pub enum PanelEvent {
     Ready(String),
     /// Text the user asked the panel to add to the draft.
     Draft(String),
+    /// A titled snapshot to keep separate from editable text until send.
+    Context { title: String, text: String },
     /// A short message to show with the panel.
     Error(String),
     /// The panel ended by itself (not because it was closed). Sent last.
@@ -199,7 +201,18 @@ fn parse_line(line: &[u8], ready: bool) -> Result<PanelEvent, &'static str> {
         "draft" if ready => {
             let text = text("text")?;
             if text.len() <= MAX_DRAFT_BYTES && plain_text(text, true) {
-                Ok(PanelEvent::Draft(text.to_owned()))
+                if object.contains_key("title") {
+                    let title = object["title"].as_str().ok_or("invalid draft title")?;
+                    if !plain_text(title, false) || title.chars().count() > 160 {
+                        return Err("invalid draft title");
+                    }
+                    Ok(PanelEvent::Context {
+                        title: title.to_owned(),
+                        text: text.to_owned(),
+                    })
+                } else {
+                    Ok(PanelEvent::Draft(text.to_owned()))
+                }
             } else {
                 Err("the draft is empty, too long or not plain text")
             }
@@ -475,6 +488,14 @@ mod tests {
             line(r#"{"type":"draft","text":"a\n\tb é"}"#, true),
             Ok(PanelEvent::Draft("a\n\tb é".into()))
         );
+        assert_eq!(
+            line(r#"{"type":"draft","title":"Item","text":"body"}"#, true),
+            Ok(PanelEvent::Context {
+                title: "Item".into(),
+                text: "body".into()
+            })
+        );
+        assert!(line(r#"{"type":"draft","title":"a\nb","text":"body"}"#, true).is_err());
         // A draft needs a ready panel, plain text and the size limit.
         assert!(line(r#"{"type":"draft","text":"x"}"#, false).is_err());
         assert!(line(r#"{"type":"draft","text":"  "}"#, true).is_err());

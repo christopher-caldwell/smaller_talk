@@ -78,6 +78,7 @@ impl ChatsView {
             && !state.settings_error
             && !(self.browser.saving() && !state.annotations.is_empty())
             && (!state.composer.read(cx).text().trim().is_empty()
+                || !state.panel_context.is_empty()
                 || !state.attachments.is_empty()
                 || !state.annotations.is_empty());
         let mut composer = div()
@@ -106,6 +107,73 @@ impl ChatsView {
             });
         if let Some(annotations) = self.render_annotations(id, cx) {
             composer = composer.child(annotations);
+        }
+        if !state.panel_context.is_empty() {
+            let mut chips = row()
+                .id("panel-context")
+                .overflow_x_scroll()
+                .gap_2()
+                .flex_shrink_0();
+            for item in &state.panel_context {
+                let key = item.id.clone();
+                let remove = key.clone();
+                let label = format!("{} · {}", item.source, item.title);
+                let expanded = self.panel.expanded.as_ref() == Some(&key);
+                chips = chips.child(
+                    row()
+                        .flex_shrink_0()
+                        .max_w(px(320.))
+                        .rounded_md()
+                        .bg(rgb(PANEL_HOVER))
+                        .px_2()
+                        .py_1()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id(element_id("inspect-context", &key))
+                                .min_w(px(0.))
+                                .truncate()
+                                .cursor_pointer()
+                                .text_xs()
+                                .tooltip(hint(format!("{} · Click to inspect", label)))
+                                .child(label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.panel.expanded = (!expanded).then(|| key.clone());
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            icon_button(element_id("remove-context", &remove), "close")
+                                .aria_label(format!("Remove {}", item.title))
+                                .tooltip(hint("Remove context"))
+                                .size(px(22.))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(state) = this.states.get_mut(&id) {
+                                        state.panel_context.retain(|a| a.id != remove);
+                                    }
+                                    this.draft_changed(id, cx);
+                                })),
+                        ),
+                );
+            }
+            composer = composer.child(chips);
+            if let Some(item) = state
+                .panel_context
+                .iter()
+                .find(|item| Some(&item.id) == self.panel.expanded.as_ref())
+            {
+                composer = composer.child(
+                    div()
+                        .id(element_id("context-preview", &item.id))
+                        .max_h(px(160.))
+                        .overflow_y_scroll()
+                        .p_2()
+                        .rounded_md()
+                        .bg(rgb(PANEL_HOVER))
+                        .text_xs()
+                        .child(item.text.clone()),
+                );
+            }
         }
         if !state.attachments.is_empty() {
             let mut files = row()

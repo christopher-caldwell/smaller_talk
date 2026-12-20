@@ -151,6 +151,12 @@ async fn projects_search_drafts_attachments_and_tabs_survive_restart() {
         .await
         .unwrap();
     let draft = Draft {
+        panel_context: vec![smaller_talk_domain::PanelContext {
+            id: "item".into(),
+            source: "Fixture".into(),
+            title: "Example".into(),
+            text: "saved snapshot".into(),
+        }],
         skills: Vec::new(),
         text: "unfinished 🦀".into(),
         attachments: vec![file.clone()],

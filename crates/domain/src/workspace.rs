@@ -123,8 +123,18 @@ impl Attachment {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PanelContext {
+    pub id: String,
+    pub source: String,
+    pub title: String,
+    pub text: String,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Draft {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panel_context: Vec<PanelContext>,
     #[serde(default)]
     pub skills: Vec<crate::SkillMention>,
     pub text: String,

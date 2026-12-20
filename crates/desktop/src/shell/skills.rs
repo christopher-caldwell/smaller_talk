@@ -22,6 +22,7 @@ impl ChatsView {
         if state.queue_edit_pending
             || state.enqueue_pending
             || state.importing
+            || !state.panel_context.is_empty()
             || !state.attachments.is_empty()
             || !state.composer.read(cx).text().is_empty()
         {

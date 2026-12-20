@@ -253,6 +253,7 @@ impl Composer {
     pub fn draft(&self, attachments: Vec<smaller_talk_domain::Attachment>) -> Draft {
         Draft {
             text: self.content.clone(),
+            panel_context: vec![],
             skills: self.skills.clone(),
             attachments,
             selection_start: self.selected_range.start,

@@ -53,8 +53,44 @@ pub struct SearchChatsInput {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ComposerCommand {
     Compact,
+    Extension(ExtensionCommand),
     Invalid(String),
     Message,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExtensionCommand {
+    List,
+    /// A folder path or repository URL; `None` asks for a folder.
+    Install(Option<String>),
+    Update(String),
+    Uninstall(String),
+}
+
+fn extension_command(text: &str) -> ComposerCommand {
+    let usage = || {
+        ComposerCommand::Invalid(
+            "Use /extension list, install [folder or GitHub URL], update <id> or uninstall <id>."
+                .into(),
+        )
+    };
+    if text.contains(['\n', '\r']) {
+        return ComposerCommand::Invalid("Send /extension alone, on one line.".into());
+    }
+    let mut parts = text.splitn(2, char::is_whitespace);
+    let (action, rest) = (
+        parts.next().unwrap_or_default(),
+        parts.next().unwrap_or_default().trim(),
+    );
+    let one = !rest.is_empty() && !rest.contains(char::is_whitespace);
+    ComposerCommand::Extension(match action {
+        "" => ExtensionCommand::List,
+        "list" if rest.is_empty() => ExtensionCommand::List,
+        "install" => ExtensionCommand::Install((!rest.is_empty()).then(|| rest.into())),
+        "update" if one => ExtensionCommand::Update(rest.into()),
+        "uninstall" if one => ExtensionCommand::Uninstall(rest.into()),
+        _ => return usage(),
+    })
 }
 
 /// Only a leading command-shaped token is interpreted. Paths, quoted/code text,
@@ -72,9 +108,12 @@ pub fn composer_command(text: &str) -> ComposerCommand {
     {
         return ComposerCommand::Message;
     }
+    if token == "/extension" {
+        return extension_command(text[token.len()..].trim_start_matches([' ', '\t']));
+    }
     if token != "/compact" {
         return ComposerCommand::Invalid(format!(
-            "Unsupported command {token}. Use /compact; use $name for skills."
+            "Unsupported command {token}. Use /compact or /extension; use $name for skills."
         ));
     }
     if text != token {
@@ -88,6 +127,39 @@ pub fn composer_command(text: &str) -> ComposerCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn extension_commands_keep_paths_and_refuse_extra_lines() {
+        use ExtensionCommand::*;
+        let parsed = |text| composer_command(text);
+        for (text, command) in [
+            ("/extension", List),
+            (" /extension list \n", List),
+            ("/extension install", Install(None)),
+            (
+                "/extension install  ~/My Code/the bridge ",
+                Install(Some("~/My Code/the bridge".into())),
+            ),
+            ("/extension update simon", Update("simon".into())),
+            ("/extension uninstall simon", Uninstall("simon".into())),
+        ] {
+            assert_eq!(parsed(text), ComposerCommand::Extension(command), "{text}");
+        }
+        for text in [
+            "/extension install /a\nplease",
+            "/extension\nlist",
+            "/extension update",
+            "/extension uninstall a b",
+            "/extension list simon",
+            "/extension remove simon",
+        ] {
+            assert!(
+                matches!(parsed(text), ComposerCommand::Invalid(_)),
+                "{text}"
+            );
+        }
+        assert_eq!(parsed("Try /extension"), ComposerCommand::Message);
+    }
+
     #[test]
     fn commands_do_not_capture_paths_code_or_prose() {
         for text in [

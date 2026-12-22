@@ -3,7 +3,8 @@ use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone)]
 pub(super) enum PickerAction {
-    CompactCommand,
+    /// The composer text this completion leaves.
+    Command(String),
     Skill(SkillReference),
     Model(Provider, String),
     Effort(Option<String>),
@@ -72,19 +73,7 @@ impl ChatsView {
 
     pub(super) fn picker_choices(&self) -> Vec<PickerChoice> {
         if matches!(self.popup, Some(Popup::Commands)) {
-            return if "compact".starts_with(&self.command_query)
-                && self
-                    .active()
-                    .is_some_and(|id| self.compaction_unavailable(id).is_none())
-            {
-                vec![PickerChoice {
-                    label: "/compact · Reduce conversation context".into(),
-                    selected: false,
-                    action: PickerAction::CompactCommand,
-                }]
-            } else {
-                vec![]
-            };
+            return self.command_choices();
         }
         if matches!(self.popup, Some(Popup::Skills)) {
             return self.skill_choices();
@@ -245,8 +234,8 @@ impl ChatsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(action, PickerAction::CompactCommand) {
-            self.accept_command(window, cx);
+        if let PickerAction::Command(text) = &action {
+            self.accept_command(text.clone(), window, cx);
             return;
         }
         if let PickerAction::Skill(reference) = &action {
@@ -272,7 +261,7 @@ impl ChatsView {
         };
         let mut prefs = self.states[&id].preferences.clone();
         match action {
-            PickerAction::Skill(_) | PickerAction::CompactCommand => unreachable!(),
+            PickerAction::Skill(_) | PickerAction::Command(_) => unreachable!(),
             PickerAction::Retry(provider) => {
                 self.discover(provider);
                 self.open_picker(Popup::Models, window, cx);
@@ -328,6 +317,12 @@ impl ChatsView {
             && key == "s"
         {
             self.save_instructions(cx);
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        if self.manage.dialog.is_some() && key == "escape" {
+            self.close_extension_dialog(cx);
             window.prevent_default();
             cx.stop_propagation();
             return;

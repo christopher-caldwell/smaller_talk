@@ -19,6 +19,8 @@ Write `panels/<id>.json` in the [data folder](chat-workspace.md#local-data) (`SM
 
 Manifests are read at startup. Add, change or remove one and restart the app. Removing the file removes the menu entry; a panel already open keeps running until you close it.
 
+To install a packaged panel from the composer instead, see [installing extensions](extension-install.md).
+
 ## Open and close
 
 Open the **Pane layout** menu (the panes button at the top of a chat). Each installed panel is listed as **Open name**. By default the focused chat must be saved and in a project whose folder exists; otherwise the menu explains why opening a panel is unavailable. A new chat is saved after the first message. Select an existing project chat to use a panel without sending a message. The panel does not need the browser setting, but it needs a macOS version the browser supports.

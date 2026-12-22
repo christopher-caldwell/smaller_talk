@@ -423,11 +423,12 @@ impl ChatsView {
         &mut self,
         chat: Uuid,
         req: smaller_talk_domain::ExtensionRequest,
+        inactive: bool,
         answer: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use smaller_talk_domain::RequestState;
-        let key = format!("local:{answer}:{}", req.id);
+        let key = format!("local:{inactive}:{answer}:{}:{}", req.extension, req.id);
         let text = if answer {
             req.answer.clone().unwrap_or_default()
         } else {
@@ -443,13 +444,16 @@ impl ChatsView {
                 body = body.child(muted("Waiting for delivery"));
             }
         } else {
-            let source = self
-                .extension
-                .as_ref()
-                .and_then(|e| e.service.panel())
-                .and_then(|id| self.panel.installed().iter().find(|p| p.id == id))
-                .map(|p| p.name.as_str())
-                .unwrap_or("Extension");
+            let source = if inactive {
+                &req.extension
+            } else {
+                self.extension
+                    .as_ref()
+                    .and_then(|e| e.service.panel())
+                    .and_then(|id| self.panel.installed().iter().find(|p| p.id == id))
+                    .map(|p| p.name.as_str())
+                    .unwrap_or("Extension")
+            };
             let label = match req.author.split_once(" · ") {
                 Some((prefix, rest))
                     if source == prefix || source.starts_with(&format!("{prefix} ")) =>
@@ -471,7 +475,7 @@ impl ChatsView {
                     .child(div().text_xs().text_color(rgb(ACCENT)).child(label))
                     .child(div().text_size(px(15.)).line_height(px(24.)).child(content)),
             );
-            if req.state() == RequestState::Open {
+            if !inactive && req.state() == RequestState::Open {
                 let target = req.id.clone();
                 if self
                     .extension
@@ -511,15 +515,15 @@ impl ChatsView {
         let rows = &self.states[&chat].extension_rows;
         let before = rows.partition_point(|item| item.row < index);
         if let Some(entry) = rows.get(before).filter(|item| item.row == index) {
-            let Some(req) = self
-                .extension
-                .as_ref()
-                .and_then(|e| e.requests.get(entry.request))
-                .cloned()
-            else {
+            let requests = if entry.inactive {
+                Some(&self.inactive_history)
+            } else {
+                self.extension.as_ref().map(|e| &e.requests)
+            };
+            let Some(req) = requests.and_then(|rows| rows.get(entry.request)).cloned() else {
                 return div().into_any_element();
             };
-            return self.render_local_message(chat, req, entry.answer, cx);
+            return self.render_local_message(chat, req, entry.inactive, entry.answer, cx);
         }
         let index = index - before;
         let Some(message) = self.states[&chat].messages.get(index) else {

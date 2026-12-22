@@ -10,7 +10,7 @@ use smaller_talk_domain::ExtensionConnection;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -145,6 +145,9 @@ impl Default for Backoff {
     }
 }
 
+/// Why an extension program is not running.
+pub type Failure = Arc<Mutex<Option<String>>>;
+
 /// The running extension. Stop it when the app quits.
 pub struct ExtensionSupervisor {
     stop: watch::Sender<bool>,
@@ -158,8 +161,30 @@ impl ExtensionSupervisor {
         service: Arc<ExtensionService>,
         backoff: Backoff,
     ) -> Self {
+        Self::spawn(runtime, config, service, backoff, None)
+    }
+
+    /// Like `start`, also keeping in `failure` why the program last exited early: the last line
+    /// it wrote to stderr. It is held in memory only.
+    pub fn start_reporting(
+        runtime: &tokio::runtime::Handle,
+        config: ExtensionConfig,
+        service: Arc<ExtensionService>,
+        backoff: Backoff,
+        failure: Failure,
+    ) -> Self {
+        Self::spawn(runtime, config, service, backoff, Some(failure))
+    }
+
+    fn spawn(
+        runtime: &tokio::runtime::Handle,
+        config: ExtensionConfig,
+        service: Arc<ExtensionService>,
+        backoff: Backoff,
+        failure: Option<Failure>,
+    ) -> Self {
         let (stop, stopped) = watch::channel(false);
-        let task = runtime.spawn(supervise(config, service, backoff, stopped));
+        let task = runtime.spawn(supervise(config, service, backoff, stopped, failure));
         Self { stop, task }
     }
 
@@ -180,16 +205,24 @@ async fn supervise(
     service: Arc<ExtensionService>,
     backoff: Backoff,
     mut stopped: watch::Receiver<bool>,
+    failure: Option<Failure>,
 ) {
     let mut delay = backoff.first;
+    let report = |why: Option<String>| {
+        if let Some(failure) = &failure {
+            *failure.lock().unwrap_or_else(|e| e.into_inner()) = why;
+        }
+    };
     loop {
         service.starting();
-        match run_once(&config, &service, &mut stopped).await {
+        let last_words = failure.as_ref().map(|_| Failure::default());
+        match run_once(&config, &service, &mut stopped, last_words.clone()).await {
             Ended::Stopped => {
                 service.disconnected(ExtensionConnection::Disconnected);
                 return;
             }
             Ended::Fatal(why) => {
+                report(Some(why.clone()));
                 DiagnosticEvent::new("extension", "stopped")
                     .chat(config.chat)
                     .detail(why.clone())
@@ -198,6 +231,10 @@ async fn supervise(
                 return;
             }
             Ended::Exited(lived) => {
+                if let Some(last_words) = last_words {
+                    let line = last_words.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    report(Some(line.unwrap_or_else(|| "the program exited".into())));
+                }
                 service.disconnected(ExtensionConnection::Disconnected);
                 delay = if lived >= backoff.steady {
                     backoff.first
@@ -217,6 +254,7 @@ async fn run_once(
     config: &ExtensionConfig,
     service: &ExtensionService,
     stopped: &mut watch::Receiver<bool>,
+    last_words: Option<Failure>,
 ) -> Ended {
     let mut command = Command::new(&config.command);
     command
@@ -225,7 +263,11 @@ async fn run_once(
         .env("PATH", "/usr/bin:/bin")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(if last_words.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .kill_on_drop(true);
     if let Some(folder) = config.command.parent() {
         command.current_dir(folder);
@@ -238,6 +280,11 @@ async fn run_once(
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return Ended::Fatal("the extension has no stdio".into());
     };
+    let stderr = child
+        .stderr
+        .take()
+        .zip(last_words)
+        .map(|(stderr, into)| tokio::spawn(keep_last_line(stderr, into)));
     let (link, mut outbound) = mpsc::unbounded_channel::<OutboundAnswer>();
     let writer = tokio::spawn(async move {
         if stdin.write_all(wire::hello().as_bytes()).await.is_err() {
@@ -304,7 +351,34 @@ async fn run_once(
     {
         let _ = child.kill().await;
     }
+    if let Some(mut stderr) = stderr
+        && tokio::time::timeout(STOP_GRACE, &mut stderr).await.is_err()
+    {
+        stderr.abort();
+    }
     ended
+}
+
+/// Drain stderr, keeping only its last non-blank line.
+async fn keep_last_line(stderr: tokio::process::ChildStderr, into: Failure) {
+    let mut reader = BufReader::new(stderr);
+    let mut buffer = Vec::new();
+    loop {
+        match wire::read_line(&mut reader, &mut buffer).await {
+            Ok(wire::Line::Text) => {
+                let line: String = String::from_utf8_lossy(&buffer)
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(300)
+                    .collect();
+                if !line.trim().is_empty() {
+                    *into.lock().unwrap_or_else(|e| e.into_inner()) = Some(line);
+                }
+            }
+            Ok(wire::Line::TooLong) => {}
+            Ok(wire::Line::Closed) | Err(_) => return,
+        }
+    }
 }
 
 /// Apply one valid line. The text of a problem, if any, is for the diagnostic log only.

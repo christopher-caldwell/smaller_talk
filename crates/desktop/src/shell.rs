@@ -10,6 +10,8 @@ mod extension;
 mod instructions;
 mod linked;
 mod logs;
+mod manage_extensions;
+pub(crate) use manage_extensions::ExtensionAdmin;
 mod menus;
 mod navigation;
 mod navigation_tools;
@@ -408,6 +410,7 @@ enum UiEvent {
     ExtensionChat(Chat, ChatPreferences),
     /// A refresh result, numbered in the order the refreshes were started.
     ExtensionRequests(u64, Vec<ExtensionRequest>),
+    InactiveHistory(Vec<ExtensionRequest>),
     ExtensionReplied(String, Result<(), String>),
     /// The chats schedules started, read at startup.
     ScheduledChats(Vec<ScheduledChat>),
@@ -493,7 +496,9 @@ pub struct ChatsView {
     pub(crate) origins: HashMap<Uuid, MessageOrigin>,
     pub(crate) schedule_ui: schedules::ScheduleUi,
     pub(crate) extension: Option<extension::ExtensionUi>,
+    pub(crate) inactive_history: Vec<ExtensionRequest>,
     pub(crate) panel: panel::PanelUi,
+    manage: manage_extensions::ManageUi,
     pub(crate) queues: HashMap<Uuid, MessageQueue>,
     pub(crate) metadata: HashMap<Uuid, ChatPreferences>,
     pub(crate) session: SessionState,
@@ -797,6 +802,7 @@ impl ChatsView {
             lightbox: None,
             instructions: instructions::InstructionUi::new(cx),
             panel: panel::PanelUi::new(services.panels.clone()),
+            manage: Default::default(),
             services,
             chats,
             projects,
@@ -807,6 +813,7 @@ impl ChatsView {
             origins: HashMap::new(),
             schedule_ui: Default::default(),
             extension: extension_ui,
+            inactive_history: Vec::new(),
             queues: HashMap::new(),
             metadata: HashMap::new(),
             session,
@@ -1508,7 +1515,7 @@ impl ChatsView {
                     for (message, file) in loaded.files {
                         state.files.entry(message).or_default().push(file);
                     }
-                    state.reset_timeline(id, self.extension.as_ref());
+                    state.reset_timeline(id, self.extension.as_ref(), &self.inactive_history);
                     if let Some((index, offset)) =
                         self.session.scroll_positions.get(&id.to_string())
                     {
@@ -1694,6 +1701,18 @@ impl ChatsView {
             }
             UiEvent::ExtensionRequests(sequence, requests) => {
                 self.extension_requests(sequence, requests)
+            }
+            UiEvent::InactiveHistory(history) => {
+                self.inactive_history = history;
+                for (chat, state) in &mut self.states {
+                    if self.inactive_history.iter().any(|r| r.chat == *chat) {
+                        state.reset_timeline(
+                            *chat,
+                            self.extension.as_ref(),
+                            &self.inactive_history,
+                        );
+                    }
+                }
             }
             UiEvent::ExtensionReplied(id, result) => self.extension_replied(id, result, cx),
             UiEvent::Schedule(ScheduleEvent::RunStarted(run)) => {
@@ -2162,7 +2181,7 @@ impl ChatsView {
             if state.extension_rows.is_empty() {
                 state.list.splice(old_len..old_len, 1);
             } else {
-                state.reset_timeline(id, self.extension.as_ref());
+                state.reset_timeline(id, self.extension.as_ref(), &self.inactive_history);
             }
             // Only appending an assistant row can move cards off the previous last row.
             if old_len > 0
@@ -3113,7 +3132,10 @@ impl Render for ChatsView {
         };
         self.open_waiting_thread(window, cx);
         self.sync_browser(
-            navigation_overlay.is_some() || review_overlay.is_some() || self.lightbox.is_some(),
+            navigation_overlay.is_some()
+                || review_overlay.is_some()
+                || self.lightbox.is_some()
+                || self.manage.dialog.is_some(),
             window,
             cx,
         );
@@ -3233,6 +3255,7 @@ impl Render for ChatsView {
             .children(navigation_overlay)
             .children(popup)
             .children(self.render_lightbox(window, cx))
+            .children(self.render_extension_dialog(window, cx))
     }
 }
 

@@ -74,37 +74,40 @@ impl ExtensionUi {
 pub(crate) struct TimelineEntry {
     pub row: usize,
     pub request: usize,
+    pub inactive: bool,
     pub answer: bool,
 }
 
 impl ChatViewState {
     // List positions include extension rows. Model-specific operations keep their existing
     // message indices so a local reply can never become a turn, retry or command.
-    pub(super) fn reset_timeline(&mut self, chat: Uuid, extension: Option<&ExtensionUi>) {
+    pub(super) fn reset_timeline(
+        &mut self,
+        chat: Uuid,
+        extension: Option<&ExtensionUi>,
+        history: &[ExtensionRequest],
+    ) {
         self.extension_rows.clear();
-        if let Some(ext) = extension {
-            let mut times = Vec::new();
-            for (index, req) in ext
-                .requests
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| r.chat == chat)
-            {
-                times.push((req.received_at, index, false));
+        let mut times = Vec::new();
+        let live = extension.map_or(&[][..], |ext| ext.requests.as_slice());
+        for (inactive, rows) in [(false, live), (true, history)] {
+            for (index, req) in rows.iter().enumerate().filter(|(_, r)| r.chat == chat) {
+                times.push((req.received_at, index, false, inactive));
                 if let Some(at) = req.answered_at {
-                    times.push((at, index, true));
+                    times.push((at, index, true, inactive));
                 }
             }
-            times.sort_by_key(|t| t.0);
-            for (at, request, answer) in times {
-                let row = self.messages.partition_point(|m| m.created_at <= at)
-                    + self.extension_rows.len();
-                self.extension_rows.push(TimelineEntry {
-                    row,
-                    request,
-                    answer,
-                });
-            }
+        }
+        times.sort_by_key(|t| t.0);
+        for (at, request, answer, inactive) in times {
+            let row =
+                self.messages.partition_point(|m| m.created_at <= at) + self.extension_rows.len();
+            self.extension_rows.push(TimelineEntry {
+                row,
+                request,
+                answer,
+                inactive,
+            });
         }
         let top = self.list.logical_scroll_top();
         self.list
@@ -120,7 +123,8 @@ impl ChatViewState {
     pub(super) fn question_is_adjacent(&self, ext: &ExtensionUi, id: &str) -> bool {
         self.follow
             && self.extension_rows.last().is_some_and(|entry| {
-                !entry.answer
+                !entry.inactive
+                    && !entry.answer
                     && entry.row + 1 == self.list.item_count()
                     && ext
                         .requests
@@ -218,7 +222,7 @@ impl ChatsView {
         extension.requests = requests;
         for chat in affected {
             if let Some(state) = self.states.get_mut(&chat) {
-                state.reset_timeline(chat, Some(extension));
+                state.reset_timeline(chat, Some(extension), &self.inactive_history);
             }
         }
     }
@@ -629,7 +633,7 @@ mod tests {
             let state = v.states.get_mut(&chat).unwrap();
             state.follow = true;
             ext.requests[0].received_at = chrono::Utc::now() + chrono::Duration::seconds(10);
-            state.reset_timeline(chat, Some(ext));
+            state.reset_timeline(chat, Some(ext), &[]);
             assert!(state.question_is_adjacent(ext, "q1"));
             assert!(!state.question_is_adjacent(ext, "other"));
             state.follow = false;
@@ -637,7 +641,7 @@ mod tests {
             state.follow = true;
             ext.requests[1].received_at =
                 ext.requests[0].received_at + chrono::Duration::seconds(1);
-            state.reset_timeline(chat, Some(ext));
+            state.reset_timeline(chat, Some(ext), &[]);
             assert!(!state.question_is_adjacent(ext, "q1"));
         });
     }

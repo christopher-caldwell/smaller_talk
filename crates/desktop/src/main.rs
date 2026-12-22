@@ -283,11 +283,34 @@ fn main() -> anyhow::Result<()> {
     // turn asks.
     let linked_server = smaller_talk_infrastructure::LinkedChatServer::new();
     let app_approvals = Arc::new(AppApprovals::default());
-    // Off unless the user wrote `chat-extension.json` in the data folder.
+    // Removes copies no record points at, then reads what to start.
+    let packages = Arc::new(smaller_talk_infrastructure::Packages::open(&data_dir));
+    let mut managed = packages.launches();
+    let started_records = packages.records().0;
+    // A moved inbox must not silently grant the helper access to another project.
+    if let Some((id, config)) = &managed.chat
+        && let Some(record) = started_records.iter().find(|r| &r.id == id)
+        && let Some(expected) = record.binding.as_ref().and_then(|b| b.project.as_ref())
+    {
+        let project = runtime
+            .block_on(workspace.preferences(config.chat))
+            .ok()
+            .and_then(|prefs| prefs.project_id)
+            .and_then(|id| projects.iter().find(|p| p.id.to_string() == id));
+        if project.and_then(|p| p.folder.as_ref()) != Some(expected) {
+            managed.problems.insert(id.clone(), "The inbox no longer belongs to the saved project folder. Check its project before reconnecting.".into());
+            managed
+                .panels
+                .retain(|p| record.panel.as_ref() != Some(&p.id));
+            managed.chat = None;
+        }
+    }
+    // Off unless the user set one up by hand or installed one.
     let (extension_output, extension_events) = tokio::sync::mpsc::unbounded_channel();
-    let extension = startup::chat_extension(
+    let (extension, helper_status) = startup::chat_extension(
         &runtime,
         &data_dir,
+        managed.chat.take(),
         store.clone(),
         chats.clone(),
         extension_output,
@@ -413,6 +436,17 @@ fn main() -> anyhow::Result<()> {
         )
         .with_app_context(store.clone(), store.clone()),
     );
+    let mut managed_panels = std::mem::take(&mut managed.panels);
+    let extension_admin = shell::ExtensionAdmin {
+        packages,
+        chats: chats.clone(),
+        store: store.clone(),
+        fetch: Arc::new(smaller_talk_infrastructure::HttpsFetch),
+        home: std::env::var_os("HOME").map(Into::into),
+        started: started_records,
+        problems: managed.problems,
+        helper: helper_status,
+    };
     let services = shell::Services {
         diagnostics,
         plans: store.clone(),
@@ -440,7 +474,12 @@ fn main() -> anyhow::Result<()> {
         scheduler,
         app_approvals: Some(app_approvals),
         extension: extension.as_ref().map(|(service, _)| service.clone()),
-        panels: startup::installed_panels(&data_dir),
+        panels: {
+            let mut panels = startup::installed_panels(&data_dir);
+            panels.append(&mut managed_panels);
+            panels.truncate(32);
+            panels
+        },
         speech: shell::SpeechServices {
             models: Arc::new(smaller_talk_speech::SpeechPack::new(
                 &data_dir,
@@ -510,6 +549,9 @@ fn main() -> anyhow::Result<()> {
                 },
                 cx,
             )
+        });
+        view.update(cx, |view, _| {
+            view.enable_extension_management(extension_admin)
         });
         if let Some(benchmark) = benchmark {
             view.update(cx, |view, cx| view.attach_benchmark(benchmark, cx));

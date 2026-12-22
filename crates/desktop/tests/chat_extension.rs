@@ -358,6 +358,41 @@ async fn a_child_that_exits_is_started_again_and_answers_wait_for_it() {
     harness.assert_no_model_turn().await;
 }
 
+#[tokio::test]
+async fn a_reporting_supervisor_keeps_why_the_program_exited() {
+    let harness = Harness::new(&[]).await;
+    let (events, _events) = mpsc::unbounded_channel();
+    let service = Arc::new(ExtensionService::new(
+        store(&harness.database).await,
+        ExtensionBinding {
+            id: "fixture".into(),
+            chat: harness.chat,
+        },
+        events,
+    ));
+    let config = ExtensionConfig {
+        panel: None,
+        share_thread_history: false,
+        id: "fixture".into(),
+        chat: harness.chat,
+        command: "/bin/sh".into(),
+        args: vec!["-c".into(), "echo noise >&2; echo why >&2; exit 2".into()],
+    };
+    let failure = smaller_talk_infrastructure::Failure::default();
+    let supervisor = ExtensionSupervisor::start_reporting(
+        &tokio::runtime::Handle::current(),
+        config,
+        service,
+        FAST,
+        failure.clone(),
+    );
+    eventually("the reason", || async {
+        failure.lock().unwrap().as_deref() == Some("why")
+    })
+    .await;
+    supervisor.stop().await;
+}
+
 #[test]
 fn configuration_is_explicit_and_strict() {
     let chat = Uuid::new_v4();

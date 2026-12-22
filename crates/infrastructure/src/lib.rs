@@ -4,7 +4,13 @@ mod claude;
 mod codex;
 mod elicitation;
 mod extension;
-pub use extension::{Backoff, ExtensionConfig, ExtensionSupervisor};
+pub use extension::{Backoff, ExtensionConfig, ExtensionSupervisor, Failure};
+mod packages;
+pub use packages::{
+    ARCHIVE_ASSET, ChatBinding, Fetch, HttpsFetch, KEY_ASSET, Launches, Manifest, Manual,
+    ManualChat, ManualPanel, PackageSource, PackageState, Packages, Record, Review,
+    SIGNATURE_ASSET, Setting, SettingKind, Staged, fingerprint, is_executable,
+};
 mod panel;
 pub use panel::{
     PanelConversation, PanelEvent, PanelManifest, PanelProcess, discover_panels, loopback_url,

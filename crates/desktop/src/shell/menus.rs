@@ -81,28 +81,7 @@ impl ChatsView {
                 }
             }
             Popup::Commands => {
-                content = content.child(muted("Commands · Skills use $name"));
-                if "compact".starts_with(&self.command_query) {
-                    let reason = self.active().and_then(|id| self.compaction_unavailable(id));
-                    content = content.child(
-                        button(
-                            "compact-command",
-                            "/compact  ·  Reduce conversation context",
-                        )
-                        .tab_stop(reason.is_none())
-                        .text_color(rgb(if reason.is_some() { MUTED } else { TEXT }))
-                        .when(reason.is_none(), |b| {
-                            b.on_click(
-                                cx.listener(|this, _, window, cx| this.accept_command(window, cx)),
-                            )
-                        }),
-                    );
-                    if let Some(reason) = reason {
-                        content = content.child(muted(reason));
-                    }
-                } else {
-                    content = content.child(muted("Unsupported command. Available: /compact"));
-                }
+                content = content.child(self.render_commands(cx));
             }
             Popup::Skills => {
                 content = content.child(self.render_skills(cx));

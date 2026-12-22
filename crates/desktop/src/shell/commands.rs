@@ -56,19 +56,21 @@ impl ChatsView {
             return false;
         }
         let text = state.composer.read(cx).text();
-        let trimmed = text.trim_start();
-        let query = trimmed.strip_prefix('/').filter(|s| {
+        let typed = text.trim_start();
+        // A bare command word, or `/extension` followed by something to complete.
+        let word = typed.strip_prefix('/').is_some_and(|s| {
             s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-        });
-        if let Some(query) = query {
+        }) && typed != "/extension";
+        let arguments = typed.starts_with("/extension ") && !typed.contains('\n');
+        if word || arguments && !self.command_completions(typed).is_empty() {
             if self
                 .command_dismissed
                 .as_ref()
                 .is_none_or(|(chat, dismissed)| *chat != id || dismissed != text)
             {
                 self.popup = Some(Popup::Commands);
-                self.command_query = query.into();
+                self.command_query = typed.into();
                 self.popup_index = 0;
                 self.states[&id]
                     .composer
@@ -86,16 +88,127 @@ impl ChatsView {
         }
         false
     }
-    pub(super) fn accept_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+
+    /// What `typed` can be completed to, with a label for each.
+    fn command_completions(&self, typed: &str) -> Vec<(String, String)> {
+        let entry = |label: &str, text: &str| (label.to_owned(), text.to_owned());
+        let mut all = Vec::new();
+        if let Some(rest) = typed.strip_prefix("/extension ") {
+            let ids = |action: &str| -> Vec<(String, String)> {
+                self.managed_extension_ids()
+                    .into_iter()
+                    .map(|id| {
+                        let text = format!("/extension {action} {id}");
+                        (text.clone(), text)
+                    })
+                    .collect()
+            };
+            all = match rest.split_once(' ') {
+                Some((action @ ("update" | "uninstall"), _)) => ids(action),
+                Some(_) => Vec::new(),
+                None => vec![
+                    entry("list · Show and toggle", "/extension list"),
+                    entry("install · Folder or GitHub URL", "/extension install "),
+                    entry("update · Review a newer copy", "/extension update "),
+                    entry("uninstall · Remove", "/extension uninstall "),
+                ],
+            };
+        } else {
+            if "/compact".starts_with(typed)
+                && self
+                    .active()
+                    .is_some_and(|id| self.compaction_unavailable(id).is_none())
+            {
+                all.push(entry("/compact · Reduce conversation context", "/compact"));
+            }
+            if "/extension".starts_with(typed) {
+                all.push(entry("/extension · Install and manage", "/extension "));
+            }
+        }
+        // `/compact` stays listed once typed; other finished commands leave Enter to send.
+        all.retain(|(_, text)| {
+            text.starts_with(typed) && (text == "/compact" || text.trim_end() != typed.trim_end())
+        });
+        all
+    }
+
+    pub(super) fn command_choices(&self) -> Vec<PickerChoice> {
+        self.command_completions(&self.command_query)
+            .into_iter()
+            .map(|(label, text)| PickerChoice {
+                label,
+                selected: false,
+                action: PickerAction::Command(text),
+            })
+            .collect()
+    }
+
+    pub(super) fn render_commands(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .child(muted("Commands · Skills use $name"));
+        let choices = self.command_choices();
+        for (index, choice) in choices.iter().enumerate() {
+            let PickerAction::Command(text) = choice.action.clone() else {
+                continue;
+            };
+            let id = if text == "/compact" {
+                "compact-command".into()
+            } else {
+                element_id("command", &text)
+            };
+            content = content.child(
+                button(id, choice.label.clone())
+                    .when(index == self.popup_index && choices.len() > 1, |b| {
+                        b.bg(rgb(PANEL_HOVER))
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.accept_command(text.clone(), window, cx)
+                    })),
+            );
+        }
+        let compact = self.command_query.len() > 1 && "/compact".starts_with(&self.command_query)
+            || self.command_query == "/";
+        let reason = self.active().and_then(|id| self.compaction_unavailable(id));
+        if compact && let Some(reason) = reason {
+            content = content
+                .child(
+                    button(
+                        "compact-command",
+                        "/compact  ·  Reduce conversation context",
+                    )
+                    .tab_stop(false)
+                    .text_color(rgb(MUTED)),
+                )
+                .child(muted(reason));
+        } else if choices.is_empty() {
+            content = content.child(muted(
+                "Unsupported command. Available: /compact, /extension",
+            ));
+        }
+        content
+    }
+
+    pub(super) fn accept_command(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(id) = self.active() else {
             return;
         };
-        self.command_dismissed = Some((id, "/compact".into()));
+        // A completion that takes an argument offers the next choices.
+        let more = text.ends_with(' ');
+        self.command_dismissed = (!more).then(|| (id, text.clone()));
         self.states[&id].composer.update(cx, |e, cx| {
-            e.set_content("/compact".into(), window, cx);
+            e.set_content(text, window, cx);
             e.set_picker_navigation(false);
         });
-        self.dismiss_popup(window, cx);
+        if !more {
+            self.dismiss_popup(window, cx);
+        }
         self.draft_changed(id, cx);
     }
     pub(super) fn try_command(&mut self, id: Uuid, cx: &mut Context<Self>) -> bool {
@@ -106,6 +219,19 @@ impl ChatsView {
         let error = match composer_command(&draft.text) {
             ComposerCommand::Message => return false,
             ComposerCommand::Invalid(reason) => Some(reason),
+            ComposerCommand::Extension(command) => {
+                if !draft.attachments.is_empty()
+                    || !draft.skills.is_empty()
+                    || !state.panel_context.is_empty()
+                    || !state.annotations.is_empty()
+                {
+                    Some("Send /extension alone: remove attachments, skills, attached context and annotations first.".into())
+                } else {
+                    self.popup = None;
+                    self.run_extension_command(id, command, cx);
+                    return true;
+                }
+            }
             ComposerCommand::Compact
                 if !draft.attachments.is_empty() || !draft.skills.is_empty() =>
             {

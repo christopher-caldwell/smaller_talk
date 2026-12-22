@@ -35,8 +35,38 @@ pub fn parse_line(line: &[u8]) -> Result<Inbound, &'static str> {
     match text("type")? {
         "request" => {
             let kind = RequestKind::from_key(text("kind")?).ok_or("unknown request kind")?;
-            IncomingRequest::new(text("id")?, kind, text("author")?, text("text")?)
-                .map(Inbound::Request)
+            let mut request =
+                IncomingRequest::new(text("id")?, kind, text("author")?, text("text")?)?;
+            if ["thread", "destination", "thread_title"]
+                .iter()
+                .any(|key| object.contains_key(*key))
+            {
+                let key = text("thread")?;
+                if !valid_id(key) || key == "inbox" {
+                    return Err("invalid thread");
+                }
+                let destination = match text("destination")? {
+                    "new" => None,
+                    id => Some(uuid::Uuid::parse_str(id).map_err(|_| "invalid destination")?),
+                };
+                let title = if object.contains_key("thread_title") {
+                    text("thread_title")?.trim()
+                } else {
+                    &request.author
+                };
+                if title.is_empty()
+                    || title.chars().count() > 80
+                    || title.chars().any(char::is_control)
+                {
+                    return Err("invalid thread title");
+                }
+                request.thread = Some(smaller_talk_domain::ExtensionThread {
+                    key: key.into(),
+                    destination,
+                    title: title.into(),
+                });
+            }
+            Ok(Inbound::Request(request))
         }
         "ack" => {
             let id = text("id")?;
@@ -116,7 +146,20 @@ mod tests {
             ok(r#"{"type":"ack","id":"q1"}"#),
             Ok(Inbound::Ack("q1".into()))
         );
-        // Extra fields, such as a destination, are ignored and never read.
+        let routed = r#"{"type":"request","id":"e","kind":"event","author":"A","text":"t","thread":"a","destination":"new"}"#;
+        let Ok(Inbound::Request(msg)) = ok(routed) else {
+            panic!("expected thread");
+        };
+        assert_eq!(msg.thread.unwrap().key, "a");
+        for invalid in [
+            routed.replace("new", "unknown"),
+            routed.replace("thread", "other"),
+            routed.replace("destination", "other"),
+            routed.replace(r#""a""#, r#""inbox""#),
+        ] {
+            assert!(ok(&invalid).is_err());
+        }
+        // Extra fields do not control the binding.
         assert!(
             ok(r#"{"type":"request","id":"e","kind":"event","author":"A","text":"t","chat":"x"}"#)
                 .is_ok()

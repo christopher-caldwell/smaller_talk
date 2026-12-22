@@ -1,5 +1,36 @@
 use super::*;
 
+mod questions;
+
+fn send_button(id: &'static str, can_send: bool, queued_action: bool) -> gpui::Stateful<gpui::Div> {
+    compact_button_with_hover(id, "", if can_send { ACCENT } else { PANEL_HOVER })
+        .aria_label(if queued_action {
+            "Queue message"
+        } else {
+            "Send message"
+        })
+        .focus(move |s| {
+            s.border_color(rgb(FOCUS))
+                .bg(rgb(if can_send { ACCENT } else { PANEL_HOVER }))
+        })
+        .tab_stop(can_send)
+        .flex_shrink_0()
+        .size(px(30.))
+        .px_0()
+        .py_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(rgb(if can_send { SEND } else { PANEL_HOVER }))
+        .text_color(rgb(if can_send { PANEL } else { MUTED }))
+        .child(
+            icon(if queued_action { "queue" } else { "arrow-up" })
+                .size(px(16.))
+                .text_color(rgb(if can_send { PANEL } else { MUTED })),
+        )
+}
+
 impl ChatsView {
     pub(super) fn render_composer(
         &mut self,
@@ -8,6 +39,25 @@ impl ChatsView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let state = &self.states[&id];
+        let mut composer = div()
+            .id("chat-composer")
+            .debug_selector(|| "assistant-composer".into())
+            .w_full()
+            .max_w(px(800.))
+            .min_w(px(0.))
+            .px_3()
+            .py(px(10.))
+            .rounded_xl()
+            .border_1()
+            .border_color(if state.composer.focus_handle(cx).is_focused(window) {
+                gpui::rgba((FOCUS << 8) | 0x88)
+            } else {
+                quiet_border()
+            })
+            .bg(rgb(COMPOSER))
+            .flex()
+            .flex_col()
+            .gap(px(6.));
         let settings = state.preferences.execution.clone();
         let working = state.activity.is_some();
         let settings_locked =
@@ -81,24 +131,34 @@ impl ChatsView {
                 || !state.panel_context.is_empty()
                 || !state.attachments.is_empty()
                 || !state.annotations.is_empty());
-        let mut composer = div()
-            .id("chat-composer")
-            .w_full()
-            .max_w(px(800.))
-            .min_w(px(0.))
-            .px_3()
-            .py(px(10.))
-            .rounded_xl()
-            .border_1()
-            .border_color(if state.composer.focus_handle(cx).is_focused(window) {
-                gpui::rgba((FOCUS << 8) | 0x88)
+        let send = send_button("send-message", can_send, queued_action)
+            .tooltip(hint(if !selected_skills_valid {
+                "Replace or remove unresolved skills before sending"
+            } else if !provider_enabled {
+                "Enable this provider in Settings or choose another model"
+            } else if !provider_ready {
+                "Check provider installation and sign-in in Settings, then Refresh"
+            } else if !model_available {
+                "Choose an available model before sending"
+            } else if self.global_settings_save.is_saving() {
+                "Saving global settings…"
+            } else if state.enqueue_pending {
+                "Saving message…"
+            } else if state.importing {
+                "Wait for attachments to finish saving"
+            } else if state.settings_pending {
+                "Saving chat settings…"
+            } else if state.settings_error {
+                "Resolve the settings error before sending"
+            } else if queued_action {
+                "Queue message"
             } else {
-                quiet_border()
-            })
-            .bg(rgb(COMPOSER))
-            .flex()
-            .flex_col()
-            .gap(px(6.))
+                "Send message (Enter or Cmd+Enter)"
+            }))
+            .when(can_send, |button| {
+                button.on_click(cx.listener(move |this, _, _, cx| this.send(id, cx)))
+            });
+        composer = composer
             .on_drop(cx.listener(move |this, files: &ExternalPaths, _, cx| {
                 this.import_files(id, files.paths().to_vec(), cx)
             }))
@@ -397,62 +457,6 @@ impl ChatsView {
                     this.save_preferences(id, prefs, cx);
                 }
             }))
-        });
-        let send = compact_button_with_hover(
-            "send-message",
-            "",
-            if can_send { ACCENT } else { PANEL_HOVER },
-        )
-        .aria_label(if queued_action {
-            "Queue message"
-        } else {
-            "Send message"
-        })
-        .focus(move |s| {
-            s.border_color(rgb(FOCUS))
-                .bg(rgb(if can_send { ACCENT } else { PANEL_HOVER }))
-        })
-        .tooltip(hint(if !selected_skills_valid {
-            "Replace or remove unresolved skills before sending"
-        } else if !provider_enabled {
-            "Enable this provider in Settings or choose another model"
-        } else if !provider_ready {
-            "Check provider installation and sign-in in Settings, then Refresh"
-        } else if !model_available {
-            "Choose an available model before sending"
-        } else if self.global_settings_save.is_saving() {
-            "Saving global settings…"
-        } else if state.enqueue_pending {
-            "Saving message…"
-        } else if state.importing {
-            "Wait for attachments to finish saving"
-        } else if state.settings_pending {
-            "Saving chat settings…"
-        } else if state.settings_error {
-            "Resolve the settings error before sending"
-        } else if queued_action {
-            "Queue message"
-        } else {
-            "Send message (Enter or Cmd+Enter)"
-        }))
-        .tab_stop(can_send)
-        .flex_shrink_0()
-        .size(px(30.))
-        .px_0()
-        .py_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(rgb(if can_send { SEND } else { PANEL_HOVER }))
-        .text_color(rgb(if can_send { PANEL } else { MUTED }))
-        .child(
-            icon(if queued_action { "queue" } else { "arrow-up" })
-                .size(px(16.))
-                .text_color(rgb(if can_send { PANEL } else { MUTED })),
-        )
-        .when(can_send, |b| {
-            b.on_click(cx.listener(move |this, _, _, cx| this.send(id, cx)))
         });
         let permission_mode = settings.permission_mode();
         let effective = state.effective_permissions;

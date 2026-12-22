@@ -8,9 +8,9 @@ This guide covers the macOS source tree through [PR 80](https://github.com/chris
 | --- | --- | --- |
 | Look at an existing page and point something out | [Browser and Annotate](browser.md) | User opens a URL. Annotation can include a screenshot and element context. Check the visible page for sensitive information |
 | Explore a tool and discuss a selection | [Local panel](local-panel.md) | A trusted program receives a project folder and serves its own page. An explicit selection can contribute a snapshot to the focused draft |
-| Receive an update or answer a specific question without invoking a model | [Local chat extension](chat-extension.md) | One trusted program is bound to one existing chat. The host persists requests and retries targeted answers until acknowledgment |
+| Receive an update or answer a specific question without invoking a model | [Local chat extension](chat-extension.md) | One trusted program uses an existing chat as its default and can optionally pair with one panel. The host persists requests and retries targeted answers until acknowledgment |
 
-An application may benefit from both protocols. Today they are installed separately. They do not share a process, session, manifest, permission grant or implicit binding. A panel cannot address a chat by name. A request cannot open a panel. Neither protocol exposes transcript history. Keep the composer, model selection, attachments, send decision and conversation in Smaller Talk.
+An application may benefit from both protocols. Today they are installed separately. They do not share a process, session, manifest, permission grant or implicit binding. A panel cannot address a chat by name. A request cannot open a panel. Neither protocol exposes transcript history to an extension. The host can [include local messages in model context](chat-extension.md#behavior) for extension-created chats when explicitly configured. Keep the composer, model selection, attachments, send decision and conversation in Smaller Talk.
 
 ## Know which action you are taking
 
@@ -18,9 +18,9 @@ An application may benefit from both protocols. Today they are installed separat
 | --- | --- | --- |
 | Titled panel draft | Compact chip. Click to inspect or × to remove. Stored with the draft. Identical source, title and text collapse to one chip | No host reply or chat history |
 | Untitled panel draft | Attributed text appended as one undoable edit | No host reply |
-| Add to draft on an open question | Editable quoted question. Preserves any unsent direct reply | No answer |
+| Ask assistant on an open question | Removable question attachment. Preserves any unsent direct reply | No answer |
 | Send in the composer | Normal chat delivery includes the selected context. Titled snapshots become attributed plain text on enqueue | No targeted extension answer |
-| Reply on a question | Host saves a direct answer separately. The composer stays intact | An `answer` for one question. May be redelivered until `ack` |
+| Send reply on a question | A dedicated inline field keeps its own draft | An `answer` for one question. May be redelivered until `ack` |
 
 A title is a display hint. Include enough identity and evidence in the text itself to stand alone. Older hosts may ignore the title. Distinct selections with the same display name need distinguishing text, such as an immutable revision or action ID. The host escapes skill syntax in quoted text. The content may still be misleading or instruct a model. Review it before sending.
 
@@ -28,14 +28,15 @@ A title is a display hint. Include enough identity and evidence in the text itse
 
 ```text
 Panel        open on user gesture → start helper → ready → selection → draft
-             close / change chat / quit → close stdin → helper exits
+             project scope → same-project chat change → focus update
+             close / leave scope / quit → close stdin → helper exits
 
 Chat         start with app → hello → request → persist card
              explicit reply → persist answer → deliver → ack
              disconnect before ack → reconnect → repeat the same answer
 ```
 
-**Panel.** Install a manifest in the user's data folder, never by automatic discovery in a project. Up to 32 manifests are read on startup. Only one panel or ordinary browser can occupy the pane. A saved chat and a project folder are required. Close the current pane before choosing the next. The helper has ten seconds to report ready. Bind output to the focused chat and the exact open instance. Discard late events from a closed or replaced process. A reopened panel must reconstruct its view. It has no right to earlier drafts.
+**Panel.** Install a manifest in the user's data folder, never by automatic discovery in a project. Up to 32 manifests are read on startup. Only one panel or ordinary browser can occupy the pane. A project folder is required. Unpaired panels also require a saved chat. Close the current pane before choosing the next. The helper has ten seconds to report ready. Bind output to the focused chat and the exact open instance. A paired panel can [opt into project scope](local-panel.md#keep-a-paired-panel-open-across-chats) to keep its view while changing conversations. Discard late events from a closed or replaced process. A reopened panel must reconstruct its view. It has no right to earlier drafts.
 
 **Chat.** The host supplies the configured extension and chat identity to storage. Request IDs are scoped to that pair. Replaying an ID should represent the same logical request. Do not recycle one for a different question. Store authoritative results outside the delivery process and acknowledge duplicates safely. An acknowledgment confirms receipt according to the program's contract. It does not establish completion of a background job.
 
@@ -43,7 +44,7 @@ A pending question must remain reachable after a flood of events. The host shows
 
 A saved answer can arrive twice even without a crash. A delivery can race startup replay. Record the business effect before acknowledging, or have a durable way to recognize a replay. Route by request ID. Never guess from the last message or currently selected chat. A changed binding is a new destination, not a migration of old cards.
 
-**Combining the two.** Treat the panel as disposable. If work must continue after it closes, let an independent controller own that work. Keep questions and receipts recoverable outside the webview. One project can have two chats. A matching project path cannot prove an intended recipient. An opaque host-issued binding, explicit destination confirmation and a combined manifest are possible future designs. None is supported by v1. Before adding such a feature, demonstrate the failure with two chats on the same folder and verify revocation and stale instance handling.
+**Combining the two.** Treat the panel as disposable. If work must continue after it closes, let an independent controller own that work. Keep questions and receipts recoverable outside the webview. One project can have two chats. A matching project path cannot prove an intended recipient. To route separate conversations, explicitly [pair the extension with a panel](chat-extension.md#optional-panel-pairing). Keep the configured chat as the transport binding. Each request ID must be unique across all threads of that binding.
 
 ## Building a local helper
 
@@ -71,12 +72,13 @@ For the protocol layer use the [panel fixture](local-panel.md#try-it-with-the-te
 | --- | --- |
 | Start with both manifests, open the menu | Both entries appear. No helper starts until selected |
 | Open A, type a short message, add the same selection twice | One inspectable chip. Original message unchanged. No automatic send |
+| Type `abc` in an embedded text field, press Left, Right, Shift-Left, then `x`. Repeat in the chat composer | The arrows leave the byte count unchanged, then the selected letter is replaced to give `abx`. No control characters or edits in the other field |
 | Change selection in A | Existing chip still describes the original item |
 | Close A and open B | A exits. The chip remains. B gets the selected project only |
 | Switch chats, including two on the same project | Old helper closes. Late output is ignored. Previous draft stays in its own chat |
 | Quit while a panel is live, then reopen | Clean shutdown, no orphan helper. Saved draft and snapshot return. Ordinary browser does not inherit a dead loopback address |
 | Remove A's manifest, restart, use B. Reverse the test | Each can run alone on the same binary. Previously saved context remains independent of its producer |
-| Discuss a fixture question, then reply to it | The ordinary draft and reply field are independent. Only Reply produces an answer |
+| Discuss a fixture question, then reply to it | The composer stays in place. Only submitting the separate reply field produces an answer |
 | Restart with a question pending, then interrupt before ack | Card remains reachable. Same response ID is delivered again. The fixture should handle a duplicate without repeating work |
 
 The first two independent panels used a remote issue snapshot and local source analysis. These exercised very different data paths without a domain-specific host patch. The trial verified closing, switching projects, restarting and uninstalling each panel independently. The table also includes regression targets for future changes. A successful panel test alone says nothing about question delivery or proof of destination.
@@ -85,7 +87,7 @@ The first two independent panels used a remote issue snapshot and local source a
 
 A native WKWebView sits above a conventional GPUI surface. Redirecting hit tests can protect against accidental clicks, but it cannot make a menu visible above the webview. Hiding every page for every popup broke visual continuity. A static screenshot could preserve appearance briefly but would freeze live work. Composition needs separate painting and correct input routing.
 
-The [GPUI Fast change](https://github.com/christopher-caldwell/smaller_talk/pull/75) uses a native surface and an on-demand overlay. Only the Pane layout menu and dismissal backdrop were migrated. Other overlays and divider drag retain the [browser fallback](browser.md). Test the actual combination before claiming a new control overlays WebKit. Reuse the existing pane and release it on close. Do not create one webview for every installed extension.
+The [GPUI Fast change](https://github.com/christopher-caldwell/smaller_talk/pull/75) uses a native surface and an on-demand overlay. The Pane layout, attachment, model, effort and permission menus use this overlay with their dismissal backdrops. The divider resizes the live native view. Other overlays retain the [browser fallback](browser.md). Test the actual combination before claiming a new control overlays WebKit. Reuse the existing pane and release it on close. Do not create one webview for every installed extension.
 
 | Measurement | Observation and implication |
 | --- | --- |

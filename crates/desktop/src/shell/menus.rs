@@ -7,7 +7,10 @@ pub(super) fn copy_chat_id(id: Uuid, cx: &mut gpui::App) {
 
 impl Popup {
     pub(super) fn over_web(&self) -> bool {
-        matches!(self, Self::Panes)
+        matches!(
+            self,
+            Self::Panes | Self::Models | Self::Attachments | Self::Effort | Self::Permissions
+        )
     }
 }
 
@@ -829,16 +832,20 @@ mod tests {
     }
 
     #[test]
-    fn only_the_pane_layout_popup_can_stay_above_the_browser() {
+    fn pane_layout_and_composer_menus_can_stay_above_the_browser() {
         let id = Uuid::nil();
         assert!(Popup::Panes.over_web());
         for popup in [
             Popup::Attachments,
-            Popup::Skills,
-            Popup::SkillDetails,
             Popup::Models,
             Popup::Effort,
             Popup::Permissions,
+        ] {
+            assert!(popup.over_web());
+        }
+        for popup in [
+            Popup::Skills,
+            Popup::SkillDetails,
             Popup::Settings(settings::SettingsPicker::DefaultModel),
             Popup::Chat(id),
             Popup::Assign(id),

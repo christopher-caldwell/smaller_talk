@@ -320,7 +320,7 @@ impl ChatsView {
             && state.width != width
         {
             state.width = width;
-            state.list.remeasure_items(0..state.messages.len());
+            state.list.remeasure_items(0..state.list.item_count());
             if state.follow {
                 state.list.scroll_to_end();
             }
@@ -331,15 +331,16 @@ impl ChatsView {
             window.viewport_size().height - (self.panes_area.height - size.height).max(px(0.));
         let mut detail = div().flex_1().min_w(px(0.)).min_h(px(0.)).flex().flex_col();
         let pending = self.states[&id].pending.is_some() || self.offers.contains_key(&id);
+        let input = self.states[&id].composer.clone();
         if focused && self.focus_composer && self.states[&id].loaded && !self.settings_open {
             if pending && height < px(600.) {
                 self.focus.focus(window, cx);
             } else {
-                self.states[&id].composer.focus_handle(cx).focus(window, cx);
+                input.focus_handle(cx).focus(window, cx);
             }
             self.focus_composer = false;
         }
-        self.states[&id].composer.update(cx, |composer, cx| {
+        input.update(cx, |composer, cx| {
             composer.set_max_rows(composer_rows(f32::from(height), pending), cx)
         });
         if let Some(started_by) = self.render_started_by(id, cx) {
@@ -478,6 +479,18 @@ impl ChatsView {
                     .px(self.content_inset)
                     .pt_2()
                     .child(player),
+            );
+        }
+        if let Some(question) = self.pending_question(id, window, cx) {
+            detail = detail.child(
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .px(self.content_inset)
+                    .pt_2()
+                    .child(question),
             );
         }
         // Keep a compact composer available for queuing while an approval is pending.
@@ -684,6 +697,21 @@ impl ChatsView {
                 |menu| {
                     let mut menu = menu.child(div().h(px(1.)).mx_2().my_1().bg(rgb(BORDER)));
                     for manifest in self.panel.installed() {
+                        if !self.panel_is_open()
+                            && let Err(reason) = self.panel_target(&manifest.id)
+                        {
+                            menu = menu
+                                .child(div().px_3().py_1().text_sm().child(manifest.name.clone()))
+                                .child(
+                                    div()
+                                        .px_3()
+                                        .py_1()
+                                        .text_xs()
+                                        .text_color(rgb(MUTED))
+                                        .child(reason),
+                                );
+                            continue;
+                        }
                         let id = manifest.id.clone();
                         menu = menu.child(
                             menu_item(

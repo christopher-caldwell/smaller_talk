@@ -9,6 +9,7 @@ use smaller_talk_domain::*;
 use uuid::Uuid;
 
 struct RequestRow {
+    thread_id: Option<String>,
     extension_id: String,
     request_id: String,
     chat_id: String,
@@ -17,6 +18,7 @@ struct RequestRow {
     body: String,
     received_at: i64,
     answer: Option<String>,
+    answered_at: Option<i64>,
     resolved_at: Option<i64>,
 }
 
@@ -30,6 +32,7 @@ impl TryFrom<RequestRow> for ExtensionRequest {
     type Error = PersistenceError;
     fn try_from(row: RequestRow) -> Result<Self, Self::Error> {
         Ok(Self {
+            thread: row.thread_id,
             extension: row.extension_id,
             chat: Uuid::parse_str(&row.chat_id).map_err(PersistenceError::new)?,
             id: row.request_id,
@@ -40,9 +43,87 @@ impl TryFrom<RequestRow> for ExtensionRequest {
             text: row.body,
             received_at: time(row.received_at)?,
             answer: row.answer,
+            answered_at: row.answered_at.map(time).transpose()?,
             resolved_at: row.resolved_at.map(time).transpose()?,
         })
     }
+}
+
+async fn project(tx: &mut sqlx::SqliteConnection, chat: &str) -> Result<String, PersistenceError> {
+    sqlx::query_file_scalar!("src/extension/sql/project.sql", chat)
+        .fetch_one(tx)
+        .await
+        .map_err(PersistenceError::new)
+}
+
+/// The mapping, optional empty chat and first request commit together. Replays reuse
+/// the recorded target even after the first event has aged out of request retention.
+async fn route_thread(
+    tx: &mut sqlx::SqliteConnection,
+    extension: &str,
+    chat: &str,
+    thread: &ExtensionThread,
+    at: i64,
+) -> Result<(), PersistenceError> {
+    let refused = || {
+        PersistenceError::new(std::io::Error::other(
+            "invalid extension thread destination",
+        ))
+    };
+    let project_id = project(tx, chat).await?;
+    let existing = sqlx::query_file!("src/extension/sql/thread.sql", extension, chat, thread.key)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(PersistenceError::new)?;
+    if let Some(row) = existing {
+        let target = row.target_id.ok_or_else(refused)?;
+        if (row.created_chat != 0) != thread.destination.is_none()
+            || thread
+                .destination
+                .is_some_and(|id| id.to_string() != target)
+            || project(tx, &target).await? != project_id
+        {
+            return Err(refused());
+        }
+        return Ok(());
+    }
+    let target = if let Some(id) = thread.destination {
+        let target = id.to_string();
+        if project(tx, &target).await? != project_id {
+            return Err(refused());
+        }
+        target
+    } else {
+        let id = Uuid::new_v4();
+        let target = id.to_string();
+        sqlx::query_file!("src/chats/sql/start_chat.sql", target, thread.title, at)
+            .execute(&mut *tx)
+            .await
+            .map_err(PersistenceError::new)?;
+        crate::workspace::save_preferences(
+            &mut *tx,
+            id,
+            &ChatPreferences {
+                project_id: Some(project_id),
+                ..Default::default()
+            },
+        )
+        .await?;
+        target
+    };
+    let created = thread.destination.is_none();
+    sqlx::query_file!(
+        "src/extension/sql/insert_thread.sql",
+        extension,
+        chat,
+        thread.key,
+        target,
+        created
+    )
+    .execute(tx)
+    .await
+    .map_err(PersistenceError::new)?;
+    Ok(())
 }
 
 #[async_trait]
@@ -57,6 +138,7 @@ impl ExtensionStore for SqliteChatStore {
         let chat = binding.chat.to_string();
         let kind = request.kind.key();
         let at = at.timestamp_millis();
+        let thread_id = request.thread.as_ref().map(|t| t.key.as_str());
         let inserted = sqlx::query_file!(
             "src/extension/sql/insert_request.sql",
             binding.id,
@@ -65,12 +147,18 @@ impl ExtensionStore for SqliteChatStore {
             kind,
             request.author,
             request.text,
-            at
+            at,
+            thread_id
         )
         .execute(&mut *tx)
         .await
         .map_err(PersistenceError::new)?
         .rows_affected();
+        if inserted == 1
+            && let Some(thread) = &request.thread
+        {
+            route_thread(&mut tx, &binding.id, &chat, thread, at).await?;
+        }
         let kept = i64::try_from(MAX_KEPT_REQUESTS).unwrap_or(i64::MAX);
         sqlx::query_file!("src/extension/sql/prune.sql", binding.id, chat, kept)
             .execute(&mut *tx)
@@ -164,15 +252,18 @@ impl ExtensionStore for SqliteChatStore {
         &self,
         binding: &ExtensionBinding,
         limit: u32,
+        dedicated: Option<Uuid>,
     ) -> Result<Vec<ExtensionRequest>, PersistenceError> {
         let chat = binding.chat.to_string();
         let limit = i64::from(limit);
+        let target = dedicated.map(|id| id.to_string());
         sqlx::query_file_as!(
             RequestRow,
             "src/extension/sql/requests.sql",
             binding.id,
             chat,
-            limit
+            limit,
+            target
         )
         .fetch_all(self.pool())
         .await

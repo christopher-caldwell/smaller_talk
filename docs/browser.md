@@ -27,7 +27,7 @@ Pages cannot add or change comments. The annotation script and its message handl
 - Snapshots are encoded by ImageIO straight to PNG files in attachment storage on a background thread, with a 160×120 thumbnail. No decoded image is kept; an annotation holds its comment, target description and file paths.
 - There is one web view, no tabs, and no console, network or history capture.
 
-The Pane layout menu and its dismissal backdrop appear above the live page. The browser surface is hidden while other menus, popovers, settings, management views or overlays cover it, and while the divider is being dragged.
+The live page remains visible during divider drags and under the Pane layout, attachment (+), model, effort and permissions menus. Other menus, popovers, settings and management overlays can still hide the page.
 
 ## Comments block
 

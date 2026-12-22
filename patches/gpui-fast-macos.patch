@@ -236,3 +236,29 @@
      }
  }
  
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -2600,2 +2600,23 @@
+ extern "C" fn handle_key_equivalent(this: &Object, _: Sel, native_event: id) -> BOOL {
++    // AppKit offers function keys to ancestor views before keyDown. Running
++    // GPUI's input context here inserts control characters into a focused
++    // native child before that child gets its normal cursor movement.
++    // Keep command shortcuts on the normal menu dispatch path.
++    unsafe {
++        let flags: NSEventModifierFlags = msg_send![native_event, modifierFlags];
++        if !flags.contains(NSEventModifierFlags::NSFunctionKeyMask) {
++            return handle_key_event(this, native_event, true);
++        }
++        let window: id = msg_send![this, window];
++        let responder: id = msg_send![window, firstResponder];
++        if !responder.is_null() && !std::ptr::eq(responder, this) {
++            let is_view: BOOL = msg_send![responder, isKindOfClass: class!(NSView)];
++            if is_view == YES {
++                let child: BOOL = msg_send![responder, isDescendantOf: this];
++                if child == YES {
++                    return msg_send![super(this, class!(NSView)), performKeyEquivalent: native_event];
++                }
++            }
++        }
++    }
+     handle_key_event(this, native_event, true)

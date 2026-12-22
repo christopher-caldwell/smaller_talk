@@ -100,11 +100,33 @@ pub(crate) fn set_menus(cx: &mut App, browser: bool) {
         MenuItem::separator(),
         MenuItem::action("Quit Smaller Talk", Quit),
     ]);
-    cx.set_menus(vec![Menu {
+    let app = Menu {
         name: "Smaller Talk".into(),
         disabled: false,
         items,
-    }]);
+    };
+    // Native views use the macOS responder chain instead of GPUI's input bindings.
+    #[cfg(target_os = "macos")]
+    let menus = {
+        use gpui::OsAction;
+        use gpui_base::input::{Copy, Cut, Paste, SelectAll};
+
+        let edit = Menu {
+            name: "Edit".into(),
+            disabled: false,
+            items: vec![
+                MenuItem::os_action("Cut", Cut, OsAction::Cut),
+                MenuItem::os_action("Copy", Copy, OsAction::Copy),
+                MenuItem::os_action("Paste", Paste, OsAction::Paste),
+                MenuItem::separator(),
+                MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+            ],
+        };
+        vec![app, edit]
+    };
+    #[cfg(not(target_os = "macos"))]
+    let menus = vec![app];
+    cx.set_menus(menus);
 }
 impl Global for Root {}
 
@@ -261,6 +283,15 @@ fn main() -> anyhow::Result<()> {
     // turn asks.
     let linked_server = smaller_talk_infrastructure::LinkedChatServer::new();
     let app_approvals = Arc::new(AppApprovals::default());
+    // Off unless the user wrote `chat-extension.json` in the data folder.
+    let (extension_output, extension_events) = tokio::sync::mpsc::unbounded_channel();
+    let extension = startup::chat_extension(
+        &runtime,
+        &data_dir,
+        store.clone(),
+        chats.clone(),
+        extension_output,
+    );
     let conversation = Arc::new(
         ConversationService::new(
             store.clone(),
@@ -274,6 +305,7 @@ fn main() -> anyhow::Result<()> {
         .with_accepted_input_writes(store.clone())
         .with_settings(store.clone())
         .with_instructions(instructions.clone(), store.clone())
+        .with_extension(extension.as_ref().map(|(s, _)| s.clone()))
         .with_skills(skills.clone(), store.clone())
         .with_display(store.clone())
         .with_plans(store.clone())
@@ -380,15 +412,6 @@ fn main() -> anyhow::Result<()> {
             generator,
         )
         .with_app_context(store.clone(), store.clone()),
-    );
-    // Off unless the user wrote `chat-extension.json` in the data folder.
-    let (extension_output, extension_events) = tokio::sync::mpsc::unbounded_channel();
-    let extension = startup::chat_extension(
-        &runtime,
-        &data_dir,
-        store.clone(),
-        chats.clone(),
-        extension_output,
     );
     let services = shell::Services {
         diagnostics,

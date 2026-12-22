@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO extension_threads(extension_id, chat_id, thread_id, target_id, created_chat)\nVALUES (?, ?, ?, ?, ?);\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "1f9ebd792b092245319f73123b7a8d78e65a61dc88e433f2e08ee855fb766280"
+}

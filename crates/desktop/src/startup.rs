@@ -159,14 +159,18 @@ pub fn chat_extension(
             return None;
         }
     };
-    let service = std::sync::Arc::new(ExtensionService::new(
-        store,
-        ExtensionBinding {
-            id: config.id.clone(),
-            chat: config.chat,
-        },
-        events.clone(),
-    ));
+    let service = std::sync::Arc::new(
+        ExtensionService::new(
+            store,
+            ExtensionBinding {
+                id: config.id.clone(),
+                chat: config.chat,
+            },
+            events.clone(),
+        )
+        .paired_with(config.panel.clone())
+        .share_thread_history(config.share_thread_history),
+    );
     // Show what an earlier run saved before the extension says anything.
     let _ = events.send(ExtensionEvent::Requests(config.chat));
     let supervisor = ExtensionSupervisor::start(

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT extension_id, request_id, chat_id, kind, author, body, received_at, answer, resolved_at\nFROM extension_requests WHERE extension_id = ? AND chat_id = ? AND request_id = ?;\n",
+  "query": "SELECT extension_id, request_id, thread_id, chat_id, kind, author, body, received_at, answer, answered_at, resolved_at\nFROM extension_requests WHERE extension_id = ? AND chat_id = ? AND request_id = ?;\n",
   "describe": {
     "columns": [
       {
@@ -14,38 +14,48 @@
         "type_info": "Text"
       },
       {
-        "name": "chat_id",
+        "name": "thread_id",
         "ordinal": 2,
         "type_info": "Text"
       },
       {
-        "name": "kind",
+        "name": "chat_id",
         "ordinal": 3,
         "type_info": "Text"
       },
       {
-        "name": "author",
+        "name": "kind",
         "ordinal": 4,
         "type_info": "Text"
       },
       {
-        "name": "body",
+        "name": "author",
         "ordinal": 5,
         "type_info": "Text"
       },
       {
-        "name": "received_at",
+        "name": "body",
         "ordinal": 6,
+        "type_info": "Text"
+      },
+      {
+        "name": "received_at",
+        "ordinal": 7,
         "type_info": "Integer"
       },
       {
         "name": "answer",
-        "ordinal": 7,
+        "ordinal": 8,
         "type_info": "Text"
       },
       {
+        "name": "answered_at",
+        "ordinal": 9,
+        "type_info": "Integer"
+      },
+      {
         "name": "resolved_at",
-        "ordinal": 8,
+        "ordinal": 10,
         "type_info": "Integer"
       }
     ],
@@ -55,14 +65,16 @@
     "nullable": [
       false,
       false,
+      true,
       false,
       false,
       false,
       false,
       false,
       true,
+      true,
       true
     ]
   },
-  "hash": "42c3047125019c7d2a6eddb0aefb0b5f97333e289ac92969b94e545fcabfe4e6"
+  "hash": "22d3d87bc952bbb23a57ed58f0f787dfd1e51c27aedca84b427c5400ad79cd48"
 }

@@ -5,3 +5,10 @@ scene. With native content present, dismissal clears that layer and shrinks its
 drawable to one pixel until it is needed again. When only the two standard GPUI
 surfaces remain and their paint order permits it, the base renderer draws the
 whole frame and releases the overlay renderer. Upstream licenses are retained.
+
+## Native keyboard focus
+
+When a child view owns keyboard focus, GPUI delegates function-key events to
+NSView. Otherwise AppKit can insert U+001C and U+001D into WebKit through
+GPUI’s input context before WebKit handles Left and Right. Keep ordinary
+GPUI key handling for the composer. See the [panel regression check](../docs/extensions.md).

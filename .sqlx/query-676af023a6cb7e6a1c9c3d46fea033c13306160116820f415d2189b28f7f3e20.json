@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO extension_requests (extension_id, request_id, chat_id, kind, author, body, received_at, thread_id)\nVALUES (?, ?, ?, ?, ?, ?, ?, ?)\nON CONFLICT (extension_id, chat_id, request_id) DO NOTHING;\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "676af023a6cb7e6a1c9c3d46fea033c13306160116820f415d2189b28f7f3e20"
+}

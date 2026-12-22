@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT project_id AS \"project_id!\" FROM chat_settings JOIN chats ON id = chat_id\nWHERE chat_id = ? AND project_id IS NOT NULL AND archived_at IS NULL;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "project_id!",
+        "ordinal": 0,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "0ed29ca706438350356ae5d7c018df58ff2da61a985715ce5155454f5f7d1707"
+}

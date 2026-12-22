@@ -30,15 +30,17 @@ const FAST: Backoff = Backoff {
 };
 
 #[derive(Default)]
-struct CountingExecutor(AtomicUsize);
+struct CountingExecutor(AtomicUsize, std::sync::Mutex<Vec<String>>);
 
 #[async_trait]
 impl ExecutionAdapter for CountingExecutor {
     async fn execute(
         &self,
-        _: ExecutionRequest,
-        _: mpsc::UnboundedSender<ExecutionEvent>,
+        req: ExecutionRequest,
+        events: mpsc::UnboundedSender<ExecutionEvent>,
     ) -> Result<(), ExecutionError> {
+        self.1.lock().unwrap().push(req.full_prompt());
+        let _ = events.send(ExecutionEvent::TextDelta("Answer".into()));
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -109,6 +111,8 @@ impl Harness {
             events_out,
         ));
         let config = ExtensionConfig {
+            panel: None,
+            share_thread_history: false,
             id: "fixture".into(),
             chat: self.chat,
             command: FIXTURE.into(),
@@ -359,6 +363,15 @@ fn configuration_is_explicit_and_strict() {
     let chat = Uuid::new_v4();
     let good = format!(r#"{{"id":"demo-1","chat":"{chat}","command":"/bin/echo","args":["a"]}}"#);
     let config = ExtensionConfig::parse(&good).unwrap();
+    assert!(!config.share_thread_history);
+    let paired = format!(
+        r#"{{"id":"d","chat":"{chat}","command":"/bin/echo","panel":"fixture","share_thread_history":true}}"#
+    );
+    assert!(
+        ExtensionConfig::parse(&paired)
+            .unwrap()
+            .share_thread_history
+    );
     assert_eq!((config.chat, config.args), (chat, vec!["a".to_owned()]));
     for bad in [
         format!(r#"{{"id":"d","chat":"{chat}","command":"relative"}}"#),
@@ -444,4 +457,143 @@ async fn requests_are_scoped_to_extension_and_chat_and_pending_questions_stay_re
             .iter()
             .all(|r| r.chat == harness.chat && r.extension == "one")
     );
+}
+
+#[tokio::test]
+async fn paired_threads_reuse_their_own_empty_chat_and_keep_the_transport_binding() {
+    let h = Harness::new(&[]).await;
+    let db = store(&h.database).await;
+    let project = Project {
+        id: Uuid::new_v4(),
+        name: "Tests".into(),
+        folder: None,
+    };
+    db.save_project(&project).await.unwrap();
+    let prefs = ChatPreferences {
+        project_id: Some(project.id.to_string()),
+        ..Default::default()
+    };
+    db.save_preferences(h.chat, &prefs).await.unwrap();
+    let binding = ExtensionBinding {
+        id: "fixture".into(),
+        chat: h.chat,
+    };
+    let service =
+        || ExtensionService::new(db.clone(), binding.clone(), mpsc::unbounded_channel().0);
+    let request = |id: &str, key: &str, destination: Option<Uuid>| {
+        let mut q = IncomingRequest::new(id, RequestKind::Question, "Operator", "Which?").unwrap();
+        q.thread = Some(ExtensionThread {
+            key: key.into(),
+            destination,
+            title: "Test conversation".into(),
+        });
+        q
+    };
+    let first = request("q1", "a", None);
+    assert!(service().receive(first.clone()).await.is_err());
+    let paired = || service().paired_with(Some("fixture".into()));
+    assert_eq!(
+        paired().receive(first.clone()).await.unwrap(),
+        Received::Stored
+    );
+    let target = paired().requests(50).await.unwrap()[0].chat;
+    assert_ne!(target, h.chat);
+    assert_eq!(db.preferences(target).await.unwrap(), prefs);
+    assert_eq!(
+        db.find_chat(target).await.unwrap().unwrap().title,
+        "Test conversation"
+    );
+    assert_eq!(
+        paired().receive(first).await.unwrap(),
+        Received::Redelivered
+    );
+    paired().receive(request("q2", "a", None)).await.unwrap();
+    paired()
+        .receive(request("q3", "b", Some(h.chat)))
+        .await
+        .unwrap();
+    assert!(
+        paired()
+            .receive(request("q4", "a", Some(h.chat)))
+            .await
+            .is_err()
+    );
+    assert!(paired().receive(request("q5", "b", None)).await.is_err());
+    let outside = ChatService::new(db.clone(), db.clone())
+        .create_empty_chat()
+        .await
+        .unwrap();
+    assert!(
+        paired()
+            .receive(request("q6", "c", Some(outside.id)))
+            .await
+            .is_err()
+    );
+    assert!(
+        paired()
+            .receive(request("q1", "b", Some(h.chat)))
+            .await
+            .is_err()
+    );
+    let items = paired().requests(50).await.unwrap();
+    assert_eq!(
+        items.iter().map(|q| q.chat).collect::<Vec<_>>(),
+        [target, target, h.chat]
+    );
+    paired().answer("q2", "yes").await.unwrap();
+    assert!(paired().thread_context(target).await.unwrap().is_none());
+    let shared = Arc::new(paired().share_thread_history(true));
+    assert!(shared.thread_context(h.chat).await.unwrap().is_none());
+    let mut reused = request("other", "extra", Some(target));
+    reused.text = "Which region?".into();
+    paired().receive(reused).await.unwrap();
+    let mut unrelated = request("unrelated", "elsewhere", None);
+    unrelated.text = "Private in another chat".into();
+    paired().receive(unrelated).await.unwrap();
+    let existing = ChatService::new(db.clone(), db.clone())
+        .create_empty_chat()
+        .await
+        .unwrap()
+        .id;
+    db.save_preferences(existing, &prefs).await.unwrap();
+    paired()
+        .receive(request("manual", "ordinary", Some(existing)))
+        .await
+        .unwrap();
+    assert!(shared.thread_context(existing).await.unwrap().is_none());
+    let conversation = h.conversation.with_extension(Some(shared));
+    let ask = || {
+        conversation.send_message(
+            SendMessageInput {
+                chat_id: target,
+                prompt: "What is pending?".into(),
+            },
+            mpsc::unbounded_channel().0,
+        )
+    };
+    ask().await.unwrap();
+    let question = h.executor.1.lock().unwrap()[0].clone();
+    assert_eq!(question.matches("Which?").count(), 2);
+    assert!(question.contains("yes") && question.ends_with("What is pending?"));
+    assert!(question.contains("Which region?") && !question.contains("Private in another chat"));
+    let mut event = request("finished", "extra", Some(target));
+    event.kind = RequestKind::Event;
+    event.text = "All finished".into();
+    paired().receive(event).await.unwrap();
+    ask().await.unwrap();
+    let completion = h.executor.1.lock().unwrap()[1].clone();
+    let latest = completion
+        .lines()
+        .find(|line| line.starts_with("Latest extension message"))
+        .unwrap();
+    assert!(latest.contains("All finished") && latest.contains("extra"));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    paired().connected(tx).await.unwrap();
+    assert_eq!(rx.try_recv().unwrap().id, "q2");
+    paired().acknowledge("q2").await.unwrap();
+    assert_eq!(
+        paired().requests(50).await.unwrap()[1].state(),
+        RequestState::Resolved
+    );
+    assert_eq!(h.executor.0.load(Ordering::SeqCst), 2);
 }

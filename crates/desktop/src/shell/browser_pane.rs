@@ -66,6 +66,10 @@ impl BrowserUi {
         self.page.url = url.to_owned();
     }
 
+    pub(super) fn clear_error(&mut self) {
+        self.error = None;
+    }
+
     /// Show `error` in the pane's notice bar.
     pub fn set_error(&mut self, error: String) {
         self.error = Some(error);
@@ -517,12 +521,11 @@ impl ChatsView {
     }
 
     /// Whether GPUI is drawing something the web view would cover.
-    fn browser_covered(&self, overlays: bool) -> bool {
+    pub(super) fn browser_covered(&self, overlays: bool) -> bool {
         overlays
             || self.popup.as_ref().is_some_and(|p| !p.over_web())
             || self.settings_open
             || self.management.is_some()
-            || self.browser.resizing
     }
 
     /// Show or hide the web view for this frame and keep its pins in step with the chat.

@@ -1,4 +1,4 @@
-//! Requests a user-configured local extension sends to one chat.
+//! Requests a user-configured local extension sends to its bound conversations.
 //!
 //! The wire format belongs to Infrastructure. These types hold what the host accepts, shows and
 //! answers, with the limits that keep a misbehaving child bounded.
@@ -49,10 +49,18 @@ pub enum RequestState {
     Resolved,
 }
 
-/// A request that passed the size and content limits. Neither the extension nor the chat is part
-/// of it: the host supplies both.
+/// A locally installed panel may pair with its extension to route requests within a project.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExtensionThread {
+    pub key: String,
+    /// None creates a new chat on first delivery. Redelivery reuses that same chat.
+    pub destination: Option<Uuid>,
+    pub title: String,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IncomingRequest {
+    pub thread: Option<ExtensionThread>,
     pub id: String,
     pub kind: RequestKind,
     pub author: String,
@@ -77,6 +85,7 @@ impl IncomingRequest {
             return Err("the author is empty, too long or has control characters");
         }
         Ok(Self {
+            thread: None,
             id: id.to_owned(),
             kind,
             author: author.to_owned(),
@@ -109,6 +118,7 @@ pub fn plain_text(text: &str) -> Result<String, &'static str> {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExtensionRequest {
+    pub thread: Option<String>,
     pub extension: String,
     pub chat: Uuid,
     pub id: String,
@@ -117,6 +127,7 @@ pub struct ExtensionRequest {
     pub text: String,
     pub received_at: DateTime<Utc>,
     pub answer: Option<String>,
+    pub answered_at: Option<DateTime<Utc>>,
     pub resolved_at: Option<DateTime<Utc>>,
 }
 

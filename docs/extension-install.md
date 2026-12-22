@@ -16,7 +16,7 @@ Check what the extension does and where it can post. If you trust it, choose **I
 
 Smaller Talk looks for required programs automatically. Use **Show details** to change a program, choose optional files or inspect the source, signing key, startup commands and changes. Sharing with your assistant is off by default. If you turn it on, messaging your assistant in a chat the extension created also sends recent extension updates and your replies.
 
-A package with a chat helper is bound to the saved chat you install it from, its inbox. A paired one needs that chat to be in a project. Updates keep that binding, the source and the panel and helper ids. Only one chat helper can run, manual or installed. Manual `panels/*.json` and `chat-extension.json` files are shown as **Manual**, are never changed, and keep their ids.
+A package with a chat helper is bound to the chat you install it from. Installing from a new chat saves it without sending a message to an AI provider. A paired one needs that chat to be in a project. Updates keep that binding, the source and the panel and helper ids. Only one chat helper can run, manual or installed. Manual `panels/*.json` and `chat-extension.json` files are shown as **Manual**, are never changed, and keep their ids.
 
 After disabling or uninstalling a managed helper, its saved events, questions and answers remain visible as read-only history. They do not enter model context or go to a different helper. If the inbox moves outside its saved project folder, Smaller Talk skips the package and reports the problem in `/extension list`.
 

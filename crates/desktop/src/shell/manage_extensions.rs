@@ -284,6 +284,9 @@ impl ChatsView {
     }
 
     pub(super) fn close_extension_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.manage.busy && matches!(self.manage.dialog, Some(Dialog::Review(_))) {
+            return;
+        }
         // Dropping a review removes its staged copy.
         self.manage.dialog = None;
         self.focus_composer = true;
@@ -292,13 +295,16 @@ impl ChatsView {
 
     /// The chat a new chat helper would be bound to.
     fn extension_inbox(&self, id: Uuid) -> Result<ChatBinding, String> {
-        const OPEN: &str = "Open an existing chat in your project and try again. New chats are saved after the first message.";
-        let chat = self
-            .chats
-            .iter()
-            .find(|c| c.id == id)
-            .filter(|_| !self.is_new_chat(id))
-            .ok_or(OPEN)?;
+        let title = if self.is_new_chat(id) {
+            "New chat"
+        } else {
+            &self
+                .chats
+                .iter()
+                .find(|c| c.id == id)
+                .ok_or("Open a chat and try again.")?
+                .title
+        };
         let project = self
             .states
             .get(&id)
@@ -306,12 +312,7 @@ impl ChatsView {
             .and_then(|s| s.preferences.project_id.clone())
             .or_else(|| self.metadata.get(&id).and_then(|m| m.project_id.clone()))
             .and_then(|p| self.projects.iter().find(|x| x.id.to_string() == p));
-        let title: String = chat
-            .title
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(80)
-            .collect();
+        let title: String = title.chars().filter(|c| !c.is_control()).take(80).collect();
         Ok(ChatBinding {
             chat: id,
             chat_title: if title.trim().is_empty() {
@@ -335,6 +336,7 @@ impl ChatsView {
         cx: &mut Context<Self>,
     ) {
         let inbox = self.extension_inbox(origin.chat);
+        let draft = self.is_new_chat(origin.chat).then_some(origin.chat);
         let Some(admin) = &self.manage.admin else {
             return;
         };
@@ -359,7 +361,7 @@ impl ChatsView {
                 .map_err(|e| e.to_string())??;
             let mut waiting = Waiting::default();
             if let (Some(binding), Some(helper)) = (&review.binding, &staged.manifest.chat) {
-                if chats
+                if draft != Some(binding.chat) && chats
                     .find_chat(binding.chat)
                     .await
                     .map_err(|e| e.to_string())?
@@ -442,6 +444,66 @@ impl ChatsView {
     }
 
     fn install_reviewed_extension(&mut self, cx: &mut Context<Self>) {
+        if self.manage.busy {
+            return;
+        }
+        if let Some(Dialog::Review(review)) = &self.manage.dialog
+            && let Some(binding) = &review.review.binding
+            && self.is_new_chat(binding.chat)
+        {
+            let id = binding.chat;
+            if self.extension_inbox(id).ok().as_ref().map(|b| &b.project) != Some(&binding.project)
+                || self
+                    .session
+                    .new_chat
+                    .as_ref()
+                    .is_some_and(|d| d.submitted.is_some())
+            {
+                self.manage.dialog = Some(Dialog::Notice(
+                    "The chat changed. Start the installation again.".into(),
+                ));
+                return;
+            }
+            let preferences = self.states[&id].preferences.clone();
+            let chat = smaller_talk_application::NewChat {
+                id,
+                title: review.staged.manifest.name.clone(),
+                created_at: chrono::Utc::now(),
+                binding: None,
+            };
+            let chats = self.services.chats.clone();
+            self.manage.busy = true;
+            let work = self
+                .services
+                .runtime
+                .spawn(async move { chats.create_configured_chat(chat, Some(preferences)).await });
+            cx.spawn(async move |this, cx| {
+                let result = work
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r.map_err(|e| e.to_string()));
+                let _ = this.update(cx, |this, cx| {
+                    this.manage.busy = false;
+                    match result {
+                        Ok(chat) => {
+                            this.session.new_chat = None;
+                            this.chats.insert(0, chat);
+                            this.save_session();
+                            this.draft_changed(id, cx);
+                            this.install_reviewed_extension(cx);
+                        }
+                        Err(why) => {
+                            if let Some(Dialog::Review(review)) = &mut this.manage.dialog {
+                                review.error = Some(why);
+                            }
+                            cx.notify();
+                        }
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
         let Some(admin) = &self.manage.admin else {
             return;
         };

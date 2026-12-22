@@ -153,6 +153,42 @@ fn a_chat_helper_binds_to_the_chat_it_was_installed_from(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_new_inbox_is_saved_only_on_confirmation(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let source = package(
+        &root,
+        "helper",
+        serde_json::json!({"protocols": {"chat": 1},
+            "chat": {"id": "helper", "command": "/bin/sh", "args": ["{package}/run.py", "{chat}"]}}),
+    );
+    let mut harness = Harness::new();
+
+    let (view, cx) = harness.open("First", cx);
+    let chat = view.update(cx, |v, cx| {
+        v.new_chat(cx);
+        v.active().unwrap()
+    });
+    cx.run_until_parked();
+    let packages = enable(&harness, &view, &root.join("data"), cx);
+    submit(
+        &view,
+        chat,
+        &format!("/extension install {}", source.display()),
+        cx,
+    );
+    wait(&view, cx, |v| v.manage.dialog.is_some());
+    view.update(cx, |v, cx| {
+        assert!(v.is_new_chat(chat));
+        v.install_reviewed_extension(cx)
+    });
+    wait(&view, cx, |v| !v.manage.busy && !v.is_new_chat(chat));
+    let (_, config) = packages.launches().chat.unwrap();
+    assert_eq!(config.chat, chat);
+    assert_eq!(config.args[1], chat.to_string());
+}
+
+#[gpui::test]
 fn completion_offers_commands_and_leaves_finished_ones_to_enter(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let mut harness = Harness::new();

@@ -443,7 +443,7 @@ impl Packages {
                 let binding = inbox?;
                 if (chat.paired || manifest.uses("project")) && binding.project.is_none() {
                     return Err(
-                        "Open a saved chat in a project with a folder on this Mac, then try again."
+                        "Choose a project with a folder on this Mac, then try again in a chat there."
                             .into(),
                     );
                 }

@@ -1731,6 +1731,15 @@ impl ChatService {
             execution,
             ..Default::default()
         });
+        self.create_configured_chat(chat, preferences).await
+    }
+
+    /// Save an empty chat and its project together, without starting a provider turn.
+    pub async fn create_configured_chat(
+        &self,
+        chat: NewChat,
+        preferences: Option<ChatPreferences>,
+    ) -> Result<Chat, CreateChatError> {
         let Some(writes) = &self.setup_writes else {
             return Err(CreateChatError::Storage(PersistenceError::new(
                 std::io::Error::other("atomic chat setup is unavailable"),

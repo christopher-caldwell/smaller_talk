@@ -24,6 +24,8 @@ Create `chat-extension.json` in the [data folder](chat-workspace.md#local-data) 
 
 The app starts the program at launch and closes its stdin at quit (killing it after two seconds). If it exits, it is started again after 1 s, doubling to 30 s. If it sends 20 invalid lines in one run it is stopped until the app restarts.
 
+A packaged helper can be [installed from the composer](extension-install.md) without this file. A `chat-extension.json` you wrote takes precedence.
+
 ## Wire format
 
 One JSON object per line, UTF-8, at most 64 KiB per line. Unknown fields are ignored. The program cannot change its transport binding.

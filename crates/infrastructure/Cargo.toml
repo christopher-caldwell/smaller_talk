@@ -24,6 +24,12 @@ vt100 = "0.18"
 rustix = { version = "1", features = ["process", "termios"] }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 tempfile = "3"
+serde.workspace = true
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+minisign-verify = "0.2.5"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+minisign = "0.7"

@@ -2,8 +2,8 @@
 //! or package code is involved; see `docs/extension-install.md`.
 use super::*;
 use smaller_talk_infrastructure::{
-    ChatBinding, Failure, Fetch, PackageSource, PackageState, Packages, Record, Review, Staged,
-    fingerprint,
+    ChatBinding, Failure, Fetch, PackageSource, PackageState, Packages, Record, Review, Setting,
+    SettingKind, Staged, fingerprint,
 };
 
 /// What the app hands the view so it can manage extensions.
@@ -91,8 +91,30 @@ pub(super) struct Reviewing {
     review: Review,
     settings: BTreeMap<String, PathBuf>,
     share: bool,
+    details: bool,
     waiting: Waiting,
     error: Option<String>,
+}
+
+impl Reviewing {
+    fn in_details(&self, setting: &Setting) -> bool {
+        // If an existing file disappeared, prompt for a replacement instead of silently resetting it.
+        if self.missing_saved_path(setting) {
+            return false;
+        }
+        setting.optional
+            || setting.kind == SettingKind::Executable
+                && self.review.settings.contains_key(&setting.name)
+    }
+
+    fn missing_saved_path(&self, setting: &Setting) -> bool {
+        !self.review.settings.contains_key(&setting.name)
+            && self
+                .review
+                .previous
+                .as_ref()
+                .is_some_and(|p| p.settings.contains_key(&setting.name))
+    }
 }
 
 /// The composer text a command came from, to clear once it is accepted.
@@ -262,6 +284,9 @@ impl ChatsView {
     }
 
     pub(super) fn close_extension_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.manage.busy && matches!(self.manage.dialog, Some(Dialog::Review(_))) {
+            return;
+        }
         // Dropping a review removes its staged copy.
         self.manage.dialog = None;
         self.focus_composer = true;
@@ -270,13 +295,16 @@ impl ChatsView {
 
     /// The chat a new chat helper would be bound to.
     fn extension_inbox(&self, id: Uuid) -> Result<ChatBinding, String> {
-        const OPEN: &str = "Open the saved project chat that should be the inbox, then run this again. A new chat is saved after its first message.";
-        let chat = self
-            .chats
-            .iter()
-            .find(|c| c.id == id)
-            .filter(|_| !self.is_new_chat(id))
-            .ok_or(OPEN)?;
+        let title = if self.is_new_chat(id) {
+            "New chat"
+        } else {
+            &self
+                .chats
+                .iter()
+                .find(|c| c.id == id)
+                .ok_or("Open a chat and try again.")?
+                .title
+        };
         let project = self
             .states
             .get(&id)
@@ -284,12 +312,7 @@ impl ChatsView {
             .and_then(|s| s.preferences.project_id.clone())
             .or_else(|| self.metadata.get(&id).and_then(|m| m.project_id.clone()))
             .and_then(|p| self.projects.iter().find(|x| x.id.to_string() == p));
-        let title: String = chat
-            .title
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(80)
-            .collect();
+        let title: String = title.chars().filter(|c| !c.is_control()).take(80).collect();
         Ok(ChatBinding {
             chat: id,
             chat_title: if title.trim().is_empty() {
@@ -313,6 +336,7 @@ impl ChatsView {
         cx: &mut Context<Self>,
     ) {
         let inbox = self.extension_inbox(origin.chat);
+        let draft = self.is_new_chat(origin.chat).then_some(origin.chat);
         let Some(admin) = &self.manage.admin else {
             return;
         };
@@ -337,13 +361,13 @@ impl ChatsView {
                 .map_err(|e| e.to_string())??;
             let mut waiting = Waiting::default();
             if let (Some(binding), Some(helper)) = (&review.binding, &staged.manifest.chat) {
-                if chats
+                if draft != Some(binding.chat) && chats
                     .find_chat(binding.chat)
                     .await
                     .map_err(|e| e.to_string())?
                     .is_none()
                 {
-                    return Err("Its chat no longer exists. Uninstall it, then install again from the new inbox chat.".into());
+                    return Err("The original chat was deleted. Uninstall the extension, then install it again from another chat.".into());
                 }
                 waiting = waiting_on(store.as_ref(), &helper.id, binding.chat).await?;
             }
@@ -363,6 +387,7 @@ impl ChatsView {
                         this.open_extension_dialog(
                             Dialog::Review(Box::new(Reviewing {
                                 settings: review.settings.clone(),
+                                details: false,
                                 share: review.is_update()
                                     && review
                                         .previous
@@ -419,6 +444,66 @@ impl ChatsView {
     }
 
     fn install_reviewed_extension(&mut self, cx: &mut Context<Self>) {
+        if self.manage.busy {
+            return;
+        }
+        if let Some(Dialog::Review(review)) = &self.manage.dialog
+            && let Some(binding) = &review.review.binding
+            && self.is_new_chat(binding.chat)
+        {
+            let id = binding.chat;
+            if self.extension_inbox(id).ok().as_ref().map(|b| &b.project) != Some(&binding.project)
+                || self
+                    .session
+                    .new_chat
+                    .as_ref()
+                    .is_some_and(|d| d.submitted.is_some())
+            {
+                self.manage.dialog = Some(Dialog::Notice(
+                    "The chat changed. Start the installation again.".into(),
+                ));
+                return;
+            }
+            let preferences = self.states[&id].preferences.clone();
+            let chat = smaller_talk_application::NewChat {
+                id,
+                title: review.staged.manifest.name.clone(),
+                created_at: chrono::Utc::now(),
+                binding: None,
+            };
+            let chats = self.services.chats.clone();
+            self.manage.busy = true;
+            let work = self
+                .services
+                .runtime
+                .spawn(async move { chats.create_configured_chat(chat, Some(preferences)).await });
+            cx.spawn(async move |this, cx| {
+                let result = work
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r.map_err(|e| e.to_string()));
+                let _ = this.update(cx, |this, cx| {
+                    this.manage.busy = false;
+                    match result {
+                        Ok(chat) => {
+                            this.session.new_chat = None;
+                            this.chats.insert(0, chat);
+                            this.save_session();
+                            this.draft_changed(id, cx);
+                            this.install_reviewed_extension(cx);
+                        }
+                        Err(why) => {
+                            if let Some(Dialog::Review(review)) = &mut this.manage.dialog {
+                                review.error = Some(why);
+                            }
+                            cx.notify();
+                        }
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
         let Some(admin) = &self.manage.admin else {
             return;
         };
@@ -432,15 +517,22 @@ impl ChatsView {
             review.share,
         ) {
             Ok(record) => {
-                let off = if record.state == PackageState::Disabled {
-                    " It stays disabled."
+                let verb = if review.review.is_update() {
+                    "updated"
                 } else {
-                    ""
+                    "installed"
                 };
-                let notice = format!(
-                    "{} {} is saved. It takes effect the next time you open Smaller Talk.{off}",
-                    record.name, record.version
-                );
+                let next = if record.state == PackageState::Disabled {
+                    "It stays turned off.".to_owned()
+                } else if let Some(panel) = &review.staged.manifest.panel {
+                    format!(
+                        "Quit and reopen Smaller Talk, then choose Pane layout → Open {}.",
+                        panel.name
+                    )
+                } else {
+                    "Quit and reopen Smaller Talk to start using it.".to_owned()
+                };
+                let notice = format!("{} is {verb}. {next}", record.name);
                 self.manage.dialog = Some(Dialog::Notice(notice));
             }
             Err(why) => review.error = Some(why),
@@ -539,6 +631,7 @@ impl ChatsView {
         if std::mem::take(&mut self.manage.needs_focus) {
             focus.focus(window, cx);
         }
+        let review_open = matches!(self.manage.dialog, Some(Dialog::Review(_)));
         let body = match self.manage.dialog.as_ref()? {
             Dialog::List => self.render_extension_list(cx),
             Dialog::Review(review) => self.render_extension_review(review, cx),
@@ -567,13 +660,23 @@ impl ChatsView {
                 .bg(gpui::rgba(0x00000088))
                 .child(
                     body.id("extension-dialog-card")
-                        .w(px(640.))
                         .max_w(gpui::relative(0.94))
                         .max_h(gpui::relative(0.9))
-                        .overflow_y_scroll()
-                        .p_4()
-                        .rounded_md()
-                        .bg(rgb(PANEL)),
+                        .when(!review_open, |card| {
+                            card.w(px(640.))
+                                .overflow_y_scroll()
+                                .p_4()
+                                .rounded_md()
+                                .bg(rgb(PANEL))
+                        })
+                        .when(review_open, |card| {
+                            card.w(px(484.))
+                                .rounded_xl()
+                                .bg(rgb(BACKGROUND))
+                                .border_1()
+                                .border_color(rgb(BORDER))
+                                .shadow_lg()
+                        }),
                 )
                 .into_any_element(),
         )
@@ -698,184 +801,416 @@ impl ChatsView {
             staged,
             review,
             settings,
-            share,
+            details,
             waiting,
             error,
+            ..
         } = reviewing;
         let manifest = &staged.manifest;
         let update = review.is_update();
-        // Replies saved for this chat go out again, however the package was removed before.
         let reconnect = review.reconnect || !update && !waiting.lines().is_empty();
-        let title = format!(
-            "{} {} {}",
-            if update { "Update" } else { "Install" },
-            manifest.name,
-            manifest.version
-        );
-        let next = std::cell::Cell::new(0usize);
-        let line = |text: String| {
-            let n = next.get();
-            next.set(n + 1);
-            dialog_text(("review", n), text).text_sm()
+        let verb = if update { "Update" } else { "Install" };
+        let source = match &staged.source {
+            PackageSource::Github { owner, .. } => format!("{owner} on GitHub"),
+            PackageSource::Folder { path } => format!(
+                "Local folder · {}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ),
         };
-        let mut card = div()
+        let title = format!("{verb} {}", manifest.name);
+        let mut body = div()
+            .id("review-body")
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .px_5()
+            .pt_5()
+            .pb_3()
+            .child(
+                dialog_text("title", title)
+                    .text_size(px(19.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD),
+            )
+            .child(
+                dialog_detail(
+                    "origin",
+                    format!("Version {}  ·  {source}", manifest.version),
+                )
+                .text_size(px(13.))
+                .mt_1()
+                .tooltip(hint(staged.source.to_string())),
+            );
+
+        if let Some(description) = &manifest.description {
+            body = body.child(
+                dialog_text("description", description.clone())
+                    .text_sm()
+                    .mt_4(),
+            );
+        }
+        let mut missing = manifest
+            .settings
+            .iter()
+            .filter(|s| !settings.contains_key(&s.name));
+        if missing.clone().any(|s| reviewing.missing_saved_path(s)) {
+            body = body.child(
+                dialog_text(
+                    "missing-file",
+                    "A file you chose earlier is missing. Choose it again to keep your setup.",
+                )
+                .text_size(px(13.))
+                .mt_3(),
+            );
+        } else if missing.any(|s| !s.optional && s.kind == SettingKind::Executable) {
+            body = body.child(
+                dialog_text(
+                    "missing-tool",
+                    "We couldn’t find the software below. Choose it if it’s on your Mac, or install it first and try again.",
+                )
+                .text_size(px(13.))
+                .mt_3(),
+            );
+        }
+        body = body.children(self.extension_fields(reviewing, cx));
+        let access = match (&manifest.chat, &review.binding) {
+            (Some(chat), Some(binding)) if chat.paired => {
+                let project = binding.project_name.as_deref().unwrap_or("this project");
+                format!(
+                    "{} can create chats in {project}, post updates and receive your replies.",
+                    manifest.name
+                )
+            }
+            (Some(_), Some(binding)) => format!(
+                "{} can post in “{}” and receive your replies.",
+                manifest.name, binding.chat_title
+            ),
+            _ => "The panel runs only when you open it.".to_owned(),
+        };
+        body = body.child(dialog_text("access", access).text_size(px(13.)).mt_3());
+        if reviewing.share && manifest.chat.as_ref().is_some_and(|c| c.paired) {
+            body = body.child(
+                dialog_text(
+                    "shared",
+                    "When you message your assistant in a chat this extension creates, it will also see recent updates and replies.",
+                )
+                .text_size(px(13.))
+                .mt_2(),
+            );
+        }
+        let trust = if manifest.chat.is_some() {
+            "This extension starts with Smaller Talk. It can read and change files on your Mac and use the internet."
+        } else {
+            "This extension can read and change files on your Mac and use the internet."
+        };
+        body = body.child(dialog_detail("trust", trust).text_size(px(13.)).mt_3());
+        if update {
+            let summary = if review.changes == ["No changes"] {
+                "No files have changed."
+            } else {
+                "See details for changes to the installed files."
+            };
+            body = body.child(dialog_detail("updates", summary).text_size(px(13.)).mt_2());
+        }
+        if reconnect {
+            body = body.child(
+                dialog_text(
+                    "reconnect",
+                    "Reconnecting can send saved replies as soon as you reopen Smaller Talk.",
+                )
+                .text_sm()
+                .mt_2()
+                .text_color(rgb(DANGER)),
+            );
+        } else if !update
+            && let Some(old) = review.previous.as_ref().and_then(|p| p.binding.as_ref())
+        {
+            body = body.child(
+                dialog_text(
+                    "previous",
+                    format!(
+                        "Saved replies in the previous chat, “{}”, will stay there unsent.",
+                        old.chat_title
+                    ),
+                )
+                .text_sm()
+                .mt_2()
+                .text_color(rgb(DANGER)),
+            );
+        }
+        body = body.children(
+            waiting
+                .lines()
+                .into_iter()
+                .enumerate()
+                .map(|(n, l)| dialog_text(("waiting", n), l).text_sm().mt_2()),
+        );
+        let label = if *details {
+            "Hide details"
+        } else {
+            "Show details"
+        };
+        body = body.child(
+            row().mt_2().child(
+                compact_button("extension-details", "")
+                    .debug_selector(|| "extension-details".into())
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_1()
+                    .aria_label(label)
+                    .aria_expanded(*details)
+                    .child(icon(if *details { "chevron-down" } else { "chevron" }).size(px(12.)))
+                    .child(label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(Dialog::Review(review)) = &mut this.manage.dialog {
+                            review.details = !review.details;
+                            cx.notify();
+                        }
+                    })),
+            ),
+        );
+        if *details {
+            body = body.child(self.extension_details(reviewing, cx));
+        }
+        let ready = manifest.settings.iter().all(|s| {
+            settings.contains_key(&s.name) || (s.optional && !reviewing.missing_saved_path(s))
+        });
+        let confirm = if reconnect {
+            "Reconnect and install"
+        } else {
+            verb
+        };
+        div()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(dialog_text("title", title))
-            .child(dialog_detail(
-                "origin",
-                format!("{} · from {}", manifest.id, staged.source),
-            ));
-        if let Some(key) = &staged.key {
-            let trust = if review.previous.is_some() {
-                "Signature matches the pinned key"
-            } else {
-                "First signing key for this repository. Installing trusts it. Compare it with the author's"
-            };
-            card = card.child(line(format!("{trust}: {} ({key})", fingerprint(key))));
+            .overflow_hidden()
+            .child(body)
+            .when_some(error.as_ref(), |card, why| {
+                card.child(
+                    dialog_text("error", why.clone())
+                        .text_sm()
+                        .px_5()
+                        .pb_2()
+                        .text_color(rgb(DANGER)),
+                )
+            })
+            .child(
+                row()
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(quiet_border())
+                    .px_5()
+                    .py_3()
+                    .child(
+                        dialog_detail("when", "Reopen Smaller Talk to finish.")
+                            .text_size(px(12.))
+                            .flex_1()
+                            .min_w(px(0.)),
+                    )
+                    .child(close_button("Cancel", cx))
+                    .child(
+                        button_with_hover(
+                            "extension-confirm",
+                            confirm,
+                            if ready { NAV_SELECTED } else { COMPOSER },
+                        )
+                        .debug_selector(|| "extension-confirm".into())
+                        .bg(rgb(if ready { ACCENT } else { COMPOSER }))
+                        .text_color(rgb(if ready { SELECTED_INK } else { MUTED }))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .focus(|b| b.bg(rgb(ACCENT)).border_color(rgb(TEXT)))
+                        .tab_stop(ready)
+                        .when(!ready, |b| {
+                            b.cursor_default()
+                                .aria_description("Choose the required files first.")
+                        })
+                        .when(ready, |b| {
+                            b.on_click(
+                                cx.listener(|this, _, _, cx| this.install_reviewed_extension(cx)),
+                            )
+                        }),
+                    ),
+            )
+    }
+
+    fn extension_fields(&self, reviewing: &Reviewing, cx: &Context<Self>) -> Option<gpui::Div> {
+        let manifest = &reviewing.staged.manifest;
+        let settings = &reviewing.settings;
+        let mut fields = settings::surface().mt_4();
+        let mut count = 0;
+        for setting in &manifest.settings {
+            // Keep detected tools out of the way. A required choice never disappears after picking a file.
+            if reviewing.in_details(setting) {
+                continue;
+            }
+            let name = setting.name.clone();
+            let path = settings.get(&name);
+            fields = fields
+                .when(count > 0, |f| f.child(settings::separator()))
+                .child(
+                    settings::setting_row()
+                        .child(
+                            dialog_text(element_id("setting", &name), setting.label.clone())
+                                .text_size(px(13.))
+                                .flex_1()
+                                .min_w(px(0.)),
+                        )
+                        .when_some(path, |row, path| {
+                            row.child(
+                                dialog_detail(
+                                    element_id("value", &name),
+                                    path.file_name()
+                                        .unwrap_or_default()
+                                        .to_string_lossy()
+                                        .into_owned(),
+                                )
+                                .text_size(px(13.))
+                                .max_w(gpui::relative(0.48))
+                                .truncate()
+                                .tooltip(hint(path.display().to_string())),
+                            )
+                        })
+                        .child(self.setting_picker(&name, &setting.label, path.is_some(), cx)),
+                );
+            count += 1;
+        }
+        (count > 0).then_some(fields)
+    }
+
+    fn setting_picker(
+        &self,
+        name: &str,
+        label: &str,
+        chosen: bool,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let name = name.to_owned();
+        let verb = if chosen { "Change" } else { "Choose" };
+        compact_button(element_id("extension-setting", &name), format!("{verb}…"))
+            .aria_label(format!("{verb} {label}"))
+            .when(!chosen, |button| button.text_color(rgb(ACCENT)))
+            .flex_shrink_0()
+            .bg(rgb(COMPOSER))
+            .on_click(
+                cx.listener(move |this, _, _, cx| this.choose_extension_setting(name.clone(), cx)),
+            )
+    }
+
+    fn extension_details(&self, reviewing: &Reviewing, cx: &Context<Self>) -> gpui::Div {
+        let Reviewing {
+            staged,
+            review,
+            settings,
+            ..
+        } = reviewing;
+        let manifest = &staged.manifest;
+        let mut id = 0usize;
+        let mut detail = |label: &str, text: String| {
+            id += 1;
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .min_w(px(0.))
+                .child(
+                    dialog_text(("detail-label", id), label)
+                        .text_size(px(13.))
+                        .font_weight(gpui::FontWeight::MEDIUM),
+                )
+                .child(dialog_detail(("detail-value", id), text).text_size(px(12.)))
+        };
+        let mut info = settings::surface()
+            .debug_selector(|| "extension-technical".into())
+            .mt_1()
+            .p_3()
+            .gap_3();
+        if manifest.chat.as_ref().is_some_and(|c| c.paired) {
+            info = info.child(settings::toggle_row(
+                "extension-share", "Include updates when I ask my assistant",
+                "In chats this extension creates, send recent updates and your replies to the assistant with your message.",
+                Some(reviewing.share), cx, |this, _, cx| {
+                    if let Some(Dialog::Review(review)) = &mut this.manage.dialog {
+                        review.share = !review.share;
+                        cx.notify();
+                    }
+                }).px_0().py_0());
+        }
+        if let Some(binding) = &review.binding {
+            info = info.child(detail("Default chat", binding.chat_title.clone()));
         }
         for setting in &manifest.settings {
-            let value = settings
-                .get(&setting.name)
-                .map_or_else(|| "not chosen".into(), |p| p.display().to_string());
-            let name = setting.name.clone();
-            card = card.child(
-                row()
-                    .child(
-                        dialog_text(
-                            element_id("setting", &setting.name),
-                            format!("{}: {value}", setting.label),
-                        )
-                        .flex_1()
-                        .min_w(px(0.))
-                        .text_sm(),
-                    )
-                    .child(
-                        button(element_id("extension-setting", &setting.name), "Choose…")
-                            .aria_label(format!("Choose {}", setting.label))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.choose_extension_setting(name.clone(), cx)
-                            })),
-                    ),
+            let path = settings.get(&setting.name);
+            let value = path.map_or_else(|| "Optional".to_owned(), |p| p.display().to_string());
+            if reviewing.in_details(setting) {
+                let name = setting.name.clone();
+                info = info.child(
+                    row()
+                        .child(detail(&setting.label, value).flex_1())
+                        .when(setting.optional && path.is_some(), |r| {
+                            r.child(
+                                compact_button(element_id("clear-setting", &name), "Clear")
+                                    .aria_label(format!("Clear {}", setting.label))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(Dialog::Review(review)) =
+                                            &mut this.manage.dialog
+                                        {
+                                            review.settings.remove(&name);
+                                            review.error = None;
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                        })
+                        .child(self.setting_picker(
+                            &setting.name,
+                            &setting.label,
+                            path.is_some(),
+                            cx,
+                        )),
+                );
+            } else if path.is_some() {
+                info = info.child(detail(&setting.label, value));
+            }
+        }
+        info = info
+            .child(detail("Source", staged.source.to_string()))
+            .child(detail("Extension ID", manifest.id.clone()));
+        if let Some(key) = &staged.key {
+            let trust = if review.previous.is_some() {
+                "The signature matches the original key."
+            } else {
+                "Compare this with the author’s key. Installing trusts this key for future updates."
+            };
+            info = info.child(detail(
+                "Signing key",
+                format!("{trust}\n{}\n{key}", fingerprint(key)),
+            ));
+        }
+        if let Some(binding) = &review.binding {
+            if let Some(project) = &binding.project {
+                info = info.child(detail("Project folder", project.display().to_string()));
+            }
+            info = info.child(detail("Default chat ID", binding.chat.to_string()));
+        }
+        if manifest.chat.as_ref().is_some_and(|c| c.paired) {
+            info = info.child(
+                dialog_detail(
+                    "panel-access",
+                    "The panel can see the active chat’s title and ID.",
+                )
+                .text_size(px(12.)),
             );
         }
         let [panel, chat] = review.programs(manifest, settings);
         if manifest.panel.is_some() {
-            card = card
-                .child(line("Panel, runs only when you open it:".into()))
-                .child(dialog_detail("panel", panel));
+            info = info.child(detail("When you open the panel", panel));
         }
         if manifest.chat.is_some() {
-            card = card
-                .child(line(
-                    "Chat helper, starts every time Smaller Talk opens:".into(),
-                ))
-                .child(dialog_detail("helper", chat));
+            info = info.child(detail("When Smaller Talk starts", chat));
         }
-        card = card.child(line(
-            "These programs run as your user without a sandbox. They can read and change your files and use the network.".into(),
-        ));
-        if let Some(binding) = &review.binding {
-            let project = binding.project.as_ref().map_or_else(
-                || "no project".to_owned(),
-                |folder| {
-                    format!(
-                        "project “{}” ({})",
-                        binding.project_name.as_deref().unwrap_or("unnamed"),
-                        folder.display()
-                    )
-                },
-            );
-            card = card.child(line(format!(
-                "Inbox: chat “{}” ({}), {project}. The helper can post there and receives your replies.",
-                binding.chat_title, binding.chat
-            )));
-        }
-        if manifest.chat.as_ref().is_some_and(|c| c.paired) {
-            card = card
-                .child(line(
-                    "Paired: the helper can create chats and post in this project's chats. The panel sees the focused chat's title and id.".into(),
-                ))
-                .child(
-                    row().child(
-                        button(
-                            "extension-share",
-                            format!(
-                                "Include its recent messages in model turns: {}",
-                                if *share { "On" } else { "Off" }
-                            ),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(Dialog::Review(review)) = &mut this.manage.dialog {
-                                review.share = !review.share;
-                                cx.notify();
-                            }
-                        })),
-                    ),
-                );
-        }
-        let warning = |text: String| line(text).text_color(rgb(DANGER));
-        if reconnect {
-            card = card.child(warning(
-                "This reconnects a chat it used before. Saved replies can be delivered as soon as you next open Smaller Talk.".into(),
-            ));
-        } else if !update
-            && let Some(old) = review.previous.as_ref().and_then(|p| p.binding.as_ref())
-        {
-            card = card.child(warning(format!(
-                "It used “{}” before. That connection's saved replies stay there undelivered.",
-                old.chat_title
-            )));
-        }
-        card = card.children(waiting.lines().into_iter().map(line));
         if !review.changes.is_empty() {
-            card = card
-                .child(line("Changes from the installed copy:".into()))
-                .children(
-                    review
-                        .changes
-                        .iter()
-                        .take(40)
-                        .enumerate()
-                        .map(|(n, c)| dialog_detail(("change", n), c.clone())),
-                );
-            if review.changes.len() > 40 {
-                card = card.child(dialog_detail(
-                    "more",
-                    format!("…and {} more", review.changes.len() - 40),
-                ));
-            }
+            info = info.child(detail("Changes", review.changes.join("\n")));
         }
-        card = card.child(dialog_detail("when",
-            "Nothing in the package has run. Changes take effect the next time you open Smaller Talk.",
-        ));
-        if let Some(error) = error {
-            card = card.child(warning(error.clone()));
-        }
-        let ready = manifest
-            .settings
-            .iter()
-            .all(|s| settings.contains_key(&s.name));
-        let confirm = if reconnect {
-            "Reconnect and install"
-        } else if update {
-            "Update"
-        } else {
-            "Install"
-        };
-        card.child(
-            row().child(close_button("Cancel", cx)).child(
-                button("extension-confirm", confirm)
-                    .tab_stop(ready)
-                    .text_color(rgb(if ready { TEXT } else { MUTED }))
-                    .when(ready, |b| {
-                        b.on_click(
-                            cx.listener(|this, _, _, cx| this.install_reviewed_extension(cx)),
-                        )
-                    }),
-            ),
-        )
+        info
     }
 }
 

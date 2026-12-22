@@ -447,3 +447,52 @@ fn broken_update_cannot_replace_working_copy() {
     assert_eq!(packages.record("demo"), Some(before));
     assert!(packages.launches().chat.is_some());
 }
+
+#[test]
+fn an_optional_file_can_be_omitted_and_preserves_a_previous_choice() {
+    let temp = Temp::new();
+    temp.package("1", "#!/bin/sh\n");
+    let mut value = manifest("1");
+    value["description"] = "Take notes in a project.".into();
+    value["settings"][0]["suggest"] = serde_json::json!([temp.source.join(MANIFEST), "/bin/sh"]);
+    value["settings"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "name":"import", "label":"Previous setup", "kind":"file","optional":true
+        }));
+    value["panel"]["args"] = serde_json::json!(["--import={setting:import}", "{data}"]);
+    value["chat"]["args"] = value["panel"]["args"].clone();
+    fs::write(temp.source.join(MANIFEST), value.to_string()).unwrap();
+    let packages = Packages::open(&temp.data);
+    let first = temp.install(&packages, 1);
+    assert!(!first.settings.contains_key("import"));
+    let launched = packages.launches();
+    let panel = &launched.panels[0];
+    assert_eq!(panel.command, Path::new("/bin/sh"));
+    assert_eq!(panel.args[0], "--import=");
+    assert_eq!(
+        panel.args[1],
+        temp.data.join("extensions/data/demo").to_str().unwrap()
+    );
+    assert_eq!(panel.args, launched.chat.unwrap().1.args);
+
+    let file = temp.project.join("old setup");
+    fs::write(&file, "existing").unwrap();
+    let staged = packages.stage(&temp.folder(), &NoFetch).unwrap();
+    let review = packages.review(&staged, temp.inbox(2)).unwrap();
+    let mut settings = review.settings.clone();
+    settings.insert("import".into(), file.clone());
+    packages.install(&staged, &review, settings, false).unwrap();
+    assert_eq!(temp.install(&packages, 2).settings["import"], file);
+    assert_eq!(
+        packages.launches().panels[0].args[0],
+        format!("--import={}", file.display())
+    );
+    fs::remove_file(file).unwrap();
+    assert!(packages.launches().problems.contains_key("demo"));
+    let staged = packages.stage(&temp.folder(), &NoFetch).unwrap();
+    let review = packages.review(&staged, temp.inbox(1)).unwrap();
+    assert!(!review.settings.contains_key("import"));
+    assert!(review.previous.unwrap().settings.contains_key("import"));
+}

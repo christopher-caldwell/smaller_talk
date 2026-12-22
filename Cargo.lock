@@ -5717,7 +5717,7 @@ dependencies = [
 
 [[package]]
 name = "smaller-talk-application"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5738,7 +5738,7 @@ dependencies = [
 
 [[package]]
 name = "smaller-talk-database"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5754,7 +5754,7 @@ dependencies = [
 
 [[package]]
 name = "smaller-talk-desktop"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5791,7 +5791,7 @@ dependencies = [
 
 [[package]]
 name = "smaller-talk-domain"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "serde",
@@ -5802,7 +5802,7 @@ dependencies = [
 
 [[package]]
 name = "smaller-talk-infrastructure"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5829,7 +5829,7 @@ dependencies = [
 
 [[package]]
 name = "smaller-talk-speech"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "flate2",
  "gpui-updater-core",
@@ -5844,7 +5844,7 @@ dependencies = [
 
 [[package]]
 name = "smaller-talk-speech-helper"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "loqui-g2p",
  "pulldown-cmark",

@@ -1134,6 +1134,12 @@ impl ChatsView {
                     }
                 }).px_0().py_0());
         }
+        if let Some(reference) = staged.assistant_reference() {
+            info = info.child(detail(
+                "Reference shared with your assistant in this project",
+                reference,
+            ));
+        }
         if let Some(binding) = &review.binding {
             info = info.child(detail("Default chat", binding.chat_title.clone()));
         }

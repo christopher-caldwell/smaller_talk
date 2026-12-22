@@ -62,3 +62,9 @@ On first install, compare the signing key under **Show details** with the one th
 SQLX_OFFLINE=true cargo test --locked -p smaller-talk-infrastructure --lib packages
 SQLX_OFFLINE=true cargo test --locked -p smaller-talk-desktop --bin smaller-talk-desktop manage_extensions
 ```
+
+### Give the assistant a reference
+
+A managed package with a paired chat helper can list a UTF-8 file named `assistant-reference.md` in its manifest. Keep it to 2,048 bytes or less. Include a short description, relevant documentation links and paths relative to the installation folder. Leave out secrets. **Show details** displays the reference before installation.
+
+When you send a message in the installation project, the assistant receives this static reference, the package name, version and installation folder as quoted documentation. It grants no permissions. This works with workflow history sharing off. Other projects, unassigned chats and manual helpers receive no reference. Restart after updating, disabling or removing the extension. Earlier messages in a provider session may still contain old information.

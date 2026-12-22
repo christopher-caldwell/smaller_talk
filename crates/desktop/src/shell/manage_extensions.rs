@@ -97,8 +97,23 @@ pub(super) struct Reviewing {
 }
 
 impl Reviewing {
-    fn detected_tool(&self, setting: &Setting) -> bool {
-        setting.kind == SettingKind::Executable && self.review.settings.contains_key(&setting.name)
+    fn in_details(&self, setting: &Setting) -> bool {
+        // If an existing file disappeared, prompt for a replacement instead of silently resetting it.
+        if self.missing_saved_path(setting) {
+            return false;
+        }
+        setting.optional
+            || setting.kind == SettingKind::Executable
+                && self.review.settings.contains_key(&setting.name)
+    }
+
+    fn missing_saved_path(&self, setting: &Setting) -> bool {
+        !self.review.settings.contains_key(&setting.name)
+            && self
+                .review
+                .previous
+                .as_ref()
+                .is_some_and(|p| p.settings.contains_key(&setting.name))
     }
 }
 
@@ -277,7 +292,7 @@ impl ChatsView {
 
     /// The chat a new chat helper would be bound to.
     fn extension_inbox(&self, id: Uuid) -> Result<ChatBinding, String> {
-        const OPEN: &str = "Open the saved project chat that should be the inbox, then run this again. A new chat is saved after its first message.";
+        const OPEN: &str = "Open an existing chat in your project and try again. New chats are saved after the first message.";
         let chat = self
             .chats
             .iter()
@@ -337,13 +352,7 @@ impl ChatsView {
                     if update.is_some_and(|id| id != staged.manifest.id) {
                         return Err("The source now holds a different extension.".to_owned());
                     }
-                    let mut review = packages.review(&staged, inbox)?;
-                    // A stale saved choice must stay visible and require a replacement.
-                    for setting in &staged.manifest.settings {
-                        if review.settings.get(&setting.name).is_some_and(|p| setting.check(p).is_err()) {
-                            review.settings.remove(&setting.name);
-                        }
-                    }
+                    let review = packages.review(&staged, inbox)?;
                     Ok((staged, review))
                 })
                 .await
@@ -356,7 +365,7 @@ impl ChatsView {
                     .map_err(|e| e.to_string())?
                     .is_none()
                 {
-                    return Err("Its chat no longer exists. Uninstall it, then install again from the new inbox chat.".into());
+                    return Err("The original chat was deleted. Uninstall the extension, then install it again from another chat.".into());
                 }
                 waiting = waiting_on(store.as_ref(), &helper.id, binding.chat).await?;
             }
@@ -446,15 +455,22 @@ impl ChatsView {
             review.share,
         ) {
             Ok(record) => {
-                let off = if record.state == PackageState::Disabled {
-                    " It stays disabled."
+                let verb = if review.review.is_update() {
+                    "updated"
                 } else {
-                    ""
+                    "installed"
                 };
-                let notice = format!(
-                    "{} {} is saved. It takes effect the next time you open Smaller Talk.{off}",
-                    record.name, record.version
-                );
+                let next = if record.state == PackageState::Disabled {
+                    "It stays turned off.".to_owned()
+                } else if let Some(panel) = &review.staged.manifest.panel {
+                    format!(
+                        "Quit and reopen Smaller Talk, then choose Pane layout → Open {}.",
+                        panel.name
+                    )
+                } else {
+                    "Quit and reopen Smaller Talk to start using it.".to_owned()
+                };
+                let notice = format!("{} is {verb}. {next}", record.name);
                 self.manage.dialog = Some(Dialog::Notice(notice));
             }
             Err(why) => review.error = Some(why),
@@ -762,29 +778,68 @@ impl ChatsView {
                 .tooltip(hint(staged.source.to_string())),
             );
 
-        let paired = manifest.chat.as_ref().is_some_and(|c| c.paired);
-        body = body.children(self.extension_fields(reviewing, paired, cx));
-        let access = if paired {
-            let project = review
-                .binding
-                .as_ref()
-                .and_then(|b| b.project_name.as_deref())
-                .unwrap_or("this project");
-            format!(
-                "Adds a panel and starts with Smaller Talk. It can create chats in {project}, post updates and receive your replies."
-            )
-        } else if manifest.chat.is_some() {
-            let start = if manifest.panel.is_some() {
-                "Adds a panel and starts"
-            } else {
-                "Starts"
-            };
-            format!("{start} with Smaller Talk. It can post in the inbox and receive your replies.")
-        } else {
-            "Adds a panel that runs only when you open it.".to_owned()
+        if let Some(description) = &manifest.description {
+            body = body.child(
+                dialog_text("description", description.clone())
+                    .text_sm()
+                    .mt_4(),
+            );
+        }
+        let mut missing = manifest
+            .settings
+            .iter()
+            .filter(|s| !settings.contains_key(&s.name));
+        if missing.clone().any(|s| reviewing.missing_saved_path(s)) {
+            body = body.child(
+                dialog_text(
+                    "missing-file",
+                    "A file you chose earlier is missing. Choose it again to keep your setup.",
+                )
+                .text_size(px(13.))
+                .mt_3(),
+            );
+        } else if missing.any(|s| !s.optional && s.kind == SettingKind::Executable) {
+            body = body.child(
+                dialog_text(
+                    "missing-tool",
+                    "We couldn’t find the software below. Choose it if it’s on your Mac, or install it first and try again.",
+                )
+                .text_size(px(13.))
+                .mt_3(),
+            );
+        }
+        body = body.children(self.extension_fields(reviewing, cx));
+        let access = match (&manifest.chat, &review.binding) {
+            (Some(chat), Some(binding)) if chat.paired => {
+                let project = binding.project_name.as_deref().unwrap_or("this project");
+                format!(
+                    "{} can create chats in {project}, post updates and receive your replies.",
+                    manifest.name
+                )
+            }
+            (Some(_), Some(binding)) => format!(
+                "{} can post in “{}” and receive your replies.",
+                manifest.name, binding.chat_title
+            ),
+            _ => "The panel runs only when you open it.".to_owned(),
         };
-        body = body.child(dialog_text("access", access).text_size(px(13.)).mt_4())
-            .child(dialog_detail("trust", "Only install extensions you trust. They can read and change your files and use the internet.").text_size(px(13.)).mt_2());
+        body = body.child(dialog_text("access", access).text_size(px(13.)).mt_3());
+        if reviewing.share && manifest.chat.as_ref().is_some_and(|c| c.paired) {
+            body = body.child(
+                dialog_text(
+                    "shared",
+                    "When you message your assistant in a chat this extension creates, it will also see recent updates and replies.",
+                )
+                .text_size(px(13.))
+                .mt_2(),
+            );
+        }
+        let trust = if manifest.chat.is_some() {
+            "This extension starts with Smaller Talk. It can read and change files on your Mac and use the internet."
+        } else {
+            "This extension can read and change files on your Mac and use the internet."
+        };
+        body = body.child(dialog_detail("trust", trust).text_size(px(13.)).mt_3());
         if update {
             let summary = if review.changes == ["No changes"] {
                 "No files have changed."
@@ -810,7 +865,7 @@ impl ChatsView {
                 dialog_text(
                     "previous",
                     format!(
-                        "Saved replies in the previous inbox, “{}”, will stay there unsent.",
+                        "Saved replies in the previous chat, “{}”, will stay there unsent.",
                         old.chat_title
                     ),
                 )
@@ -854,10 +909,9 @@ impl ChatsView {
         if *details {
             body = body.child(self.extension_details(reviewing, cx));
         }
-        let ready = manifest
-            .settings
-            .iter()
-            .all(|s| settings.contains_key(&s.name));
+        let ready = manifest.settings.iter().all(|s| {
+            settings.contains_key(&s.name) || (s.optional && !reviewing.missing_saved_path(s))
+        });
         let confirm = if reconnect {
             "Reconnect and install"
         } else {
@@ -916,25 +970,14 @@ impl ChatsView {
             )
     }
 
-    fn extension_fields(
-        &self,
-        reviewing: &Reviewing,
-        paired: bool,
-        cx: &Context<Self>,
-    ) -> Option<gpui::Div> {
-        let Reviewing {
-            staged,
-            review,
-            settings,
-            share,
-            ..
-        } = reviewing;
-        let manifest = &staged.manifest;
+    fn extension_fields(&self, reviewing: &Reviewing, cx: &Context<Self>) -> Option<gpui::Div> {
+        let manifest = &reviewing.staged.manifest;
+        let settings = &reviewing.settings;
         let mut fields = settings::surface().mt_4();
         let mut count = 0;
         for setting in &manifest.settings {
             // Keep detected tools out of the way. A required choice never disappears after picking a file.
-            if reviewing.detected_tool(setting) {
+            if reviewing.in_details(setting) {
                 continue;
             }
             let name = setting.name.clone();
@@ -967,42 +1010,6 @@ impl ChatsView {
                         .child(self.setting_picker(&name, &setting.label, path.is_some(), cx)),
                 );
             count += 1;
-        }
-        if let Some(binding) = &review.binding {
-            fields = fields
-                .when(count > 0, |f| f.child(settings::separator()))
-                .child(
-                    settings::setting_row()
-                        .child(
-                            dialog_text("inbox-label", "Inbox")
-                                .text_size(px(13.))
-                                .flex_shrink_0(),
-                        )
-                        .child(div().flex_1())
-                        .child(
-                            dialog_detail("inbox", binding.chat_title.clone())
-                                .text_size(px(13.))
-                                .min_w(px(0.)),
-                        ),
-                );
-            count += 1;
-        }
-        if paired {
-            fields = fields
-                .child(settings::separator())
-                .child(settings::toggle_row(
-                    "extension-share",
-                    "Share updates and replies with AI",
-                    "Only in chats this extension creates.",
-                    Some(*share),
-                    cx,
-                    |this, _, cx| {
-                        if let Some(Dialog::Review(review)) = &mut this.manage.dialog {
-                            review.share = !review.share;
-                            cx.notify();
-                        }
-                    },
-                ));
         }
         (count > 0).then_some(fields)
     }
@@ -1053,7 +1060,56 @@ impl ChatsView {
             .debug_selector(|| "extension-technical".into())
             .mt_1()
             .p_3()
-            .gap_3()
+            .gap_3();
+        if manifest.chat.as_ref().is_some_and(|c| c.paired) {
+            info = info.child(settings::toggle_row(
+                "extension-share", "Include updates when I ask my assistant",
+                "In chats this extension creates, send recent updates and your replies to the assistant with your message.",
+                Some(reviewing.share), cx, |this, _, cx| {
+                    if let Some(Dialog::Review(review)) = &mut this.manage.dialog {
+                        review.share = !review.share;
+                        cx.notify();
+                    }
+                }).px_0().py_0());
+        }
+        if let Some(binding) = &review.binding {
+            info = info.child(detail("Default chat", binding.chat_title.clone()));
+        }
+        for setting in &manifest.settings {
+            let path = settings.get(&setting.name);
+            let value = path.map_or_else(|| "Optional".to_owned(), |p| p.display().to_string());
+            if reviewing.in_details(setting) {
+                let name = setting.name.clone();
+                info = info.child(
+                    row()
+                        .child(detail(&setting.label, value).flex_1())
+                        .when(setting.optional && path.is_some(), |r| {
+                            r.child(
+                                compact_button(element_id("clear-setting", &name), "Clear")
+                                    .aria_label(format!("Clear {}", setting.label))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(Dialog::Review(review)) =
+                                            &mut this.manage.dialog
+                                        {
+                                            review.settings.remove(&name);
+                                            review.error = None;
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                        })
+                        .child(self.setting_picker(
+                            &setting.name,
+                            &setting.label,
+                            path.is_some(),
+                            cx,
+                        )),
+                );
+            } else if path.is_some() {
+                info = info.child(detail(&setting.label, value));
+            }
+        }
+        info = info
             .child(detail("Source", staged.source.to_string()))
             .child(detail("Extension ID", manifest.id.clone()));
         if let Some(key) = &staged.key {
@@ -1067,23 +1123,11 @@ impl ChatsView {
                 format!("{trust}\n{}\n{key}", fingerprint(key)),
             ));
         }
-        for setting in &manifest.settings {
-            if let Some(path) = settings.get(&setting.name) {
-                let path = detail(&setting.label, path.display().to_string());
-                info = info.child(
-                    row()
-                        .child(path.flex_1())
-                        .when(reviewing.detected_tool(setting), |r| {
-                            r.child(self.setting_picker(&setting.name, &setting.label, true, cx))
-                        }),
-                );
-            }
-        }
         if let Some(binding) = &review.binding {
             if let Some(project) = &binding.project {
                 info = info.child(detail("Project folder", project.display().to_string()));
             }
-            info = info.child(detail("Inbox ID", binding.chat.to_string()));
+            info = info.child(detail("Default chat ID", binding.chat.to_string()));
         }
         if manifest.chat.as_ref().is_some_and(|c| c.paired) {
             info = info.child(

@@ -12,7 +12,9 @@
 
 Send the command on its own line without attachments, skills, attached context or annotations. No model or shell is involved. The review copies or downloads the package and runs nothing in it. Changes apply the next time you open the app. A running helper continues until you quit.
 
-Choose any required files and check where updates will arrive. **Show details** lets you check the source, signing key, full paths, startup commands and changes to installed files. You can also change a program Smaller Talk found automatically. Programs run as your user without a sandbox. Install only what you trust.
+Check what the extension does and where it can post. If you trust it, choose **Install**, then quit and reopen Smaller Talk. Open a panel from **Pane layout**. Extensions run as your user and can change files on your Mac.
+
+Smaller Talk looks for required programs automatically. Use **Show details** to change a program, choose optional files or inspect the source, signing key, startup commands and changes. Sharing with your assistant is off by default. If you turn it on, messaging your assistant in a chat the extension created also sends recent extension updates and your replies.
 
 A package with a chat helper is bound to the saved chat you install it from, its inbox. A paired one needs that chat to be in a project. Updates keep that binding, the source and the panel and helper ids. Only one chat helper can run, manual or installed. Manual `panels/*.json` and `chat-extension.json` files are shown as **Manual**, are never changed, and keep their ids.
 
@@ -40,8 +42,9 @@ Uninstalling remembers the id, source, chat and signing key, so a different sour
 
 - `panel`, `chat` or both, each with its protocol listed. `paired` needs a panel.
 - `files`: everything the programs need. Only these and `extension.json` are copied. No links.
-- `settings`: up to 8 paths the user chooses, of kind `file` or `executable`.
-- Placeholders in `command` and `args`: `{package}` (the installed copy) and `{setting:name}`; with a chat helper also `{chat}`, `{chat_title}` and `{project}`. A command must come out absolute.
+- An optional `description` explains the extension in one line of up to 180 characters.
+- `settings` accepts up to eight paths of kind `file` or `executable`. The first valid path in `suggest` is preselected. Use `~/` for paths under the user’s home folder. With `"optional": true`, an omitted setting expands to an empty string. A previously selected file that disappears requires a new choice.
+- `command` and `args` can use `{package}` (the installed copy), `{setting:name}` and `{data}` (a stable folder under `extensions/data/<id>` in this profile). The extension creates its data folder when needed. Updates and removal preserve it. With a chat helper, `{chat}`, `{chat_title}` and `{project}` are also available. A command must resolve to an absolute path.
 
 ## GitHub releases
 

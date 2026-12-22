@@ -311,3 +311,28 @@ fn install_keeps_the_choice_and_actions_visible_when_details_are_open(cx: &mut T
     assert_eq!(record.settings["document"], document);
     assert_eq!(record.settings["tool"], PathBuf::from("/bin/sh"));
 }
+
+#[gpui::test]
+fn no_setup_needed_when_the_only_file_is_optional(cx: &mut TestAppContext) {
+    use crate::shell::run_blocks::tests::click;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let mut spec = panel_spec();
+    spec["settings"] = serde_json::json!([{"name":"previous","label":"Previous setup","kind":"file","optional":true}]);
+    let source = package(&root, "notes", spec);
+    let mut harness = Harness::new();
+    let chat = harness.chat;
+    let (view, cx) = harness.open("First", cx);
+    let packages = enable(&harness, &view, &root.join("data"), cx);
+    submit(
+        &view,
+        chat,
+        &format!("/extension install {}", source.display()),
+        cx,
+    );
+    wait(&view, cx, |v| v.manage.dialog.is_some());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("extension-technical").is_none());
+    click("extension-confirm", cx);
+    assert!(packages.record("notes").unwrap().settings.is_empty());
+}

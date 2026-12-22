@@ -17,6 +17,7 @@ pub struct Manifest {
     pub id: String,
     pub name: String,
     pub version: String,
+    pub description: Option<String>,
     protocols: BTreeMap<String, u32>,
     pub files: Vec<String>,
     #[serde(default)]
@@ -32,6 +33,8 @@ pub struct Setting {
     pub name: String,
     pub label: String,
     pub kind: SettingKind,
+    #[serde(default)]
+    pub optional: bool,
     /// The first of these that exists is preselected.
     #[serde(default)]
     pub suggest: Vec<PathBuf>,
@@ -108,6 +111,10 @@ impl Manifest {
         require(one_line(&self.name, 80), "invalid name")?;
         require(one_line(&self.version, 32), "invalid version")?;
         require(
+            self.description.as_ref().is_none_or(|s| one_line(s, 180)),
+            "invalid description",
+        )?;
+        require(
             self.panel.is_some() || self.chat.is_some(),
             "it needs a panel or a chat helper",
         )?;
@@ -170,6 +177,7 @@ impl Manifest {
             .collect();
         let values = Values {
             package: Path::new("/package"),
+            data: Path::new("/data"),
             binding: binding.as_ref(),
             settings: &settings,
         };
@@ -200,6 +208,7 @@ impl Manifest {
 /// What the placeholders in a launch command stand for.
 pub(super) struct Values<'a> {
     pub package: &'a Path,
+    pub data: &'a Path,
     pub binding: Option<&'a ChatBinding>,
     pub settings: &'a BTreeMap<String, PathBuf>,
 }
@@ -222,6 +231,7 @@ impl Values<'_> {
             let token = &rest[start + 1..start + length];
             let value = match token {
                 "package" => utf8(self.package)?,
+                "data" => utf8(self.data)?,
                 "chat" | "chat_title" | "project" => {
                     let binding = self
                         .binding

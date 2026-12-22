@@ -443,7 +443,7 @@ impl Packages {
                 let binding = inbox?;
                 if (chat.paired || manifest.uses("project")) && binding.project.is_none() {
                     return Err(
-                        "Run this in a project chat whose folder exists. It becomes the inbox."
+                        "Open a saved chat in a project with a folder on this Mac, then try again."
                             .into(),
                     );
                 }
@@ -459,10 +459,24 @@ impl Packages {
             .settings
             .iter()
             .filter_map(|setting| {
-                saved
-                    .and_then(|s| s.get(&setting.name))
-                    .or_else(|| setting.suggest.iter().find(|p| p.is_file()))
-                    .map(|path| (setting.name.clone(), path.clone()))
+                let approved = saved.and_then(|s| s.get(&setting.name)).cloned();
+                let path = if let Some(path) = approved {
+                    setting.check(&path).ok()?;
+                    path
+                } else {
+                    setting
+                        .suggest
+                        .iter()
+                        .filter_map(|path| {
+                            if let Ok(relative) = path.strip_prefix("~") {
+                                Some(std::env::home_dir()?.join(relative))
+                            } else {
+                                Some(path.clone())
+                            }
+                        })
+                        .find(|p| p.is_absolute() && setting.check(p).is_ok())?
+                };
+                Some((setting.name.clone(), path))
             })
             .collect();
         let changes = previous
@@ -593,12 +607,6 @@ impl Packages {
             manifest.chat.as_ref().map(|c| c.id.as_str()),
             &records,
         )?;
-        for setting in &manifest.settings {
-            let path = settings
-                .get(&setting.name)
-                .ok_or_else(|| format!("Choose {}.", setting.label))?;
-            setting.check(path)?;
-        }
         let files = Uuid::new_v4().to_string();
         let record = Record {
             id: manifest.id.clone(),
@@ -620,7 +628,7 @@ impl Packages {
         };
         let destination = self.root().join("files").join(files);
         // Prove the launch configuration is usable before anything changes.
-        launch(manifest, &record, &staged.folder)?;
+        launch(manifest, &record, &staged.folder, &self.root())?;
         fs::create_dir_all(self.root().join("files"))
             .map_err(io("Could not install the package"))?;
         fs::rename(&staged.folder, &destination).map_err(io("Could not install the package"))?;
@@ -683,19 +691,12 @@ impl Packages {
                     record.chat_helper.as_deref(),
                     &records,
                 )?;
-                for setting in &manifest.settings {
-                    let path = record
-                        .settings
-                        .get(&setting.name)
-                        .ok_or("a setting is missing")?;
-                    setting.check(path)?;
-                }
                 if let Some(project) = record.binding.as_ref().and_then(|b| b.project.as_ref())
                     && !project.is_dir()
                 {
                     return Err(format!("{} is not a folder", project.display()));
                 }
-                launch(&manifest, record, &folder)
+                launch(&manifest, record, &folder, &self.root())
             };
             match start() {
                 Ok((panel, chat)) => {
@@ -740,6 +741,7 @@ fn launch(
     manifest: &Manifest,
     record: &Record,
     folder: &Path,
+    root: &Path,
 ) -> Result<(Option<PanelManifest>, Option<ExtensionConfig>), String> {
     if manifest.id != record.id
         || manifest.panel.as_ref().map(|s| &s.id) != record.panel.as_ref()
@@ -747,10 +749,22 @@ fn launch(
     {
         return Err("The package no longer matches its registration.".into());
     }
+    // Keep an omitted optional path distinct from a saved file that disappeared.
+    let mut settings = record.settings.clone();
+    for setting in &manifest.settings {
+        match settings.get(&setting.name) {
+            Some(path) => setting.check(path)?,
+            None if setting.optional => {
+                settings.insert(setting.name.clone(), PathBuf::new());
+            }
+            None => return Err(format!("Choose {}.", setting.label)),
+        }
+    }
     let values = Values {
         package: folder,
+        data: &root.join("data").join(&record.id),
         binding: record.binding.as_ref(),
-        settings: &record.settings,
+        settings: &settings,
     };
     let panel = manifest
         .panel
@@ -810,10 +824,18 @@ impl Review {
                 .collect::<Vec<_>>()
                 .join(" ");
             let binding = self.binding.as_ref();
-            line = line.replace("{package}", "‹installed copy›");
+            line = line
+                .replace("{package}", "‹installed copy›")
+                .replace("{data}", "‹extension data›");
             for setting in &manifest.settings {
                 let value = settings.get(&setting.name).map_or_else(
-                    || format!("‹choose {}›", setting.label),
+                    || {
+                        if setting.optional {
+                            String::new()
+                        } else {
+                            format!("‹choose {}›", setting.label)
+                        }
+                    },
                     |p| p.display().to_string(),
                 );
                 line = line.replace(&format!("{{setting:{}}}", setting.name), &value);

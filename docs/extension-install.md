@@ -12,7 +12,7 @@
 
 Send the command on its own line without attachments, skills, attached context or annotations. No model or shell is involved. The review copies or downloads the package and runs nothing in it. Changes apply the next time you open the app. A running helper continues until you quit.
 
-Programs run as your user without a sandbox. Install only what you trust.
+Choose any required files and check where updates will arrive. **Show details** lets you check the source, signing key, full paths, startup commands and changes to installed files. You can also change a program Smaller Talk found automatically. Programs run as your user without a sandbox. Install only what you trust.
 
 A package with a chat helper is bound to the saved chat you install it from, its inbox. A paired one needs that chat to be in a project. Updates keep that binding, the source and the panel and helper ids. Only one chat helper can run, manual or installed. Manual `panels/*.json` and `chat-extension.json` files are shown as **Manual**, are never changed, and keep their ids.
 
@@ -51,7 +51,7 @@ The latest release must carry `smaller-talk-extension.tar.gz` (`extension.json` 
 minisign -S -s /path/to/minisign.key -m smaller-talk-extension.tar.gz -x smaller-talk-extension.tar.gz.minisig
 ```
 
-The first install shows the key and pins it to the repository. Later releases must be signed with it. Archives are limited to 20 MiB (40 MiB unpacked, 10 MiB per file). Nothing is built and no install script runs.
+On first install, compare the signing key under **Show details** with the one the author publishes. Installing pins that key to the repository. Later releases must be signed with it. Archives are limited to 20 MiB (40 MiB unpacked, 10 MiB per file). Nothing is built and no install script runs.
 
 ## Checks
 

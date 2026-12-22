@@ -260,3 +260,54 @@ fn removing_a_helper_keeps_its_timeline_read_only(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[gpui::test]
+fn install_keeps_the_choice_and_actions_visible_when_details_are_open(cx: &mut TestAppContext) {
+    use crate::shell::run_blocks::tests::click;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let source = package(
+        &root,
+        "notes",
+        serde_json::json!({
+            "settings": [
+                {"name":"document","label":"Document","kind":"file"},
+                {"name":"tool","label":"Program","kind":"executable","suggest":["/bin/sh"]}
+            ],
+            "protocols": {"panel":1},
+            "panel":{"id":"notes","name":"Notes","command":"{setting:tool}",
+                     "args":["{package}/run.py","{setting:document}"]}
+        }),
+    );
+    let mut harness = Harness::new();
+    let chat = harness.chat;
+    let (view, cx) = harness.open("First", cx);
+    let packages = enable(&harness, &view, &root.join("data"), cx);
+    submit(
+        &view,
+        chat,
+        &format!("/extension install {}", source.display()),
+        cx,
+    );
+    wait(&view, cx, |v| v.manage.dialog.is_some());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("extension-technical").is_none());
+    click("extension-confirm", cx);
+    assert!(packages.records().0.is_empty());
+    let document = root.join("draft.txt");
+    std::fs::write(&document, "Draft").unwrap();
+    view.update(cx, |v, cx| {
+        v.set_extension_setting("document".into(), document.clone(), cx)
+    });
+    cx.run_until_parked();
+    click("extension-details", cx);
+    assert!(cx.debug_bounds("extension-technical").is_some());
+    cx.simulate_resize(gpui::size(px(480.), px(420.)));
+    cx.run_until_parked();
+    let confirm = cx.debug_bounds("extension-confirm").unwrap();
+    assert!(confirm.bottom() <= px(420.));
+    click("extension-confirm", cx);
+    let record = packages.record("notes").unwrap();
+    assert_eq!(record.settings["document"], document);
+    assert_eq!(record.settings["tool"], PathBuf::from("/bin/sh"));
+}

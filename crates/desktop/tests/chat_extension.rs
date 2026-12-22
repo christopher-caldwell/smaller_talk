@@ -34,6 +34,22 @@ struct CountingExecutor(AtomicUsize, std::sync::Mutex<Vec<String>>);
 
 #[async_trait]
 impl ExecutionAdapter for CountingExecutor {
+    async fn capabilities(
+        &self,
+        provider: Provider,
+    ) -> Result<ProviderCapabilities, ExecutionError> {
+        Ok(ProviderCapabilities {
+            provider,
+            models: vec![ModelCapability {
+                id: "test".into(),
+                label: "Test".into(),
+                efforts: vec![],
+                default_effort: None,
+                images: false,
+                is_default: true,
+            }],
+        })
+    }
     async fn execute(
         &self,
         req: ExecutionRequest,

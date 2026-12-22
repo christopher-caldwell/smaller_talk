@@ -122,7 +122,7 @@ fn flag(value: &Yaml) -> Option<bool> {
                 })
         })
 }
-fn frontmatter(text: &str) -> Option<Yaml> {
+pub(crate) fn frontmatter(text: &str) -> Option<Yaml> {
     let text = text.trim_start_matches('\u{feff}');
     let Some(rest) = text
         .strip_prefix("---\n")

@@ -168,7 +168,7 @@ fn extract(archive: &[u8]) -> Result<Files, String> {
     Ok(files)
 }
 
-pub(super) fn read_file(root: &Path, name: &str) -> Result<PackageFile, String> {
+fn read_file(root: &Path, name: &str) -> Result<PackageFile, String> {
     let mut path = root.to_path_buf();
     let mut metadata = None;
     for part in name.split('/') {

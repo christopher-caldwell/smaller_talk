@@ -56,15 +56,17 @@ minisign -S -s /path/to/minisign.key -m smaller-talk-extension.tar.gz -x smaller
 
 On first install, compare the signing key under **Show details** with the one the author publishes. Installing pins that key to the repository. Later releases must be signed with it. Archives are limited to 20 MiB (40 MiB unpacked, 10 MiB per file). Nothing is built and no install script runs.
 
+## Optional assistant skill
+
+An extension can teach Codex and Claude how to use it. List `skills/<extension-id>/SKILL.md` in the manifest’s `files`. In the file’s YAML front matter, set `name` to the extension ID and give it a short `description` of when to use the skill. Include any supporting files in the manifest too.
+
+Choose either assistant, both or neither at installation. The skill is available across projects, including outside Smaller Talk. The provider discovers its description and loads the instructions on demand. Smaller Talk sends no skill text with ordinary messages. Sharing chat history is a separate choice.
+
+Smaller Talk links the installed folder into `~/.agents/skills` for Codex and `~/.claude/skills` for Claude (or `$CLAUDE_CONFIG_DIR/skills` when set). Updates remember your choices and refresh the links. Disabling or removing an extension removes only its own links. Personal skills with the same name stay untouched. Start a new session if a provider still shows the previous skill list.
+
 ## Checks
 
 ```sh
 SQLX_OFFLINE=true cargo test --locked -p smaller-talk-infrastructure --lib packages
 SQLX_OFFLINE=true cargo test --locked -p smaller-talk-desktop --bin smaller-talk-desktop manage_extensions
 ```
-
-### Give the assistant a reference
-
-A managed package with a paired chat helper can list a UTF-8 file named `assistant-reference.md` in its manifest. Keep it to 2,048 bytes or less. Include a short description, relevant documentation links and paths relative to the installation folder. Leave out secrets. **Show details** displays the reference before installation.
-
-When you send a message in the installation project, the assistant receives this static reference, the package name, version and installation folder as quoted documentation. It grants no permissions. This works with workflow history sharing off. Other projects, unassigned chats and manual helpers receive no reference. Restart after updating, disabling or removing the extension. Earlier messages in a provider session may still contain old information.

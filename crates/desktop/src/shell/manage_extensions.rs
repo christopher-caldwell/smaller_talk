@@ -382,7 +382,24 @@ impl ChatsView {
                 this.manage.busy = false;
                 this.command_notices.remove(&origin.chat);
                 match result {
-                    Ok((staged, review, waiting)) => {
+                    Ok((staged, mut review, waiting)) => {
+                        if review
+                            .previous
+                            .as_ref()
+                            .and_then(|p| p.skills.as_ref())
+                            .is_none()
+                        {
+                            for (provider, choice) in &mut review.skills {
+                                if let Some(selected) = choice {
+                                    *selected = matches!(
+                                        this.provider_status.get(provider),
+                                        Some(
+                                            ProviderReadiness::Ready | ProviderReadiness::SignedOut
+                                        )
+                                    );
+                                }
+                            }
+                        }
                         this.command_accepted(&origin, cx);
                         this.open_extension_dialog(
                             Dialog::Review(Box::new(Reviewing {
@@ -847,6 +864,79 @@ impl ChatsView {
                     .mt_4(),
             );
         }
+        if !review.skills.is_empty() {
+            let mut choices = row().gap_3();
+            for (&provider, &choice) in &review.skills {
+                let label = provider.label();
+                let Some(checked) = choice else {
+                    choices = choices.child(settings::caption(format!("{label} unavailable")));
+                    continue;
+                };
+                let selector = match provider {
+                    Provider::Codex => "skill-codex",
+                    Provider::Claude => "skill-claude",
+                };
+                choices = choices.child(
+                    settings::control(selector, cx, move |this, _, cx| {
+                        if let Some(Dialog::Review(current)) = &mut this.manage.dialog {
+                            current.review.skills.insert(provider, Some(!checked));
+                            current.error = None;
+                            cx.notify();
+                        }
+                    })
+                    .debug_selector(move || selector.into())
+                    .role(gpui::Role::CheckBox)
+                    .aria_label(format!("Install skill for {label}"))
+                    .aria_toggled(if checked {
+                        gpui::Toggled::True
+                    } else {
+                        gpui::Toggled::False
+                    })
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(30.))
+                    .px_1()
+                    .child(
+                        div()
+                            .size(px(16.))
+                            .rounded_sm()
+                            .border_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .border_color(rgb(if checked { ACCENT } else { MUTED }))
+                            .when(checked, |d| {
+                                d.bg(rgb(ACCENT))
+                                    .text_color(rgb(SELECTED_INK))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .child("✓")
+                            }),
+                    )
+                    .child(label),
+                );
+            }
+            let section = settings::surface()
+                .mt_3()
+                .px_3()
+                .py_2()
+                .gap_1()
+                .child(
+                    dialog_text("install-skill", "Install assistant skill")
+                        .text_size(px(13.))
+                        .font_weight(gpui::FontWeight::MEDIUM),
+                )
+                .child(settings::caption(
+                    "Available in all projects, even outside Smaller Talk.",
+                ))
+                .child(choices)
+                .when(review.skills.values().any(Option::is_none), |s| {
+                    s.child(settings::caption(
+                        "Existing skills are left alone. You can still install the extension.",
+                    ))
+                });
+            body = body.child(section);
+        }
         let mut missing = manifest
             .settings
             .iter()
@@ -1134,10 +1224,10 @@ impl ChatsView {
                     }
                 }).px_0().py_0());
         }
-        if let Some(reference) = staged.assistant_reference() {
+        if let Some(description) = staged.skill_description() {
             info = info.child(detail(
-                "Reference shared with your assistant in this project",
-                reference,
+                "Assistant skill",
+                format!("${} — {description}", manifest.id),
             ));
         }
         if let Some(binding) = &review.binding {
@@ -1189,6 +1279,12 @@ impl ChatsView {
             info = info.child(detail(
                 "Signing key",
                 format!("{trust}\n{}\n{key}", fingerprint(key)),
+            ));
+        }
+        if let Some(description) = staged.skill_description() {
+            info = info.child(detail(
+                "Assistant skill",
+                format!("${} — {description}", manifest.id),
             ));
         }
         if let Some(binding) = &review.binding {

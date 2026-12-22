@@ -29,7 +29,12 @@ fn enable(
     data: &std::path::Path,
     cx: &mut VisualTestContext,
 ) -> Arc<Packages> {
-    let packages = Arc::new(Packages::open(data));
+    let packages = Arc::new(Packages::open(data).with_skill_locations(
+        smaller_talk_infrastructure::SkillLocations {
+            home: Some(data.join("home")),
+            claude_config: None,
+        },
+    ));
     let admin = ExtensionAdmin {
         packages: packages.clone(),
         chats: harness.services.chats.clone(),
@@ -371,4 +376,51 @@ fn no_setup_needed_when_the_only_file_is_optional(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("extension-technical").is_none());
     click("extension-confirm", cx);
     assert!(packages.record("notes").unwrap().settings.is_empty());
+}
+
+#[gpui::test]
+fn detected_skills_can_be_declined_and_stay_declined_on_update(cx: &mut TestAppContext) {
+    use crate::shell::run_blocks::tests::click;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let mut spec = panel_spec();
+    spec["files"] = serde_json::json!(["run.py", "skills/notes/SKILL.md"]);
+    let source = package(&root, "notes", spec);
+    std::fs::create_dir_all(source.join("skills/notes")).unwrap();
+    std::fs::write(
+        source.join("skills/notes/SKILL.md"),
+        "---\nname: notes\ndescription: Take notes\n---\nWrite notes.",
+    )
+    .unwrap();
+    let mut harness = Harness::new();
+    let chat = harness.chat;
+    let (view, cx) = harness.open("First", cx);
+    let packages = enable(&harness, &view, &root.join("data"), cx);
+    view.update(cx, |v, _| {
+        v.provider_status
+            .insert(Provider::Codex, ProviderReadiness::Ready);
+        v.provider_status
+            .insert(Provider::Claude, ProviderReadiness::SignedOut);
+    });
+    submit(
+        &view,
+        chat,
+        &format!("/extension install {}", source.display()),
+        cx,
+    );
+    wait(&view, cx, |v| v.manage.dialog.is_some());
+    cx.run_until_parked();
+    click("skill-codex", cx);
+    click("skill-claude", cx);
+    click("extension-confirm", cx);
+    assert!(packages.record("notes").unwrap().skills.unwrap().is_empty());
+    view.update(cx, |v, cx| v.close_extension_dialog(cx));
+    submit(&view, chat, "/extension update notes", cx);
+    wait(&view, cx, |v| v.manage.dialog.is_some());
+    cx.run_until_parked();
+    click("skill-claude", cx);
+    click("extension-confirm", cx);
+    let skills = packages.record("notes").unwrap().skills.unwrap();
+    assert_eq!(skills.len(), 1);
+    assert!(skills[&Provider::Claude].is_symlink());
 }

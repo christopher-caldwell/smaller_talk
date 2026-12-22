@@ -11,6 +11,8 @@
 //! extensions/staging/<uuid>/     a copy awaiting review
 //! ```
 mod manifest;
+mod skills;
+use smaller_talk_domain::Provider;
 mod source;
 pub use manifest::{Manifest, Setting, SettingKind};
 pub use source::{ARCHIVE_ASSET, Fetch, HttpsFetch, KEY_ASSET, SIGNATURE_ASSET, fingerprint};
@@ -120,6 +122,9 @@ pub struct Record {
     pub panel: Option<String>,
     pub chat_helper: Option<String>,
     pub share_thread_history: bool,
+    /// None for packages without a skill. An empty map remembers an explicit opt-out.
+    #[serde(default)]
+    pub skills: Option<BTreeMap<Provider, PathBuf>>,
 }
 
 /// What the user set up by hand. Read, never written.
@@ -147,26 +152,6 @@ pub struct Staged {
     pub key: Option<String>,
 }
 
-const REFERENCE: &str = "assistant-reference.md";
-
-fn assistant_reference(manifest: &Manifest, folder: &Path) -> Option<String> {
-    if !manifest.chat.as_ref()?.paired || !manifest.files.iter().any(|name| name == REFERENCE) {
-        return None;
-    }
-    let file = source::read_file(folder, REFERENCE).ok()?;
-    if file.bytes.len() > 2048 {
-        return None;
-    }
-    let text = String::from_utf8(file.bytes).ok()?;
-    (!text.trim().is_empty()).then_some(text)
-}
-
-impl Staged {
-    pub fn assistant_reference(&self) -> Option<String> {
-        assistant_reference(&self.manifest, &self.folder)
-    }
-}
-
 impl Drop for Staged {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.folder);
@@ -176,6 +161,8 @@ impl Drop for Staged {
 /// What confirming a staged package would do.
 #[derive(Clone, Debug)]
 pub struct Review {
+    /// Unavailable destinations are never selectable.
+    pub skills: BTreeMap<Provider, Option<bool>>,
     /// The record being replaced, if this package was installed or uninstalled before.
     pub previous: Option<Record>,
     /// This reconnects an uninstalled package to the chat it used.
@@ -198,7 +185,6 @@ impl Review {
 /// The managed part of what to start.
 #[derive(Default)]
 pub struct Launches {
-    pub assistant_reference: Option<String>,
     pub panels: Vec<PanelManifest>,
     pub chat: Option<(String, ExtensionConfig)>,
     /// Package id to why it was not started.
@@ -206,6 +192,7 @@ pub struct Launches {
 }
 
 pub struct Packages {
+    skill_locations: crate::SkillLocations,
     data: PathBuf,
     /// Held while this app runs, so another one does not remove copies in use.
     _lock: Option<fs::File>,
@@ -234,6 +221,7 @@ impl Packages {
             })
             .ok();
         let mut packages = Self {
+            skill_locations: Default::default(),
             data: data.into(),
             _lock: None,
         };
@@ -417,6 +405,11 @@ impl Packages {
             source::write_file(&staged.folder.join(name), file)
                 .map_err(io("Could not copy the package"))?;
         }
+        if staged.manifest.has_skill() && staged.skill_description().is_none() {
+            return Err(
+                "The assistant skill needs the extension ID as its name and a description.".into(),
+            );
+        }
         Ok(staged)
     }
 
@@ -506,6 +499,7 @@ impl Packages {
             .map(|(p, files)| self.changes(p, &self.root().join("files").join(files), staged))
             .unwrap_or_default();
         Ok(Review {
+            skills: self.skill_choices(manifest, previous.as_ref()),
             previous,
             reconnect,
             binding,
@@ -630,6 +624,7 @@ impl Packages {
         )?;
         let files = Uuid::new_v4().to_string();
         let record = Record {
+            skills: self.selected_skills(manifest, review),
             id: manifest.id.clone(),
             name: manifest.name.clone(),
             version: manifest.version.clone(),
@@ -653,8 +648,8 @@ impl Packages {
         fs::create_dir_all(self.root().join("files"))
             .map_err(io("Could not install the package"))?;
         fs::rename(&staged.folder, &destination).map_err(io("Could not install the package"))?;
-        if let Err(error) = self.save(&record) {
-            let _ = fs::remove_dir_all(&destination);
+        if let Err(error) = self.save_with_skills(review.previous.as_ref(), &record) {
+            let _ = fs::rename(&destination, &staged.folder);
             return Err(error);
         }
         Ok(record)
@@ -680,7 +675,7 @@ impl Packages {
         } else {
             PackageState::Disabled
         };
-        self.save(&record)
+        self.save_with_skills(records.iter().find(|r| r.id == id), &record)
     }
 
     /// Forget the code. Chats, settings, the source and any tool data are not touched.
@@ -689,9 +684,11 @@ impl Packages {
             .record(id)
             .filter(|r| r.state != PackageState::Uninstalled)
             .ok_or_else(|| format!("{id} is not installed."))?;
+        let previous = record.clone();
+        record.skills = None;
         record.state = PackageState::Uninstalled;
         record.files = None;
-        self.save(&record)
+        self.save_with_skills(Some(&previous), &record)
     }
 
     /// What to start for the enabled records.
@@ -700,7 +697,7 @@ impl Packages {
         let (records, _) = self.records();
         let manual = self.manual();
         for record in records.iter().filter(|r| r.state == PackageState::Enabled) {
-            let mut start = || -> Result<_, String> {
+            let start = || -> Result<_, String> {
                 let files = record.files.as_ref().ok_or("its files are missing")?;
                 let folder = self.root().join("files").join(files);
                 let manifest = fs::read(folder.join(MANIFEST))
@@ -717,19 +714,7 @@ impl Packages {
                 {
                     return Err(format!("{} is not a folder", project.display()));
                 }
-                let pair = launch(&manifest, record, &folder, &self.root())?;
-                if let Some(text) = assistant_reference(&manifest, &folder) {
-                    launches.assistant_reference = Some(
-                        serde_json::json!({
-                            "extension": manifest.name, "version": manifest.version,
-                            "installation_folder": folder, "reference": text
-                        })
-                        .to_string()
-                        .replace('<', r"\u003c")
-                        .replace('$', r"\u0024"),
-                    );
-                }
-                Ok(pair)
+                launch(&manifest, record, &folder, &self.root())
             };
             match start() {
                 Ok((panel, chat)) => {

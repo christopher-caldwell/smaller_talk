@@ -497,36 +497,101 @@ fn an_optional_file_can_be_omitted_and_preserves_a_previous_choice() {
     assert!(review.previous.unwrap().settings.contains_key("import"));
 }
 
+impl Temp {
+    fn skill_package(&self, version: &str) {
+        self.package(version, "#!/bin/sh\n");
+        let mut spec = manifest(version);
+        spec["files"] = serde_json::json!(["run.sh", "skills/demo/SKILL.md"]);
+        fs::write(self.source.join(MANIFEST), spec.to_string()).unwrap();
+        let skill = self.source.join("skills/demo");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(
+            skill.join("SKILL.md"),
+            format!("---\nname: demo\ndescription: Test skill\n---\nVersion {version}"),
+        )
+        .unwrap();
+    }
+
+    fn skill_store(&self) -> Packages {
+        Packages::open(&self.data).with_skill_locations(crate::SkillLocations {
+            home: Some(self.data.join("home")),
+            claude_config: Some(self.data.join("custom Claude")),
+        })
+    }
+}
+
 #[test]
-fn only_the_enabled_paired_copy_supplies_the_reviewed_reference() {
+fn skill_choices_survive_updates_and_disable_without_replacing_personal_files() {
     let temp = Temp::new();
     temp.package("1", "#!/bin/sh\n");
-    let packages = Packages::open(&temp.data);
-    let mut spec = manifest("1");
-    spec["files"] = serde_json::json!(["run.sh", REFERENCE]);
-    fs::write(temp.source.join(MANIFEST), spec.to_string()).unwrap();
-    fs::write(temp.source.join(REFERENCE), "Read docs <tag> $tool").unwrap();
+    let packages = temp.skill_store();
+    temp.install(&packages, 7);
+    temp.skill_package("2");
+    let codex = temp.data.join("home/.agents/skills/demo");
+    let claude = temp.data.join("custom Claude/skills/demo");
     let staged = packages.stage(&temp.folder(), &NoFetch).unwrap();
-    assert_eq!(
-        staged.assistant_reference().unwrap(),
-        "Read docs <tag> $tool"
-    );
-    let record = temp.install(&packages, 7);
-    fs::write(temp.source.join(REFERENCE), "changed").unwrap();
-    let text = packages.launches().assistant_reference.unwrap();
-    assert!(!text.contains(['<', '$']));
-    let reference: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(reference["reference"], "Read docs <tag> $tool");
-    assert_eq!(
-        reference["installation_folder"],
-        temp.data
-            .join("extensions/files")
-            .join(record.files.unwrap())
-            .to_str()
+    let mut review = packages.review(&staged, temp.inbox(7)).unwrap();
+    review.skills.insert(Provider::Claude, Some(true));
+    packages
+        .install(&staged, &review, review.settings.clone(), false)
+        .unwrap();
+    assert!(claude.is_symlink() && !codex.exists());
+    temp.skill_package("3");
+    temp.install(&packages, 7);
+    let packages = temp.skill_store();
+    assert!(
+        fs::read_to_string(claude.join("SKILL.md"))
             .unwrap()
+            .ends_with("Version 3")
     );
+    assert!(!codex.exists());
     packages.set_enabled("demo", false).unwrap();
-    assert!(packages.launches().assistant_reference.is_none());
+    assert!(!claude.is_symlink());
+    packages.set_enabled("demo", true).unwrap();
+    assert!(claude.is_symlink());
+    fs::remove_file(&claude).unwrap();
+    fs::create_dir(&claude).unwrap();
+    fs::write(claude.join("SKILL.md"), "personal").unwrap();
+    let staged = packages.stage(&temp.folder(), &NoFetch).unwrap();
+    let review = packages.review(&staged, temp.inbox(7)).unwrap();
+    assert_eq!(review.skills[&Provider::Claude], None);
     packages.uninstall("demo").unwrap();
-    assert!(packages.launches().assistant_reference.is_none());
+    assert_eq!(
+        fs::read_to_string(claude.join("SKILL.md")).unwrap(),
+        "personal"
+    );
+}
+
+#[test]
+fn a_late_collision_rolls_back_the_other_provider_and_the_saved_record() {
+    let temp = Temp::new();
+    let packages = temp.skill_store();
+    temp.skill_package("1");
+    let install = |staged: &Staged, review: &Review| {
+        packages.install(staged, review, review.settings.clone(), false)
+    };
+    let staged = packages.stage(&temp.folder(), &NoFetch).unwrap();
+    let mut review = packages.review(&staged, temp.inbox(1)).unwrap();
+    review.skills.insert(Provider::Codex, Some(true));
+    let old = install(&staged, &review).unwrap();
+    let codex = temp.data.join("home/.agents/skills/demo");
+    let claude = temp.data.join("custom Claude/skills/demo");
+    let original = fs::read_link(&codex).unwrap();
+    temp.skill_package("2");
+    let staged = packages.stage(&temp.folder(), &NoFetch).unwrap();
+    let mut review = packages.review(&staged, temp.inbox(1)).unwrap();
+    review.skills.insert(Provider::Claude, Some(true));
+    fs::create_dir_all(claude.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("personal", &claude).unwrap();
+    assert!(install(&staged, &review).is_err());
+    assert_eq!(packages.record("demo"), Some(old));
+    assert_eq!(fs::read_link(&codex).unwrap(), original);
+    assert_eq!(fs::read_link(&claude).unwrap(), Path::new("personal"));
+    review.skills.insert(Provider::Claude, Some(false));
+    install(&staged, &review).unwrap();
+    assert_ne!(fs::read_link(&codex).unwrap(), original);
+    temp.package("3", "#!/bin/sh\n");
+    temp.install(&packages, 1);
+    assert!(!codex.is_symlink());
+    assert!(claude.is_symlink());
 }

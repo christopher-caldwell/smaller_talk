@@ -274,20 +274,23 @@ fn main() -> anyhow::Result<()> {
         .fact("version", env!("CARGO_PKG_VERSION"))
         .fact("debug_build", cfg!(debug_assertions))
         .record();
-    router.configure_skill_locations(smaller_talk_infrastructure::SkillLocations {
+    let skill_locations = smaller_talk_infrastructure::SkillLocations {
         home,
         claude_config: std::env::var_os("CLAUDE_CONFIG_DIR").map(std::path::PathBuf::from),
-    });
+    };
+    router.configure_skill_locations(skill_locations.clone());
     let skills = Arc::new(SkillService::new(router.clone()));
     // Offered to a turn only while Linked Chats or Scheduled Tasks is on; it listens once a
     // turn asks.
     let linked_server = smaller_talk_infrastructure::LinkedChatServer::new();
     let app_approvals = Arc::new(AppApprovals::default());
     // Removes copies no record points at, then reads what to start.
-    let packages = Arc::new(smaller_talk_infrastructure::Packages::open(&data_dir));
+    let packages = Arc::new(
+        smaller_talk_infrastructure::Packages::open(&data_dir)
+            .with_skill_locations(skill_locations),
+    );
     let mut managed = packages.launches();
     let started_records = packages.records().0;
-    let mut reference = None;
     // A moved inbox must not silently grant the helper access to another project.
     if let Some((id, config)) = &managed.chat
         && let Some(record) = started_records.iter().find(|r| &r.id == id)
@@ -304,8 +307,6 @@ fn main() -> anyhow::Result<()> {
                 .panels
                 .retain(|p| record.panel.as_ref() != Some(&p.id));
             managed.chat = None;
-        } else if let (Some(project), Some(text)) = (project, managed.assistant_reference.take()) {
-            reference = Some((project.id.to_string(), text));
         }
     }
     // Off unless the user set one up by hand or installed one.
@@ -332,9 +333,6 @@ fn main() -> anyhow::Result<()> {
         .with_settings(store.clone())
         .with_instructions(instructions.clone(), store.clone())
         .with_extension(extension.as_ref().map(|(s, _)| s.clone()))
-        .with_extension_reference(
-            reference.filter(|_| matches!(&helper_status, Some((Some(_), _)))),
-        )
         .with_skills(skills.clone(), store.clone())
         .with_display(store.clone())
         .with_plans(store.clone())

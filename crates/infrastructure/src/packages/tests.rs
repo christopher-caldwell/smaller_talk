@@ -496,3 +496,37 @@ fn an_optional_file_can_be_omitted_and_preserves_a_previous_choice() {
     assert!(!review.settings.contains_key("import"));
     assert!(review.previous.unwrap().settings.contains_key("import"));
 }
+
+#[test]
+fn only_the_enabled_paired_copy_supplies_the_reviewed_reference() {
+    let temp = Temp::new();
+    temp.package("1", "#!/bin/sh\n");
+    let packages = Packages::open(&temp.data);
+    let mut spec = manifest("1");
+    spec["files"] = serde_json::json!(["run.sh", REFERENCE]);
+    fs::write(temp.source.join(MANIFEST), spec.to_string()).unwrap();
+    fs::write(temp.source.join(REFERENCE), "Read docs <tag> $tool").unwrap();
+    let staged = packages.stage(&temp.folder(), &NoFetch).unwrap();
+    assert_eq!(
+        staged.assistant_reference().unwrap(),
+        "Read docs <tag> $tool"
+    );
+    let record = temp.install(&packages, 7);
+    fs::write(temp.source.join(REFERENCE), "changed").unwrap();
+    let text = packages.launches().assistant_reference.unwrap();
+    assert!(!text.contains(['<', '$']));
+    let reference: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(reference["reference"], "Read docs <tag> $tool");
+    assert_eq!(
+        reference["installation_folder"],
+        temp.data
+            .join("extensions/files")
+            .join(record.files.unwrap())
+            .to_str()
+            .unwrap()
+    );
+    packages.set_enabled("demo", false).unwrap();
+    assert!(packages.launches().assistant_reference.is_none());
+    packages.uninstall("demo").unwrap();
+    assert!(packages.launches().assistant_reference.is_none());
+}

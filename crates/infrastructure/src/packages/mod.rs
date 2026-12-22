@@ -147,6 +147,26 @@ pub struct Staged {
     pub key: Option<String>,
 }
 
+const REFERENCE: &str = "assistant-reference.md";
+
+fn assistant_reference(manifest: &Manifest, folder: &Path) -> Option<String> {
+    if !manifest.chat.as_ref()?.paired || !manifest.files.iter().any(|name| name == REFERENCE) {
+        return None;
+    }
+    let file = source::read_file(folder, REFERENCE).ok()?;
+    if file.bytes.len() > 2048 {
+        return None;
+    }
+    let text = String::from_utf8(file.bytes).ok()?;
+    (!text.trim().is_empty()).then_some(text)
+}
+
+impl Staged {
+    pub fn assistant_reference(&self) -> Option<String> {
+        assistant_reference(&self.manifest, &self.folder)
+    }
+}
+
 impl Drop for Staged {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.folder);
@@ -178,6 +198,7 @@ impl Review {
 /// The managed part of what to start.
 #[derive(Default)]
 pub struct Launches {
+    pub assistant_reference: Option<String>,
     pub panels: Vec<PanelManifest>,
     pub chat: Option<(String, ExtensionConfig)>,
     /// Package id to why it was not started.
@@ -679,7 +700,7 @@ impl Packages {
         let (records, _) = self.records();
         let manual = self.manual();
         for record in records.iter().filter(|r| r.state == PackageState::Enabled) {
-            let start = || -> Result<_, String> {
+            let mut start = || -> Result<_, String> {
                 let files = record.files.as_ref().ok_or("its files are missing")?;
                 let folder = self.root().join("files").join(files);
                 let manifest = fs::read(folder.join(MANIFEST))
@@ -696,7 +717,19 @@ impl Packages {
                 {
                     return Err(format!("{} is not a folder", project.display()));
                 }
-                launch(&manifest, record, &folder, &self.root())
+                let pair = launch(&manifest, record, &folder, &self.root())?;
+                if let Some(text) = assistant_reference(&manifest, &folder) {
+                    launches.assistant_reference = Some(
+                        serde_json::json!({
+                            "extension": manifest.name, "version": manifest.version,
+                            "installation_folder": folder, "reference": text
+                        })
+                        .to_string()
+                        .replace('<', r"\u003c")
+                        .replace('$', r"\u0024"),
+                    );
+                }
+                Ok(pair)
             };
             match start() {
                 Ok((panel, chat)) => {

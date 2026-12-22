@@ -34,6 +34,22 @@ struct CountingExecutor(AtomicUsize, std::sync::Mutex<Vec<String>>);
 
 #[async_trait]
 impl ExecutionAdapter for CountingExecutor {
+    async fn capabilities(
+        &self,
+        provider: Provider,
+    ) -> Result<ProviderCapabilities, ExecutionError> {
+        Ok(ProviderCapabilities {
+            provider,
+            models: vec![ModelCapability {
+                id: "test".into(),
+                label: "Test".into(),
+                efforts: vec![],
+                default_effort: None,
+                images: false,
+                is_default: true,
+            }],
+        })
+    }
     async fn execute(
         &self,
         req: ExecutionRequest,
@@ -631,4 +647,70 @@ async fn paired_threads_reuse_their_own_empty_chat_and_keep_the_transport_bindin
         RequestState::Resolved
     );
     assert_eq!(h.executor.0.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn reference_reaches_project_chats_without_sharing_thread_history() {
+    let h = Harness::new(&[]).await;
+    let db = store(&h.database).await;
+    let project = Project {
+        id: Uuid::new_v4(),
+        name: "Example".into(),
+        folder: Some(h._dir.path().to_owned()),
+    };
+    db.save_project(&project).await.unwrap();
+    let prefs = ChatPreferences {
+        project_id: Some(project.id.to_string()),
+        ..Default::default()
+    };
+    db.save_preferences(h.chat, &prefs).await.unwrap();
+    let service = Arc::new(
+        ExtensionService::new(
+            db.clone(),
+            ExtensionBinding {
+                id: "fixture".into(),
+                chat: h.chat,
+            },
+            mpsc::unbounded_channel().0,
+        )
+        .paired_with(Some("panel".into())),
+    );
+    let mut event =
+        IncomingRequest::new("event", RequestKind::Event, "Worker", "Private progress").unwrap();
+    event.thread = Some(ExtensionThread {
+        key: "demo".into(),
+        destination: None,
+        title: "Run".into(),
+    });
+    service.receive(event).await.unwrap();
+    let target = service.requests(1).await.unwrap()[0].chat;
+    let outside = ChatService::new(db.clone(), db.clone())
+        .create_empty_chat()
+        .await
+        .unwrap()
+        .id;
+    let conversation = h
+        .conversation
+        .with_workspace(db.clone(), db.clone())
+        .with_extension(Some(service))
+        .with_extension_reference(Some((project.id.to_string(), "Authoring guide".into())));
+    for chat_id in [h.chat, target, target, outside] {
+        conversation
+            .send_message(
+                SendMessageInput {
+                    chat_id,
+                    prompt: "How do I get started?".into(),
+                },
+                mpsc::unbounded_channel().0,
+            )
+            .await
+            .unwrap();
+    }
+    let prompts = h.executor.1.lock().unwrap();
+    for prompt in &prompts[..3] {
+        assert_eq!(prompt.matches("Authoring guide").count(), 1);
+        assert!(!prompt.contains("Private progress"));
+        assert!(prompt.ends_with("How do I get started?"));
+    }
+    assert!(!prompts[3].contains("Authoring guide"));
 }

@@ -117,6 +117,17 @@ pub(super) fn surface() -> gpui::Div {
 pub(super) fn setting_row() -> gpui::Div {
     row().min_h(px(44.)).px_3().py_2()
 }
+pub(super) fn setting_text(title: impl Into<String>, description: impl Into<String>) -> gpui::Div {
+    div()
+        .flex_1()
+        .min_w(px(0.))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().text_size(px(13.)).child(title.into()))
+        .child(caption(description))
+}
+
 pub(super) fn toggle_row(
     id: &'static str,
     title: &'static str,
@@ -126,16 +137,7 @@ pub(super) fn toggle_row(
     action: impl Fn(&mut ChatsView, &mut Window, &mut Context<ChatsView>) + 'static,
 ) -> gpui::Div {
     setting_row()
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_size(px(13.)).child(title))
-                .child(caption(description)),
-        )
+        .child(setting_text(title, description))
         .when_some(checked, |row, checked| {
             row.child(toggle(id, checked, title.into(), cx, action))
         })

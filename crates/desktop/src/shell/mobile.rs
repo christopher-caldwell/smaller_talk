@@ -1,6 +1,7 @@
 //! Settings for the opt-in mobile reader. Pairing is approved here, on the Mac.
 use super::settings::{
-    SettingsSection, caption, control, feature_page, separator, setting_row, surface, toggle_row,
+    SettingsSection, caption, control, feature_page, separator, setting_row, setting_text, surface,
+    toggle_row,
 };
 use super::*;
 use smaller_talk_mobile::Mobile;
@@ -25,6 +26,7 @@ fn button(
 ) -> gpui::Stateful<gpui::Div> {
     control(id, cx, action)
         .debug_selector(move || label.into())
+        .flex_shrink_0()
         .px_2()
         .py_1()
         .aria_label(label)
@@ -67,7 +69,7 @@ impl ChatsView {
         let row = toggle_row(
             "mobile-access-enabled",
             "Read chats on a paired phone",
-            "Serve a read-only view over HTTPS to phones you approve, on this network only.",
+            "Phones you approve can read all unarchived chats on this network.",
             self.mobile
                 .is_some()
                 .then_some(settings.mobile_access_enabled),
@@ -83,10 +85,7 @@ impl ChatsView {
         );
         let mut page = feature_page(
             row,
-            "Off by default. A paired phone can read every unarchived chat, including anything \
-             sensitive in it. It cannot send, approve or stop. Removing a phone cannot erase \
-             what it has already shown. For setup help see \
-             docs/mobile-setup.md.",
+            "Phones can’t send messages, approve requests or stop work. Removing a phone blocks future access.",
         );
         let Some(mobile) = &self.mobile else {
             return page;
@@ -104,31 +103,22 @@ impl ChatsView {
             return page;
         };
         let certificate = mobile.phone_certificate();
+        let mut pairing = surface();
         if certificate.is_file() {
-            let instructions = "AirDrop Smaller Talk.cer to your phone. Install the profile, then enable it under Settings → General → About → Certificate Trust Settings.";
-            page = page.child(
-                surface().child(
-                    setting_row()
-                        .child(div().flex_1().text_size(px(13.)).child(instructions))
-                        .child(button(
-                            "mobile-certificate",
-                            "Show certificate",
-                            cx,
-                            move |_, _, cx| {
-                                cx.reveal_path(&certificate);
-                            },
-                        )),
-                ),
-            );
+            pairing = pairing.child(
+                setting_row()
+                    .child(setting_text(
+                        "Set up your iPhone once",
+                        "AirDrop Smaller Talk.cer to your iPhone and install the profile. Then turn on trust in Settings → General → About → Certificate Trust Settings.",
+                    ))
+                    .child(button("mobile-certificate", "Show certificate", cx, move |_, _, cx| {
+                        cx.reveal_path(&certificate);
+                    })),
+            ).child(separator());
         }
-        let mut pairing = surface().child(
+        pairing = pairing.child(
             setting_row()
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(px(13.))
-                        .child(format!("Open {url}")),
-                )
+                .child(setting_text("Open in Safari on the same Wi-Fi", url))
                 .when(status.code.is_none() && status.pending.is_none(), |r| {
                     r.child(button("mobile-pair", "Pair a phone", cx, |this, _, cx| {
                         if let Some(mobile) = &this.mobile {
@@ -139,28 +129,23 @@ impl ChatsView {
                 }),
         );
         if let Some(code) = status.code {
-            pairing = pairing.child(separator()).child(
-                setting_row().child(
-                    div()
-                        .flex_1()
-                        .text_size(px(15.))
-                        .child(format!("Enter {code} on the phone within two minutes")),
-                ),
-            );
+            pairing = pairing
+                .child(separator())
+                .child(setting_row().child(setting_text(
+                    format!("Pairing code {code}"),
+                    "Enter this code on your phone within two minutes.",
+                )));
         }
         if let Some(confirmation) = status.pending {
             let approved = confirmation.clone();
             let remembered = confirmation.clone();
-            pairing = pairing.child(caption("Approve for 30 days. Remembering renews access for another 30 days on use. Remove the phone here at any time."));
             pairing = pairing.child(separator()).child(
-                setting_row()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(13.))
-                            .child(format!("Does the phone show {confirmation}?")),
-                    )
+                setting_row().child(setting_text(
+                    format!("Does your phone show {confirmation}?"),
+                    "Approval lasts 30 days. Remembering this phone renews access for 30 days each time you use it.",
+                )),
+            ).child(
+                setting_row().flex_wrap()
                     .child(button(
                         "mobile-approve",
                         "Approve",
@@ -213,16 +198,14 @@ impl ChatsView {
             let id = device.id;
             devices = devices.when(index > 0, |d| d.child(separator())).child(
                 setting_row()
-                    .child(div().flex_1().text_size(px(13.)).child(format!(
-                        "Phone paired {}, {} {}",
-                        date(device.created),
+                    .child(setting_text(
+                        format!("Phone paired {}", date(device.created)),
                         if device.remembered {
-                            "renews on use, valid through"
+                            format!("Access renews on use and expires {}", date(device.expires))
                         } else {
-                            "expires"
+                            format!("Access expires {}", date(device.expires))
                         },
-                        date(device.expires)
-                    )))
+                    ))
                     .child(button(
                         ("mobile-revoke", index),
                         "Remove",
@@ -268,7 +251,8 @@ mod tests {
         });
         let issued = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let dir = temp.path().join("mobile");
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("AirDrop")).unwrap();
+        std::fs::write(dir.join("AirDrop/Smaller Talk.cer"), issued.cert.der()).unwrap();
         std::fs::write(dir.join("cert.pem"), issued.cert.pem()).unwrap();
         std::fs::write(dir.join("key.pem"), issued.signing_key.serialize_pem()).unwrap();
         std::fs::write(
@@ -302,6 +286,21 @@ mod tests {
             "{:?}",
             mobile.status().problem
         );
+        for width in [1100., 640.] {
+            cx.simulate_resize(gpui::size(px(width), px(800.)));
+            cx.run_until_parked();
+            let edge = cx
+                .debug_bounds("Read chats on a paired phone")
+                .unwrap()
+                .right();
+            for label in ["Show certificate", "Pair a phone"] {
+                let button = cx.debug_bounds(label).unwrap();
+                assert!(
+                    (button.right() - edge).abs() <= px(1.),
+                    "{label} at {width}: {button:?}, expected right edge {edge:?}"
+                );
+            }
+        }
         click("Pair a phone", cx);
         assert_eq!(mobile.status().code.map(|c| c.len()), Some(8));
         click("Read chats on a paired phone", cx);

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Smaller Talk</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header>
+  <button id="back" type="button" hidden>‹ Chats</button>
+  <h1 id="title">Smaller Talk</h1>
+  <p id="status" role="status"></p>
+</header>
+<main>
+  <section id="pair" hidden>
+    <p>On your Mac, open Settings, Mobile Access, then choose Pair a phone.</p>
+    <p>A paired phone can read your saved chats, including anything sensitive in them.</p>
+    <form id="pair-form">
+      <label for="code">Code shown on the Mac</label>
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required>
+      <button type="submit">Pair</button>
+    </form>
+    <p id="pair-status" role="status"></p>
+  </section>
+  <section id="list" hidden></section>
+  <section id="chat" hidden>
+    <button id="older" type="button" hidden>Load older messages</button>
+    <ol id="messages"></ol>
+    <article id="live" class="assistant" hidden><p class="who">Writing…</p><p class="text"></p></article>
+    <p id="truncated" hidden>The rest of this reply is on your Mac until it is saved.</p>
+    <div id="pending"></div>
+    <p id="paused" hidden></p>
+  </section>
+  <footer id="timing" hidden></footer>
+</main>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

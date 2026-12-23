@@ -7,6 +7,30 @@ single Mac host, independent navigation, and read-only milestone before writes.
 synthetic data alongside a windowless live reader. Defer production networking
 until the owner can connect, reconnect and revoke access safely.
 
+## Implementation status (2026-12-23)
+
+Phases 1–3 are built: see [mobile setup](mobile-setup.md). **Phase 0 remains
+open** because nothing has run on a physical iPhone. The sections below are the
+plan as reviewed; this one records what the Rust build showed on one Mac.
+
+- **Automated:** nine service tests against a scripted provider and temporary
+  database, plus a settings-page window test.
+- **Headless Chrome over the LAN address** (certificate pinned, so not a trust
+  test): pairing, paging, streaming, listener off/on, simulated backgrounding,
+  exact final text, question card and revocation passed. Longest gaps between
+  received updates were 104 ms and 204 ms in two runs.
+- **Release build, offline playback, three-round medians:** disabled and
+  listening matched the base build at 63 MiB idle and 2.5 CPU ms/s. Two
+  connected readers added 2 MiB idle and about 5 MiB at peak, with 1–6 gaps
+  over 200 ms per run (longest 209 ms). The binary grew 2.05 MB (5.2%).
+- **Not tested:** Safari trust, lock and unlock, Wi-Fi change, Mac sleep, the
+  firewall prompt, guest Wi-Fi, a packaged app and battery use.
+- **Not repeated:** the paired SSE and long-polling comparison. No polling
+  transport was built. Revisit if half-second stalls recur on the phone.
+
+Differences from the plan: the live reply is plain text until it is saved, and
+device sessions live in the mobile crate, not a separate Identity package.
+
 ## Recommended implementation
 
 **Build a read-only monitor with one foreground Server-Sent Events (SSE)

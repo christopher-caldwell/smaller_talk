@@ -45,6 +45,9 @@ pub struct AppSettings {
     /// The opt-in scheduled tasks: saved prompts the app runs as new chats on a cadence.
     /// Off by default; when off, no scheduler timer runs.
     pub scheduled_tasks_enabled: bool,
+    /// The opt-in read-only HTTPS view for paired phones. Off by default; when off, nothing
+    /// listens.
+    pub mobile_access_enabled: bool,
     /// Read aloud: the installed local model, voice and pronunciations.
     pub read_aloud: crate::ReadAloudSettings,
 }

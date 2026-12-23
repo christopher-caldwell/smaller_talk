@@ -43,4 +43,5 @@ DATABASE_URL=sqlite:///absolute/path/to/chats.sqlite3 cargo sqlx prepare --works
 - [Local chat extension](chat-extension.md)
 - [Local panels](local-panel.md)
 - [Memory benchmarks](memory-benchmark.md)
+- [Phone reader setup (prototype)](mobile-setup.md)
 - [Obsidian backlog guide](<../vault/Backlog Guide.md>)

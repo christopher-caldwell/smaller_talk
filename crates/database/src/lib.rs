@@ -10,6 +10,8 @@ pub use transaction::SqliteUnitOfWork;
 mod extension;
 mod instructions;
 mod links;
+mod monitor;
+pub use monitor::SqliteChangeFeed;
 mod schedules;
 mod settings;
 mod skills;

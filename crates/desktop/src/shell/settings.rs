@@ -11,6 +11,7 @@ pub(super) enum SettingsSection {
     LinkedChats,
     ScheduledTasks,
     ReadAloud,
+    MobileAccess,
 }
 
 #[derive(Clone, Copy)]
@@ -73,7 +74,9 @@ pub(super) fn toggle(
     cx: &Context<ChatsView>,
     action: impl Fn(&mut ChatsView, &mut Window, &mut Context<ChatsView>) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
+    let selector = label.clone();
     control(id, cx, action)
+        .debug_selector(move || selector)
         .w(px(42.))
         .h(px(28.))
         .flex_shrink_0()
@@ -978,6 +981,7 @@ impl ChatsView {
             (SettingsSection::LinkedChats, "Linked Chats"),
             (SettingsSection::ScheduledTasks, "Scheduled Tasks"),
             (SettingsSection::ReadAloud, "Read Aloud"),
+            (SettingsSection::MobileAccess, "Mobile Access"),
         ] {
             let selected = self.settings_section == section;
             tabs = tabs.child(
@@ -995,6 +999,9 @@ impl ChatsView {
                                 window,
                                 cx,
                             );
+                        }
+                        if section == SettingsSection::MobileAccess {
+                            this.watch_mobile(cx);
                         }
                         this.focus.focus(window, cx);
                         cx.notify();
@@ -1025,6 +1032,7 @@ impl ChatsView {
                 self.render_scheduled_tasks_page(&settings, window, cx)
             }
             SettingsSection::ReadAloud => self.render_read_aloud_page(&settings, cx),
+            SettingsSection::MobileAccess => self.render_mobile_page(&settings, cx),
         };
         let header = div()
             .w_full()
@@ -1083,6 +1091,7 @@ impl ChatsView {
             SettingsSection::LinkedChats => "settings-linked-chats-scroll",
             SettingsSection::ScheduledTasks => "settings-scheduled-tasks-scroll",
             SettingsSection::ReadAloud => "settings-read-aloud-scroll",
+            SettingsSection::MobileAccess => "settings-mobile-scroll",
         };
         div()
             .flex_1()

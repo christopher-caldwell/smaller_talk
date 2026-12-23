@@ -1,0 +1,44 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!: String\", role AS \"role!: String\", substr(body, 1, ?) AS \"text!: String\",\n  length(body) > ? AS \"truncated!: i64\", created_at AS \"created_at!: i64\"\nFROM messages\nWHERE chat_id = ? AND (created_at, id) < (?, ?)\nORDER BY created_at DESC, id DESC\nLIMIT ?;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: String",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "role!: String",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "text!: String",
+        "ordinal": 2,
+        "type_info": "Null"
+      },
+      {
+        "name": "truncated!: i64",
+        "ordinal": 3,
+        "type_info": "Null"
+      },
+      {
+        "name": "created_at!: i64",
+        "ordinal": 4,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null,
+      false
+    ]
+  },
+  "hash": "0ff58cd0ca582e89afe9190524061626fa8aa0011af3e7851e01926b305cb8ca"
+}

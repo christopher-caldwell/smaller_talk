@@ -19,13 +19,13 @@ shown unformatted until the reply is saved.
    Trust Settings**. [Apple explains this separate trust step](https://support.apple.com/en-us/102390).
    Only trust a certificate you received directly from your own Mac.
 4. Choose **Pair a phone** on the Mac. Open the displayed HTTPS address in
-   Safari on the same Wi-Fi and enter the code. Check that both screens
+   your phone’s browser on the same Wi-Fi and enter the code. Check that both screens
    show the same four digits before approving.
 
 For your own phone choose **Approve & remember**. Bookmark the address in
-Safari. Next time, open the bookmark while Smaller Talk is running. The Mac
+the browser you paired. Next time, open the bookmark while Smaller Talk is running. The Mac
 extends the 30-day session when a live view opens, at most once a day. If
-the session expires or Safari loses the cookie, pair again. The certificate
+the session expires or your browser loses the cookie, pair again. The certificate
 can stay installed. Use **Approve** for a fixed 30 days instead.
 
 Choose **Remove** on the Mac to revoke access immediately. If you lose the
@@ -39,7 +39,7 @@ Do not serve anything else over HTTPS from this Mac's `.local` name.
 
 | What you see | What to do |
 | --- | --- |
-| Safari warns about the certificate | Do not continue past it. Check the root is installed and trusted, and that the address matches the one on the Mac. |
+| The browser warns about the certificate | Do not continue past it. Check the root is installed and trusted, and that the address matches the one on the Mac. |
 | The page does not load | Use the same Wi-Fi, not a guest network. Check the macOS firewall and that the setting is on. |
 | "This Mac no longer has the address" or "The network changed" | On a trusted network, turn Mobile Access off and back on to confirm the new address. For manual setups, update the config first. |
 | "Reconnecting…" | The Mac is asleep, the app is closed, or the network dropped. It catches up by itself. |
@@ -73,3 +73,19 @@ cargo run -p smaller-talk-mobile --example demo -- .dev/mobile92/demo/mobile
 ```
 
 AirDrop only `.dev/mobile92/demo-ca/root.cer`. Type `help` in the demo for commands. Remove the test profile afterward.
+
+## Building the phone UI
+
+The Mac embeds the production files in `crates/mobile/assets`. Cargo builds
+use the checked-in files directly. To change the React UI, work in
+`crates/mobile/web` and run these commands there.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm lint
+pnpm build
+```
+
+Commit the generated route tree and assets alongside the source. Rebuild the
+desktop app or demo to test with the Mac’s HTTPS service. Vite alone does
+not provide the session, pairing or live chat endpoints.

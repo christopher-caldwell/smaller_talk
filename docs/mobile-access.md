@@ -10,8 +10,11 @@ until the owner can connect, reconnect and revoke access safely.
 ## Implementation status (2026-12-23)
 
 Phases 1–3 are built: see [mobile setup](mobile-setup.md). **Phase 0 remains
-open** because the Rust HTTPS setup has yet to be tested on a physical iPhone.
-The results below describe one Mac.
+open**. Chrome on a physical iPhone paired and displayed a synthetic chat
+after a certificate warning. Trusted HTTPS remains unverified. The original
+hash-based reader intermittently failed to return to the list. The React
+reader uses TanStack Router with direct chat paths. The measurements below
+predate that change and describe one Mac.
 
 - **Automated:** ten service tests against a scripted provider and temporary
   database, plus a settings-page window test.
@@ -48,7 +51,7 @@ Future commands can use ordinary authenticated HTTP requests.
 | --- | --- | --- |
 | One in-process web adapter, composed in desktop | Reuses the queue, provider sessions and database. A second process would need authenticated IPC and another lifecycle. A GPUI bridge loses unopened chats. | A requirement to run after quitting the Mac app. |
 | One SSE stream for the visible screen | The [phone comparison](#phone-comparison) favored SSE on HTTP traffic and server CPU during streaming. Fetch older history separately. | Investigate the 603 ms stall on the Rust build. Reconsider paced polling if repeated tests show a material responsiveness or recovery penalty. Ship one transport. |
-| Embedded HTML, CSS and browser modules | Two screens can ship through the existing Rust build without a frontend toolchain. Use semantic controls, safe text nodes and a tested Markdown implementation with raw HTML and remote resources disabled. | Add a locked build step only for demonstrated rendering, type-checking or packaging needs. |
+| Embedded React and TanStack Router | A locked Vite build produces HTML, CSS and JavaScript for Rust to embed. The Mac sanitizes Markdown and the reader renders live text as plain text. | Rebuild the checked-in assets when the phone UI changes. |
 | Axum with a maintained TLS integration as the first candidate | Fits Tokio and avoids extending the hand-written MCP parser. Keep HTTP types in the adapter. | Compare incremental dependencies, binary size and shutdown behavior against the existing build before adoption. |
 
 ### Prototype milestones

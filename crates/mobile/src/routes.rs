@@ -88,14 +88,13 @@ pub(crate) fn router(
     let asset = |kind: &'static str, body: &'static str| {
         get(move || async move { ([(header::CONTENT_TYPE, kind)], body) })
     };
+    let page = asset(
+        "text/html; charset=utf-8",
+        include_str!("../assets/index.html"),
+    );
     Router::new()
-        .route(
-            "/",
-            asset(
-                "text/html; charset=utf-8",
-                include_str!("../assets/index.html"),
-            ),
-        )
+        .route("/", page.clone())
+        .route("/chats/{chat}", page)
         .route(
             "/app.js",
             asset(

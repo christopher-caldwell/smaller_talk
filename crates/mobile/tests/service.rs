@@ -165,7 +165,13 @@ async fn an_unpaired_browser_learns_nothing() {
         .await
         .unwrap();
     let mut client = Client::new(&url, &host.certificate);
-    for path in ["/", "/app.js", "/app.css", "/api/health"] {
+    for path in [
+        "/",
+        &format!("/chats/{chat}"),
+        "/app.js",
+        "/app.css",
+        "/api/health",
+    ] {
         let reply = client.get(path).await;
         assert_eq!(reply.status, 200);
         assert!(!reply.body.contains("Secret title"));

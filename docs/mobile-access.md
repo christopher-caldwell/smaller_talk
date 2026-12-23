@@ -9,16 +9,38 @@ until the owner can connect, reconnect and revoke access safely.
 
 ## Recommended implementation
 
-**Start with a read-only monitor.** On reconnect, fetch the current state
-regardless of how many events the phone missed. Add sends, answers and
-settings separately once both devices agree on what is happening.
+**Build a read-only monitor with one foreground Server-Sent Events (SSE)
+stream.** The first demonstration is a phone joining an already running
+chat, seeing a question, leaving the browser and returning to the exact
+saved answer. The Mac keeps running when the phone disconnects.
+
+**Prototype scope ends after phase 3.** Start with a scripted provider and a
+temporary database. Use HTTP only for disposable synthetic fixtures. Require
+trusted HTTPS and Mac-approved pairing before exposing personal chats.
+Leave sends, approvals, stops, settings and release work in phases 4–7.
+Future commands can use ordinary authenticated HTTP requests.
 
 | Decision | Why this fits | When to reconsider |
 | --- | --- | --- |
 | One in-process web adapter, composed in desktop | Reuses the queue, provider sessions and database. A second process would need authenticated IPC and another lifecycle. A GPUI bridge loses unopened chats. | A requirement to run after quitting the Mac app. |
-| One bounded long poll for the visible screen | The phone needs current state after sleep. A normal JSON response carries changes and errors together. Periodic polling wakes idle clients. An event log adds retention and replay rules. | Pace active text updates around 100 ms initially. Revisit SSE if phone measurements favor it. WebSockets add little while commands remain ordinary requests. |
+| One SSE stream for the visible screen | The [phone comparison](#phone-comparison) favored SSE on HTTP traffic and server CPU during streaming. Fetch older history separately. | Investigate the 603 ms stall on the Rust build. Reconsider paced polling if repeated tests show a material responsiveness or recovery penalty. Ship one transport. |
 | Embedded HTML, CSS and browser modules | Two screens can ship through the existing Rust build without a frontend toolchain. Use semantic controls, safe text nodes and a tested Markdown implementation with raw HTML and remote resources disabled. | Add a locked build step only for demonstrated rendering, type-checking or packaging needs. |
 | Axum with a maintained TLS integration as the first candidate | Fits Tokio and avoids extending the hand-written MCP parser. Keep HTTP types in the adapter. | Compare incremental dependencies, binary size and shutdown behavior against the existing build before adoption. |
+
+### Prototype milestones
+
+1. **Prove the path with synthetic data.** In parallel, test Safari trust
+   (phase 0) and build a windowless reader from the existing queue and SQLite
+   (phase 1). Start with one unopened chat. Compare its live text, pending
+   state and saved answer with the Mac at each transition.
+2. **Protect the empty service.** Compose the listener in desktop using its
+   existing Tokio runtime. Serve the embedded shell and a synthetic stream
+   through the same pairing, expiry and revocation paths as the monitor
+   (phase 2). Keep HTTP types out of Application.
+3. **Connect the two screens.** Wire the list and selected chat to that
+   reader, add bounded history, then exercise the recovery cases below
+   (phase 3). Disable the listener to roll back. No mobile queue, replay
+   store, alternate transport or database migration is planned.
 
 ## Delivery sequence
 
@@ -91,7 +113,7 @@ measurements before claiming negligible cost. See the [local resource probes](#l
    signal can coalesce changes. Subscribe before checking the cursor, capture
    the state and revision together, release locks, then read requested history.
    Return that captured revision even if a later update arrives during I/O.
-   The next request immediately sees the change. Never hold a database
+   If the revision advanced during the read, send the newer state next. Never hold a database
    connection, watch borrow or state lock while waiting on a client.
 5. **Reconcile by identity.** A persisted message wins over a live copy with
    the same ID. A question answer or steering can split one attempt into
@@ -128,10 +150,11 @@ Test IPv4 and IPv6 exposure. Never trust forwarding headers from LAN peers.
    [Cookies cross ports](https://www.rfc-editor.org/rfc/rfc6265.html#section-8.5).
    Require a dedicated trusted hostname or revisit session storage before
    sharing a name with other HTTPS services. Never put credentials in URLs.
-4. Check authorization on every protected read, wait and command. Recheck
-   before releasing a waiting response and admitting a mutation. Revocation
-   wakes waiters, clears the phone view on contact and prevents new actions.
-   It cannot erase data already seen. Accepted work continues. Require Mac
+4. Authorize each read, stream and command. Recheck session and chat access
+   before emitting private data. Expiry and revocation must interrupt even
+   idle streams and cancel pending writes to the socket. Clear the phone
+   view on contact and reject further access.
+   Revocation cannot erase data already seen. Accepted work continues. Require Mac
    approval to upgrade a read-only pairing to control, including after an
    app update.
 
@@ -145,14 +168,14 @@ Return no-store API responses. Check exact Origin and a session-bound
 on authenticated writes. Protect pairing against cross-site requests too.
 Deny framing with [CSP](https://cheatsheetseries.owasp.org/cheatsheets/Clickjacking_Defense_Cheat_Sheet.html),
 disable cross-origin access and external scripts, and bound connections,
-request bytes, wait duration, output and request rates. Avoid logging bodies,
+request bytes, write duration, output and request rates. Avoid logging bodies,
 cookies, codes or raw provider errors.
 
 **Gate.** An unpaired browser cannot read even titles. Test invalid Host,
-cross-site writes, simultaneous pairing, expiry, revocation during a wait,
+cross-site writes, simultaneous pairing, expiry, revocation during an idle or busy stream,
 disabled access, bind conflicts and quit with clients connected. A silent
 TCP peer must not block other TLS handshakes. Bound handshake concurrency
-and duration separately from authenticated waits. Verify the
+and duration separately from authenticated streams. Verify the
 physical trust path before connecting real data.
 
 ### 3. Deliver the monitor
@@ -161,7 +184,7 @@ physical trust path before connecting real data.
 | --- | --- |
 | Project and chat list | Saved unarchived chats grouped by project, including unassigned. Return IDs, titles, activity, queue counts and attention indicators. Keep selection local. |
 | Chat detail | A bounded transcript page, one live segment, effective status, queue pause reason and safe pending summaries. Show unsupported actions as “Continue on Mac”. Preserve scroll when loading older rows. |
-| Live refresh | One foreground request with the last applied revisions and selected chat. Respond on relevant change or timeout. Coalesce bursts, cancel on navigation and resnapshot on foreground or restart. Back off on failure, mark stale content offline and disable actions until reconciled. |
+| Live refresh | One same-origin EventSource for the list or selected chat. The first event supplies current state. The selected chat also receives relevant navigation changes. |
 
 Use keyset pagination on `(created_at, id)` in descending order, scoped to
 the authorized chat. Reverse each page for display. The [original migration](../crates/database/migrations/0001_create_chat_history.sql)
@@ -179,11 +202,47 @@ and UTF-8 byte offset match. On replacement, mismatch or reconnect send the
 current bounded text. Apply a suffix once at the expected offset. A 64 KiB
 answer delivered in 256-byte increments would otherwise resend 8,421,376
 body bytes as full prefixes. This is arithmetic, not a network benchmark.
-Start with one outstanding wait. After text arrives, allow about 100 ms
-before asking again during a burst. Leave the request open during silence
-and refresh immediately on navigation or foregrounding. Check perceived
-latency and battery on the phone. Either transport must recover without
-replay history.
+
+#### Stream behavior
+
+- **Open.** Subscribe before reading. Start each stream with a bounded
+  snapshot containing the host epoch, revisions and visible state. Discard
+  events and history responses from earlier screen or session generations.
+  A new connection always starts fresh. No replay cursor is required.
+- **Update.** While text is changing, combine suffixes on the server for
+  about 100 ms. Stop the timer when idle. Immediately publish waiting,
+  approval, failure, stop and completion state with the latest text or
+  committed tail. Never let a delayed batch overwrite a terminal state.
+  Reconcile on deletion, archive or identity mismatch. Remove inaccessible
+  detail from the screen.
+- **Bound slow readers.** Keep the latest revision per subscription.
+  Never await a socket in the queue observer. Bound output bytes and write
+  time. Close a stalled connection and rebuild from a fresh snapshot.
+  Apply received updates in order and render at most once per browser frame.
+- **Recover.** Close the old source on navigation or backgrounding. On
+  return, reconnect and replace stale state. On transport error, explicitly
+  close EventSource before scheduling a retry with capped backoff. Check
+  the session via an ordinary authenticated read so a revoked browser
+  stops retrying and clears its view. Use a low-frequency heartbeat to
+  detect a silent dead connection and measure its idle cost.
+
+#### Verify the Rust prototype
+
+Repeat the [phone comparison](#phone-comparison) with the desktop release
+build and trusted HTTPS. Use a temporary polling comparator only for the
+experiment. Keep workload, batching and connection conditions equal. Record
+production, write, receipt and next-frame times separately. Check what the
+user sees when updates arrive together, especially a pending approval.
+Include deliberate slow reads, lock and unlock, app switching, network loss,
+host sleep, restart, expiry and revocation during an active stream.
+
+Require exact final text, no duplicate messages, current pending state and
+no impact on desktop execution after every recovery. Keep failed attempts
+in the results. If half-second foreground stalls recur, isolate where they
+arise before choosing the release transport. Compare paired CPU, memory,
+idle wakeups and bytes against the unchanged desktop and the disabled
+build. Measure phone energy separately if possible. HTTP byte counts alone
+cannot establish battery impact.
 
 **Gate.** Use two real HTTP clients, temporary SQLite and scripted providers.
 Reject direct reads of archived chats. Test malicious links and Markdown, long
@@ -319,6 +378,43 @@ The numbers below refer to the code findings in #92.
 | 15–18 | [AppApprovals](../crates/application/src/approvals.rs) handles both turn-bound questions and offers surviving a turn. Its boolean identifies app-owned IDs, not successful resolution. [Interaction](../crates/domain/src/workspace.rs) formats answers but does not enforce allowed choices. [Codex](../crates/infrastructure/src/codex.rs) parses async questions and [Claude](../crates/infrastructure/src/claude.rs) shares the question parser. Preserve distinct blocking, deferred and app-owned lifetimes. |
 | 20 | Keep [loopback MCP](../crates/infrastructure/src/linked_chats/http.rs), [panels](local-panel.md) and [chat extensions](chat-extension.md) isolated. MCP rejects browser Origin headers. Extension requests have a separate event channel and acknowledgement protocol. Keep them desktop-only. |
 
+## Phone comparison
+
+The December 23 phone run completed all 24 checks without an interrupted
+attempt. A temporary Node server on the Mac sent synthetic text over LAN
+HTTP. After two warmups, each workload ran in four randomized pairs, with
+each transport first twice. Only one transport ran at a time. Each also
+had one idle, one forced disconnect and one background check.
+
+| Median per foreground trial | SSE | Long polling |
+| --- | ---: | ---: |
+| Requests for 56 updates | 1 | 56 |
+| HTTP traffic for 4,419 bytes of text | 9.3 KiB | 41.5 KiB |
+| HTTP traffic for 35,576 bytes of text | 40.5 KiB | 72.6 KiB |
+| Server CPU for the smaller answer | 32.6 ms | 63.4 ms |
+| Server CPU for the larger answer | 34.9 ms | 65.3 ms |
+
+All 16 streaming trials delivered all 56 steps and reconstructed the exact
+text. SSE used less HTTP traffic and CPU in all eight pairs. Process memory
+overlapped. HTTP estimates exclude test control requests, TCP and TLS.
+These results replace the initial revision-only phone test for transport
+selection. They do not predict Rust resource use or phone battery life.
+
+**Smoothness remains open.** Nine gaps over 200 ms occurred in one SSE
+trial. The longest was 603 ms versus 192 ms across polling trials. The
+server attempted writes about 101 ms apart during those gaps. Several
+browser callbacks then arrived together. The test did not isolate socket
+buffering, Wi-Fi or browser scheduling, or measure actual paint time.
+
+After a forced interruption with a shared 750 ms retry delay, first delivery
+took 767 ms for SSE and 880 ms for polling. After about 12 seconds hidden,
+first delivery took 50 ms and 108 ms respectively. Both recovered the
+missing text by requesting a suffix from the fixture. The prototype must
+also prove recovery from a fresh snapshot after the host loses its live
+buffer. Each scenario ran once per transport. Visibility events
+confirm the page was hidden but cannot distinguish locking from switching
+apps. These timings establish recovery in those cases, not a speed ranking.
+
 ## Local resource probes
 
 Exploratory runs on an Apple M3 with 24 GiB, macOS 26.7.3 and Rust 1.99.1,
@@ -396,7 +492,7 @@ measurable CPU during that window. SSE sent no heartbeats. These short
 process samples exclude GPUI and cannot predict phone battery life.
 
 The paced client traded display latency for fewer requests. The producer
-still woke for each chunk. SSE also merits batching if tested on a phone.
+still woke for each chunk. The later phone test paced both producers equally.
 In a separate stress run with 3 ms producer sleeps and 40 ms reader sleeps,
 both polling readers caught up in 28 responses within 40 ms of completion.
 The SSE readers processed all 256 buffered events and finished about 10.9 s

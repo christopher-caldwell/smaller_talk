@@ -9,65 +9,11 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
-import tempfile
-
-OPENSSL = "/usr/bin/openssl"
-ROOT_DAYS = 730
-# iOS rejects longer-lived server certificates.
-LEAF_DAYS = 397
 
 
 def output(*args):
     return subprocess.check_output(args, text=True).strip()
-
-
-def openssl(*args):
-    subprocess.run([OPENSSL, *map(str, args)], check=True, capture_output=True)
-
-
-def key(path):
-    openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", path)
-
-
-def root(ca, hostname):
-    """A root that can vouch for this one name and no address."""
-    if (ca / "root.pem").exists():
-        if (ca / "hostname").read_text().strip() != hostname:
-            raise SystemExit(f"{ca} was made for another name. Use a new --ca-dir.")
-        return False
-    config = ca / "root.cnf"
-    config.write_text(
-        "[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n"
-        f"[dn]\nCN=Smaller Talk local root for {hostname}\n"
-        "[ext]\nbasicConstraints=critical,CA:TRUE,pathlen:0\n"
-        "keyUsage=critical,keyCertSign\nsubjectKeyIdentifier=hash\n"
-        f"nameConstraints=critical,permitted;DNS:{hostname},"
-        "excluded;IP:0.0.0.0/0.0.0.0,excluded;IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0\n"
-    )
-    key(ca / "root.key")
-    openssl("req", "-x509", "-new", "-sha256", "-days", ROOT_DAYS, "-key", ca / "root.key",
-            "-config", config, "-out", ca / "root.pem")
-    (ca / "hostname").write_text(hostname + "\n")
-    return True
-
-
-def leaf(ca, out, hostname):
-    with tempfile.TemporaryDirectory() as temp:
-        work = Path(temp)
-        key(out / "key.pem")
-        openssl("req", "-new", "-sha256", "-key", out / "key.pem", "-subj", f"/CN={hostname}",
-                "-out", work / "request.pem")
-        (work / "ext").write_text(
-            f"basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:{hostname}\n"
-            "keyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n"
-        )
-        openssl("x509", "-req", "-sha256", "-days", LEAF_DAYS, "-in", work / "request.pem",
-                "-CA", ca / "root.pem", "-CAkey", ca / "root.key",
-                "-set_serial", "0x" + os.urandom(16).hex(), "-extfile", work / "ext",
-                "-out", out / "cert.pem")
-    openssl("verify", "-CAfile", ca / "root.pem", out / "cert.pem")
 
 
 def main():
@@ -90,11 +36,16 @@ def main():
     args.ca_dir.mkdir(parents=True, exist_ok=True)
     mobile = args.data_dir / "mobile"
     mobile.mkdir(parents=True, exist_ok=True)
-    created = root(args.ca_dir, hostname)
-    leaf(args.ca_dir, mobile, hostname)
-    openssl("x509", "-in", args.ca_dir / "root.pem", "-outform", "DER",
-            "-out", args.ca_dir / "root.cer")
-    (mobile / "config.json").write_text(json.dumps({
+    config = mobile / "config.json"
+    if config.exists() and json.loads(config.read_text()).get("managed"):
+        raise SystemExit("This setup is managed in Mobile Access. Use a separate --data-dir for a demo.")
+    created = not (args.ca_dir / "root.pem").exists()
+    subprocess.run(
+        ["/bin/sh", Path(__file__).with_name("mobile_certificate.sh"),
+         args.ca_dir.resolve(), mobile.resolve(), hostname],
+        check=True,
+    )
+    config.write_text(json.dumps({
         "hostname": hostname, "address": address, "port": args.port,
         "certificate": "cert.pem", "key": "key.pem",
     }, indent=2) + "\n")
@@ -104,7 +55,7 @@ def main():
     if created:
         print(f"New root. Install {args.ca_dir / 'root.cer'} on the phone, then trust it.")
     else:
-        print("Renewed the server certificate. The phone's root is unchanged.")
+        print("Checked the server certificate. The phone's root is unchanged.")
 
 
 if __name__ == "__main__":

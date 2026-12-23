@@ -5,6 +5,7 @@ mod controller;
 mod markdown;
 mod routes;
 mod server;
+mod setup;
 mod stream;
 
 pub use access::{Access, AccessError, Clock, Device, PairOutcome, system_clock};

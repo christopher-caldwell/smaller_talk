@@ -44,6 +44,44 @@ async fn paired(host: &Host, url: &str) -> Client {
     client
 }
 
+#[tokio::test]
+async fn remembered_stream_renews_the_cookie_and_the_saved_device_after_restart() {
+    let (host, url) = started().await;
+    let mut client = Client::new(&url, &host.certificate);
+    host.mobile.open_pairing();
+    let code = host.mobile.status().code.unwrap();
+    let reply = client
+        .request("POST", "/api/pair", &[], &json!({"code":code}).to_string())
+        .await;
+    host.mobile
+        .approve_remembered(reply.json()["confirmation"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        client
+            .request("POST", "/api/pair/status", &[], "{}")
+            .await
+            .status,
+        200
+    );
+    host.mobile.stop().await;
+    let dir = host.temp.path().join("mobile");
+    let path = dir.join("devices.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved[0]["remembered"], true);
+    let before = saved[0]["expires"].as_u64().unwrap() - 172800;
+    saved[0]["expires"] = json!(before);
+    std::fs::write(&path, saved.to_string()).unwrap();
+    let restarted = Mobile::new(dir, host.monitor.clone());
+    let mut resumed = Client::new(&restarted.start().await.unwrap(), &host.certificate);
+    resumed.cookies = client.cookies;
+    let cookie = resumed.stream_cookie().await.unwrap();
+    assert!(cookie.contains("Max-Age=2592000; Secure; HttpOnly; SameSite=Strict"));
+    assert!(restarted.status().devices[0].expires > before);
+    assert!(resumed.stream_cookie().await.is_none());
+    restarted.revoke(restarted.status().devices[0].id).unwrap();
+    assert_eq!(resumed.get("/api/session").await.status, 401);
+}
+
 /// Applies events the way the page does.
 #[derive(Default, Debug)]
 struct Screen {
@@ -252,8 +290,13 @@ async fn two_readers_converge_after_one_stalls() {
     let run = host.send(chat, "second question").await;
     run.answer("Second answer");
     host.finished(chat).await;
-    let done =
-        |s: &Screen| s.live.is_none() && s.contains("Second answer") && s.state["status"] == "idle";
+    // The saved answer may appear before the completed queue row is removed.
+    let done = |s: &Screen| {
+        s.live.is_none()
+            && s.contains("Second answer")
+            && s.state["status"] == "idle"
+            && s.state["queued"] == 0
+    };
     a.until(&mut fast, done).await;
     // The reader that read nothing all along ends in the same place.
     b.until(&mut slow, done).await;

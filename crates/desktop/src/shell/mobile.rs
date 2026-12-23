@@ -5,12 +5,12 @@ use super::settings::{
 use super::*;
 use smaller_talk_mobile::Mobile;
 
-/// Starting and stopping only bind or close sockets, so they finish before the next frame.
+/// Enabling explicitly confirms the current Wi-Fi address.
 fn apply(mobile: &Mobile, runtime: &tokio::runtime::Handle, enabled: bool) {
     runtime.block_on(async {
         if enabled {
             // A failure is kept in the status the page shows.
-            let _ = mobile.start().await;
+            let _ = mobile.enable().await;
         } else {
             mobile.stop().await;
         }
@@ -85,7 +85,7 @@ impl ChatsView {
             row,
             "Off by default. A paired phone can read every unarchived chat, including anything \
              sensitive in it. It cannot send, approve or stop. Removing a phone cannot erase \
-             what it has already shown. Setup needs a trusted certificate; see \
+             what it has already shown. For setup help see \
              docs/mobile-setup.md.",
         );
         let Some(mobile) = &self.mobile else {
@@ -103,6 +103,24 @@ impl ChatsView {
         let Some(url) = status.url else {
             return page;
         };
+        let certificate = mobile.phone_certificate();
+        if certificate.is_file() {
+            let instructions = "AirDrop Smaller Talk.cer to your phone. Install the profile, then enable it under Settings → General → About → Certificate Trust Settings.";
+            page = page.child(
+                surface().child(
+                    setting_row()
+                        .child(div().flex_1().text_size(px(13.)).child(instructions))
+                        .child(button(
+                            "mobile-certificate",
+                            "Show certificate",
+                            cx,
+                            move |_, _, cx| {
+                                cx.reveal_path(&certificate);
+                            },
+                        )),
+                ),
+            );
+        }
         let mut pairing = surface().child(
             setting_row()
                 .child(
@@ -132,6 +150,8 @@ impl ChatsView {
         }
         if let Some(confirmation) = status.pending {
             let approved = confirmation.clone();
+            let remembered = confirmation.clone();
+            pairing = pairing.child(caption("Approve for 30 days. Remembering renews access for another 30 days on use. Remove the phone here at any time."));
             pairing = pairing.child(separator()).child(
                 setting_row()
                     .gap_2()
@@ -148,6 +168,19 @@ impl ChatsView {
                         move |this, _, cx| {
                             if let Some(mobile) = &this.mobile
                                 && let Err(error) = mobile.approve(&approved)
+                            {
+                                this.banner = Some(error.to_string());
+                            }
+                            cx.notify();
+                        },
+                    ))
+                    .child(button(
+                        "mobile-remember",
+                        "Approve & remember",
+                        cx,
+                        move |this, _, cx| {
+                            if let Some(mobile) = &this.mobile
+                                && let Err(error) = mobile.approve_remembered(&remembered)
                             {
                                 this.banner = Some(error.to_string());
                             }
@@ -181,8 +214,13 @@ impl ChatsView {
             devices = devices.when(index > 0, |d| d.child(separator())).child(
                 setting_row()
                     .child(div().flex_1().text_size(px(13.)).child(format!(
-                        "Phone paired {}, expires {}",
+                        "Phone paired {}, {} {}",
                         date(device.created),
+                        if device.remembered {
+                            "renews on use, valid through"
+                        } else {
+                            "expires"
+                        },
                         date(device.expires)
                     )))
                     .child(button(

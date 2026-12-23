@@ -47,6 +47,8 @@ pub struct Device {
     verifier: String,
     pub created: u64,
     pub expires: u64,
+    #[serde(default)]
+    pub remembered: bool,
 }
 
 /// What a browser asking about its challenge is told.
@@ -62,6 +64,7 @@ struct Challenge {
     verifier: String,
     confirmation: String,
     approved: bool,
+    remembered: bool,
 }
 
 struct Window {
@@ -217,12 +220,21 @@ impl Access {
             verifier: hash(&token),
             confirmation: confirmation.clone(),
             approved: false,
+            remembered: false,
         });
         Some((token, confirmation))
     }
 
     /// The Mac owner approves the browser showing the confirmation value.
     pub fn approve(&self, confirmation: &str) -> Result<(), AccessError> {
+        self.approve_for(confirmation, false)
+    }
+
+    pub(crate) fn approve_for(
+        &self,
+        confirmation: &str,
+        remembered: bool,
+    ) -> Result<(), AccessError> {
         let mut state = self.lock();
         if state.devices.len() >= MAX_DEVICES {
             return Err(AccessError::Full);
@@ -231,9 +243,10 @@ impl Access {
             .window
             .as_mut()
             .and_then(|w| w.challenge.as_mut())
-            .filter(|c| c.confirmation == confirmation)
+            .filter(|c| !c.approved && c.confirmation == confirmation)
             .ok_or(AccessError::NothingPending)?;
         challenge.approved = true;
+        challenge.remembered = remembered;
         Ok(())
     }
 
@@ -259,6 +272,7 @@ impl Access {
             verifier: hash(&token),
             created: now,
             expires: now + SESSION_SECONDS,
+            remembered: pending.remembered,
         });
         self.save(&devices)?;
         state.devices = devices;
@@ -275,6 +289,25 @@ impl Access {
             .iter()
             .find(|d| d.verifier == verifier)
             .map(|d| d.id)
+    }
+
+    /// Extend only a remembered, still valid device. Limit disk writes to once a day.
+    pub(crate) fn refresh(&self, id: Uuid) -> Result<bool, AccessError> {
+        let mut state = self.lock();
+        let now = (self.clock)();
+        let Some(index) = state.devices.iter().position(|d| {
+            d.id == id
+                && d.remembered
+                && d.expires > now
+                && d.expires <= now + SESSION_SECONDS - 86400
+        }) else {
+            return Ok(false);
+        };
+        let mut devices = state.devices.clone();
+        devices[index].expires = now + SESSION_SECONDS;
+        self.save(&devices)?;
+        state.devices = devices;
+        Ok(true)
     }
 
     /// Still paired and unexpired.
@@ -342,6 +375,37 @@ mod tests {
 
         now.fetch_add(SESSION_SECONDS, Ordering::Relaxed);
         assert!(access.session(&token).is_none() && !access.is_valid(device));
+    }
+
+    #[test]
+    fn remembered_phones_renew_on_use_but_never_after_expiry_or_revocation() {
+        let (access, now, dir) = access();
+        let pair = |remember| {
+            let code = access.open_pairing();
+            let (challenge, shown) = access.use_code(PEER, &code).unwrap();
+            access.approve_for(&shown, remember).unwrap();
+            assert!(access.approve_for(&shown, !remember).is_err());
+            let PairOutcome::Approved(token) = access.claim(&challenge).unwrap() else {
+                panic!()
+            };
+            (access.session(&token).unwrap(), token)
+        };
+        let (fixed, _) = pair(false);
+        let (id, token) = pair(true);
+        let (removed, _) = pair(true);
+        access.revoke(removed).unwrap();
+        now.fetch_add(29 * 86400, Ordering::Relaxed);
+        assert!(!access.refresh(fixed).unwrap());
+        assert!(!access.refresh(removed).unwrap());
+        assert!(access.refresh(id).unwrap());
+        assert!(!access.refresh(id).unwrap());
+        now.fetch_add(86400, Ordering::Relaxed);
+        let reopened = Access::open(dir.path().join("devices.json"), access.clock.clone()).unwrap();
+        assert!(!reopened.is_valid(fixed));
+        assert_eq!(reopened.session(&token), Some(id));
+        now.fetch_add(SESSION_SECONDS, Ordering::Relaxed);
+        assert!(!reopened.refresh(id).unwrap());
+        assert!(!reopened.is_valid(id));
     }
 
     #[test]

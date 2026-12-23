@@ -170,6 +170,16 @@ impl Client {
         self.request("GET", path, &[], "").await
     }
 
+    pub async fn stream_cookie(&self) -> Option<String> {
+        let mut stream = self.open("GET", "/api/stream", &[], "").await.unwrap();
+        let (status, headers) = head(&mut stream).await.unwrap();
+        assert_eq!(status, 200);
+        headers
+            .into_iter()
+            .find(|(key, _)| key == "set-cookie")
+            .map(|(_, v)| v)
+    }
+
     pub async fn stream(&self, path: &str) -> Result<Events, u16> {
         let mut stream = self.open("GET", path, &[], "").await.ok_or(0u16)?;
         let (status, _) = head(&mut stream).await.ok_or(0u16)?;

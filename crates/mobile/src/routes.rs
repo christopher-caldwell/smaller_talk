@@ -168,7 +168,19 @@ async fn guard(State(app): State<App>, request: Request, next: Next) -> Response
         if let Some(device) = device {
             peer.authenticate(device);
         }
-        next.run(request).await
+        let refresh = request.uri().path() == "/api/stream" && request.method() == Method::GET;
+        let token = refresh
+            .then(|| cookie(headers, SESSION).map(str::to_owned))
+            .flatten();
+        let response = next.run(request).await;
+        if let (Some(id), Some(token)) = (device, token)
+            && response.status().is_success()
+            && app.access.refresh(id).unwrap_or(false)
+        {
+            (set_cookie(SESSION, &token, SESSION_SECONDS), response).into_response()
+        } else {
+            response
+        }
     };
     let headers = response.headers_mut();
     for (name, value) in [

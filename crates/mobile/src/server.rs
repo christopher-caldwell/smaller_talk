@@ -145,6 +145,7 @@ impl Server {
             stopping,
             address: config.address,
             mask,
+            renewal: config.managed.then_some(config),
             lost: lost.clone(),
         }));
         Ok(Self {
@@ -180,6 +181,7 @@ struct Accept {
     stopping: watch::Receiver<bool>,
     address: IpAddr,
     mask: IpAddr,
+    renewal: Option<Config>,
     lost: Arc<Mutex<Option<String>>>,
 }
 
@@ -187,10 +189,31 @@ async fn accept(mut server: Accept) {
     let mut connections = JoinSet::new();
     let mut peers = HashMap::<tokio::task::Id, IpAddr>::new();
     let handshakes = Arc::new(Semaphore::new(MAX_HANDSHAKES));
+    // A Mac can keep the same listener open across the leaf renewal window.
+    let mut renewal = tokio::time::interval(Duration::from_secs(86400));
+    renewal.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    renewal.tick().await;
     let mut network = tokio::time::interval(Duration::from_secs(5));
     loop {
         let accepted = tokio::select! {
             _ = server.stopping.changed() => break,
+            _ = renewal.tick(), if server.renewal.is_some() => {
+                let Some(config) = server.renewal.clone() else { continue };
+                let updated = tokio::task::spawn_blocking(move || {
+                    let dir = config.certificate.parent().ok_or(StartError::Config)?;
+                    crate::setup::issue(dir, &config.hostname)?;
+                    tls(&config)
+                }).await;
+                match updated {
+                    Ok(Ok(acceptor)) => server.acceptor = acceptor,
+                    _ => {
+                        *server.lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                            Some(StartError::Setup.to_string());
+                        break;
+                    }
+                }
+                continue;
+            }
             _ = network.tick() => {
                 if netmask(server.address) == Some(server.mask) {
                     continue;

@@ -12,8 +12,8 @@ use std::{
 };
 use uuid::Uuid;
 
-/// `mobile/config.json` in the app's data folder, written by the setup script.
-#[derive(Clone, Debug, Deserialize)]
+/// `mobile/config.json` in the app's data folder, managed by the app or supplied manually.
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
 pub struct Config {
     /// The name the certificate is for and the phone opens.
     pub hostname: String,
@@ -22,10 +22,12 @@ pub struct Config {
     pub port: u16,
     pub certificate: PathBuf,
     pub key: PathBuf,
+    #[serde(default)]
+    pub(crate) managed: bool,
 }
 
 impl Config {
-    fn load(dir: &Path) -> Result<Self, StartError> {
+    pub(crate) fn load(dir: &Path) -> Result<Self, StartError> {
         let bytes = std::fs::read(dir.join("config.json"))
             .map_err(|_| StartError::NotSetUp(dir.join("config.json")))?;
         let mut config: Self = serde_json::from_slice(&bytes).map_err(|_| StartError::Config)?;
@@ -46,13 +48,21 @@ impl Config {
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
+    #[error("Connect to Wi-Fi and enable mobile access again.")]
+    Network,
+    #[error(
+        "Could not prepare the certificate. Check the Mac name, certificate dates and setup files."
+    )]
+    Setup,
     #[error("Mobile access is not set up. Missing {0}.")]
     NotSetUp(PathBuf),
     #[error("config.json needs a hostname, one LAN address, a port, a certificate and a key.")]
     Config,
     #[error("The certificate or key could not be used.")]
     Certificate,
-    #[error("This Mac no longer has the address {0}. Run setup again for this network.")]
+    #[error(
+        "This Mac no longer has the address {0}. Turn mobile access off and on to confirm this network."
+    )]
     Address(IpAddr),
     #[error("Could not listen on {0}: {1}")]
     Bind(SocketAddr, std::io::Error),
@@ -114,11 +124,30 @@ impl Mobile {
         Ok(access)
     }
 
+    pub fn phone_certificate(&self) -> PathBuf {
+        self.dir.join("AirDrop/Smaller Talk.cer")
+    }
+
+    /// Explicit user action. Startup never silently moves to another address.
+    pub async fn enable(&self) -> Result<String, StartError> {
+        self.start_inner(true).await
+    }
+
     /// Listen on the configured address, replacing any earlier listener.
     pub async fn start(&self) -> Result<String, StartError> {
+        self.start_inner(false).await
+    }
+
+    async fn start_inner(&self, explicit: bool) -> Result<String, StartError> {
         self.stop().await;
         let started = async {
+            if explicit {
+                crate::setup::enable(&self.dir)?;
+            }
             let config = Config::load(&self.dir)?;
+            if config.managed && !explicit {
+                crate::setup::issue(&self.dir, &config.hostname)?;
+            }
             server::Server::start(config, self.access()?, self.monitor.clone()).await
         }
         .await;
@@ -186,6 +215,10 @@ impl Mobile {
 
     pub fn approve(&self, confirmation: &str) -> Result<(), AccessError> {
         self.access()?.approve(confirmation)
+    }
+
+    pub fn approve_remembered(&self, confirmation: &str) -> Result<(), AccessError> {
+        self.access()?.approve_for(confirmation, true)
     }
 
     pub fn revoke(&self, device: Uuid) -> Result<(), AccessError> {

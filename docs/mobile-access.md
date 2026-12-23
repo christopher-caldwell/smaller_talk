@@ -10,10 +10,10 @@ until the owner can connect, reconnect and revoke access safely.
 ## Implementation status (2026-12-23)
 
 Phases 1–3 are built: see [mobile setup](mobile-setup.md). **Phase 0 remains
-open** because nothing has run on a physical iPhone. The sections below are the
-plan as reviewed; this one records what the Rust build showed on one Mac.
+open** because the Rust HTTPS setup has yet to be tested on a physical iPhone.
+The results below describe one Mac.
 
-- **Automated:** nine service tests against a scripted provider and temporary
+- **Automated:** ten service tests against a scripted provider and temporary
   database, plus a settings-page window test.
 - **Headless Chrome over the LAN address** (certificate pinned, so not a trust
   test): pairing, paging, streaming, listener off/on, simulated backgrounding,

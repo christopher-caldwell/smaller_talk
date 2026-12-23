@@ -16,7 +16,7 @@ settings separately once both devices agree on what is happening.
 | Decision | Why this fits | When to reconsider |
 | --- | --- | --- |
 | One in-process web adapter, composed in desktop | Reuses the queue, provider sessions and database. A second process would need authenticated IPC and another lifecycle. A GPUI bridge loses unopened chats. | A requirement to run after quitting the Mac app. |
-| One bounded long poll for the visible screen | The phone needs current state after sleep. A normal JSON response carries changes and errors together. Periodic polling wakes idle clients. An event log adds retention and replay rules. | Compare SSE on the same fixture if request overhead or latency is material. WebSockets add little while commands remain ordinary requests. |
+| One bounded long poll for the visible screen | The phone needs current state after sleep. A normal JSON response carries changes and errors together. Periodic polling wakes idle clients. An event log adds retention and replay rules. | Pace active text updates around 100 ms initially. Revisit SSE if phone measurements favor it. WebSockets add little while commands remain ordinary requests. |
 | Embedded HTML, CSS and browser modules | Two screens can ship through the existing Rust build without a frontend toolchain. Use semantic controls, safe text nodes and a tested Markdown implementation with raw HTML and remote resources disabled. | Add a locked build step only for demonstrated rendering, type-checking or packaging needs. |
 | Axum with a maintained TLS integration as the first candidate | Fits Tokio and avoids extending the hand-written MCP parser. Keep HTTP types in the adapter. | Compare incremental dependencies, binary size and shutdown behavior against the existing build before adoption. |
 
@@ -63,7 +63,7 @@ baseline on the same Mac and revision. Check the benchmark invocation first.
 [The default suite](memory-benchmark.md) also runs a live provider job.
 Compare dependency tree, clean build, app size, startup, memory and idle
 wakeups for disabled, listening and connected builds. Agree on limits from
-measurements before claiming negligible cost.
+measurements before claiming negligible cost. See the [local resource probes](#local-resource-probes) for the first comparison.
 
 ### 1. Prove convergence without GPUI or HTTP
 
@@ -150,7 +150,9 @@ cookies, codes or raw provider errors.
 
 **Gate.** An unpaired browser cannot read even titles. Test invalid Host,
 cross-site writes, simultaneous pairing, expiry, revocation during a wait,
-disabled access, bind conflicts and quit with clients connected. Verify the
+disabled access, bind conflicts and quit with clients connected. A silent
+TCP peer must not block other TLS handshakes. Bound handshake concurrency
+and duration separately from authenticated waits. Verify the
 physical trust path before connecting real data.
 
 ### 3. Deliver the monitor
@@ -167,14 +169,21 @@ already indexes this order. A temporary SQLite 3.49.1 probe read 10,003 rows
 with tied timestamps in pages of 37 exactly once while adding a newer row
 between pages. The query plan used the existing index. Test the production
 SQLx query separately, including large individual messages and deletions.
+Limit both rows and encoded bytes. Fetch a bounded preview before allocating
+a large body, indicate truncation and let the reader fetch more by message ID.
+Advance the page cursor only past rows actually returned. Test a single
+oversized row, multibyte text and JSON escaping so pagination always progresses.
 
 For streaming, send a suffix only when message ID, replacement generation
 and UTF-8 byte offset match. On replacement, mismatch or reconnect send the
 current bounded text. Apply a suffix once at the expected offset. A 64 KiB
 answer delivered in 256-byte increments would otherwise resend 8,421,376
 body bytes as full prefixes. This is arithmetic, not a network benchmark.
-Compare latency, bytes, CPU and wakeups with SSE on the same playback before
-changing transports. Either transport must recover without replay history.
+Start with one outstanding wait. After text arrives, allow about 100 ms
+before asking again during a burst. Leave the request open during silence
+and refresh immediately on navigation or foregrounding. Check perceived
+latency and battery on the phone. Either transport must recover without
+replay history.
 
 **Gate.** Use two real HTTP clients, temporary SQLite and scripted providers.
 Reject direct reads of archived chats. Test malicious links and Markdown, long
@@ -310,6 +319,114 @@ The numbers below refer to the code findings in #92.
 | 15–18 | [AppApprovals](../crates/application/src/approvals.rs) handles both turn-bound questions and offers surviving a turn. Its boolean identifies app-owned IDs, not successful resolution. [Interaction](../crates/domain/src/workspace.rs) formats answers but does not enforce allowed choices. [Codex](../crates/infrastructure/src/codex.rs) parses async questions and [Claude](../crates/infrastructure/src/claude.rs) shares the question parser. Preserve distinct blocking, deferred and app-owned lifetimes. |
 | 20 | Keep [loopback MCP](../crates/infrastructure/src/linked_chats/http.rs), [panels](local-panel.md) and [chat extensions](chat-extension.md) isolated. MCP rejects browser Origin headers. Extension requests have a separate event channel and acknowledgement protocol. Keep them desktop-only. |
 
+## Local resource probes
+
+Exploratory runs on an Apple M3 with 24 GiB, macOS 26.7.3 and Rust 1.99.1,
+based on `c66145e`. Only synthetic data and offline playback were used.
+The temporary experiments are outside the shipping app.
+
+### Desktop playback
+
+The [offline baseline](../benchmarks/results/20261223T022923.631916Z-191d53adfa6a.json)
+completed three launches and three history cycles per launch during a
+concurrent build. Median app footprint was 67.1 MiB idle, 140.8 MiB at
+the sampled streaming peak and 85.6 MiB afterward. The work peak including
+the playback helper was 148.6 MiB.
+
+For paired trials, a scratch build copied assistant deltas and replacements
+from `watch_queue` into a single watch buffer for the benchmark chat.
+Two HTTPS clients fetched suffixes. One waited 350 ms between reads.
+The normal desktop path continued through persistence and frame capture.
+This only exercises a single recorded response. Multi-chat reconciliation,
+authorization, browser rendering and device sleep remain open.
+
+The [short comparison](../benchmarks/results/20261223T023147.053041Z-6c5b450656f2.json)
+used three randomized pairs with one-second settling. Even the unchanged
+app ranged from 68.7 to 121.1 MiB idle. Use a longer settling period before
+attributing a memory difference to networking.
+
+The [repeat with three-second settling](../benchmarks/results/20261223T023312.276149Z-e07103855c24.json)
+used three randomized pairs, 500 ms sampling and no history cycles.
+These are medians across launches, with app-only physical footprint.
+
+| Measurement | Unchanged | Two HTTPS readers |
+| --- | ---: | ---: |
+| Initialization to UI ready, excluding executable load | 415 ms | 331 ms |
+| Idle | 66.68 MiB | 67.77 MiB |
+| Sampled peak while streaming | 139.33 MiB | 140.05 MiB |
+| After completion | 83.81 MiB | 84.53 MiB |
+| Submit to completed frame | 4.781 s | 4.796 s |
+
+All 15 launches completed. Both readers matched the 4,419-byte fixture on
+all six prototype launches, in 56 and 14 responses respectively. The
+roughly 1.1 MiB idle difference supports continuing discovery. Three pairs
+on a busy Mac cannot establish a startup improvement or a regression budget.
+Repeat with the complete adapter disabled, listening and connected before
+release.
+
+### Loopback HTTPS
+
+A scratch release executable used Axum 0.8.9, tokio-rustls 0.26.6, ring
+and HTTP/1.1 on an ephemeral IPv4 loopback port. Only the test client
+trusted the temporary certificate. The desktop executable grew
+from 39,250,608 to 40,281,040 bytes (+0.98 MiB, 2.6%). Cargo reported 15
+additional normal/build packages including two for the SSE generator.
+The binary included both transports and test routes. Packaged size and
+comparable clean build times remain unmeasured.
+
+Two Python clients each reconstructed the same 64 KiB of emoji from 256
+updates about 15 ms apart. A Tokio watch channel held the latest revision.
+Each row summarizes three runs of about 4.5 seconds. CPU and interrupt
+wakeups are server process medians from macOS `proc_pid_rusage`. Bytes
+include requests, cookies, headers and response framing per reader, excluding
+TLS and TCP overhead. Final lag runs from the last publish to client receipt.
+
+| Strategy | Responses or events per reader | HTTP bytes per reader | Server CPU | Interrupt wakeups | Worst final lag |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Immediate long poll | 256 | 142,886 | 58.1 ms | 324 | 0.46 ms |
+| SSE | 256 | 80,563 | 41.7 ms | 312 | 0.41 ms |
+| Long poll with 100 ms pause | 43 | 78,566–78,567 | 12.6 ms | 312 | 80.3 ms |
+
+In separate 21-second headless runs, the disabled and listening processes
+started the idle window at 3.69 and 4.14 MiB respectively. With two parked
+clients, polling started at 5.11 MiB and SSE at 5.36 MiB. Two 10-second
+renewals per polling client used 0.73 ms of server CPU and six interrupt
+wakeups in total. The other modes registered no interrupt wakeups or
+measurable CPU during that window. SSE sent no heartbeats. These short
+process samples exclude GPUI and cannot predict phone battery life.
+
+The paced client traded display latency for fewer requests. The producer
+still woke for each chunk. SSE also merits batching if tested on a phone.
+In a separate stress run with 3 ms producer sleeps and 40 ms reader sleeps,
+both polling readers caught up in 28 responses within 40 ms of completion.
+The SSE readers processed all 256 buffered events and finished about 10.9 s
+late. That backlog describes this unbatched consumer, not an inherent SSE
+limit.
+
+A default client rejected the test certificate. With explicit trust, a
+10-second idle wait timed out normally. After 100 aborted requests the
+server still answered, a disconnected reader resumed from revision 1 at
+99 and a full refresh matched all bytes. One silent socket delayed the
+next connection by 945 ms in the prototype's serial one-second handshake
+loop. Do not ship that accept loop.
+
+### State and history
+
+- **Stalled readers.** A release-mode Tokio watch channel processed 1,024
+  successive 64 KiB answers in 256-byte UTF-8 chunks. With 0, 2 and 32
+  subscribers that never read until the end, the one reused string retained
+  65,536 bytes of capacity. Every subscriber saw the exact final answer.
+  Peak process footprints were 1.08, 1.17 and 1.19 MiB respectively
+  (`/usr/bin/time -l`, one run each). This tests coalescing for one active
+  segment. It does not bound the number of active chats or HTTP buffers.
+- **History size.** SQLite 3.49.1 with the original migration, 10,000 rows
+  of 4 KiB and 100 rows per timestamp used the existing index for a deep
+  keyset page. Python UTF-8 JSON for 50 recent rows grew from 205,750 to
+  2,298,806 bytes after replacing one body with 2 MiB of emoji. Selecting
+  the first 1,024 characters per row reduced that page to 55,222 bytes.
+  These are example payloads. A character limit alone cannot enforce a
+  byte budget.
+
 ## Evidence and limits
 
 On the clean 0.8.0 baseline, `just format-check`, `just lint`, `just check` and
@@ -324,5 +441,6 @@ Start with [message_queue](../crates/application/tests/message_queue.rs)
 [scheduled_tasks](../crates/application/tests/scheduled_tasks.rs) and
 [agent_protocols](../crates/infrastructure/tests/agent_protocols.rs).
 [Live provider tests](../crates/desktop/tests/live_providers.rs), physical
-Safari, LAN/TLS, performance measurements and installed DMG checks remain
-unverified. No listener, production data access or runtime changes were added.
+Safari, LAN trust, installed DMG checks and production performance remain
+unverified. The temporary listener used synthetic data only. No runtime
+changes ship in this review.

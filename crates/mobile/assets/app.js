@@ -67,7 +67,7 @@ async function signedOut() {
 function pairing() {
   close();
   clear();
-  connection("Not paired");
+  connection("");
   show("pair");
 }
 
@@ -291,28 +291,46 @@ $("older").addEventListener("click", async () => {
   $("older").hidden = !older;
 });
 
-$("back").addEventListener("click", () => (location.hash = ""));
-
 $("pair-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   close();
   const current = generation;
   const say = (text) => ($("pair-status").textContent = text);
+  const submit = $("pair-form").querySelector("button");
+  const reset = (message) => {
+    $("confirm").hidden = true;
+    $("number").textContent = "";
+    $("pair-form").hidden = false;
+    submit.disabled = false;
+    say(message);
+  };
+  submit.disabled = true;
+  say("Checking code…");
   const post = (path, body) =>
     fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body }).catch(() => null);
   const response = await post("/api/pair", JSON.stringify({ code: $("code").value.trim() }));
   $("code").value = "";
   if (current !== generation) return;
-  if (!response?.ok) return say("That code did not work. Start pairing again on the Mac.");
+  if (response?.status === 403) return reset("That code didn’t work. Get a new code on your Mac.");
+  if (!response?.ok) return reset("Couldn’t check the code. Try again.");
   const { confirmation } = await response.json();
-  say(`Approve on your Mac if it shows ${confirmation}.`);
+  $("pair-form").hidden = true;
+  $("number").textContent = confirmation;
+  $("confirm").hidden = false;
+  say("Waiting for approval…");
   const wait = async () => {
     const status = await post("/api/pair/status", "{}");
     if (current !== generation) return;
-    const state = status?.ok ? (await status.json()).state : "waiting";
+    if (!status?.ok) {
+      say("Reconnecting to your Mac…");
+      retryTimer = setTimeout(wait, 3000);
+      return;
+    }
+    say("Waiting for approval…");
+    const { state } = await status.json();
     if (state === "waiting") return (retryTimer = setTimeout(wait, 1500));
-    if (state !== "approved") return say("Pairing was cancelled or ran out of time.");
-    say("");
+    if (state !== "approved") return reset("Pairing ended. Get a new code on your Mac.");
+    reset("");
     connect();
   };
   wait();

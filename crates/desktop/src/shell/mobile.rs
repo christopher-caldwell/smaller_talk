@@ -118,7 +118,7 @@ impl ChatsView {
         }
         pairing = pairing.child(
             setting_row()
-                .child(setting_text("Open in Safari on the same Wi-Fi", url))
+                .child(setting_text("Open on your phone using the same Wi-Fi", url))
                 .when(status.code.is_none() && status.pending.is_none(), |r| {
                     r.child(button("mobile-pair", "Pair a phone", cx, |this, _, cx| {
                         if let Some(mobile) = &this.mobile {

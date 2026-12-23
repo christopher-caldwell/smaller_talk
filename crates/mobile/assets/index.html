@@ -9,20 +9,26 @@
 </head>
 <body>
 <header>
-  <button id="back" type="button" hidden>‹ Chats</button>
+  <a id="back" href="#chats" hidden><span aria-hidden="true">‹</span> Chats</a>
   <h1 id="title">Smaller Talk</h1>
   <p id="status" role="status"></p>
 </header>
 <main>
   <section id="pair" hidden>
-    <p>On your Mac, open Settings, Mobile Access, then choose Pair a phone.</p>
-    <p>A paired phone can read your saved chats, including anything sensitive in them.</p>
     <form id="pair-form">
-      <label for="code">Code shown on the Mac</label>
-      <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required>
-      <button type="submit">Pair</button>
+      <h2>Pair this phone</h2>
+      <p>On your Mac, open Settings → Mobile Access and choose <strong>Pair a phone</strong>.</p>
+      <label for="code">8-digit code</label>
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8" required>
+      <button type="submit">Continue</button>
     </form>
+    <div id="confirm" hidden>
+      <h2>Check the number</h2>
+      <p>Approve this phone on your Mac only if both screens show the same number.</p>
+      <output id="number" aria-label="Confirmation number"></output>
+    </div>
     <p id="pair-status" role="status"></p>
+    <p class="note">This phone can read all unarchived chats. You can remove it in Mobile Access on your Mac.</p>
   </section>
   <section id="list" hidden></section>
   <section id="chat" hidden>

@@ -1,7 +1,9 @@
 """Create the certificate and config for mobile access on this network.
 
 The root's private key stays in --ca-dir, away from anything the app serves. The phone needs
-only the public root.cer. Run again after the Mac's address or name changes, or to renew.
+only the public root.cer. Reuse the same directories for an address change or renewal.
+A new hostname or expired root requires fresh directories and a new phone profile.
+See docs/mobile-development.md. Normal desktop setup uses Settings → Mobile Access.
 """
 
 import argparse

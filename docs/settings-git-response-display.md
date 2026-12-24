@@ -19,6 +19,10 @@ Existing chats retain their selections when defaults change or a model is hidden
 
 The composer model picker includes a focused search input, clear action, no-results state, and Manage models link. Spaces and paste edit the query; Up/Down navigate results; Enter selects; Escape dismisses and restores focus. Hidden and disabled choices are excluded without silently changing an existing selection.
 
+## Mobile Access
+
+**Read chats on a paired phone** is off by default. Approved browsers can view every unarchived chat on the local network. [Set up an iPhone, revoke access or remove the certificate](mobile-setup.md).
+
 ## Approvals
 
 Approval adapters provide typed presentation fields. Searches show the query, commands show the command and working folder, files show paths, and permissions retain their requested scope. Details expands the original JSON arguments. Native request IDs, inputs, and response mapping are unchanged. Permission grants scoped to a turn are labeled Allow for this turn; ordinary one-time actions retain Approve once. Approval titles and decision actions stay visible while the request body scrolls, including in short windows. Command blocks and original JSON use a quieter inset surface; smaller field labels distinguish metadata from the action itself.

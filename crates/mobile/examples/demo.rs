@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 const HELP: &str = "Commands:
   pair      show a pairing code
-  approve   approve the waiting phone (check the number first)
+  approve NNNN   enter the four digits shown on your phone to approve it
   stream    stream a reply for about 30 seconds
   ask       start a turn that asks a question
   answer    answer that question
@@ -89,13 +89,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 host.mobile.open_pairing();
                 println!("Code: {}", host.mobile.status().code.unwrap_or_default());
             }
-            "approve" => match host.mobile.status().pending {
-                Some(shown) => {
-                    println!("Approving the phone showing {shown}");
-                    host.mobile.approve(&shown)?;
+            "approve" => println!("Type approve followed by the four digits on your phone."),
+            command if command.starts_with("approve ") => {
+                let number = command["approve ".len()..].trim();
+                match host.mobile.approve(number) {
+                    Ok(()) => println!("Approved."),
+                    Err(_) => {
+                        println!("No matching phone. Check the number or start pairing again.")
+                    }
                 }
-                None => println!("No phone is waiting."),
-            },
+            }
             "stream" => {
                 let run = host.send(live, "Explain merge_ranges").await;
                 tokio::spawn(stream(run));

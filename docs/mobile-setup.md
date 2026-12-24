@@ -1,91 +1,48 @@
-# Read chats on your phone (prototype)
+# Read Smaller Talk on your iPhone
 
-A paired iPhone can read the chats on your Mac over your own network. It cannot send,
-approve, stop or change anything. It is off by default.
+Keep the Mac awake with Smaller Talk open. Use the same trusted Wi-Fi on both devices. A paired phone can read **all unarchived chats**, including sensitive messages. It cannot send messages, approve requests or stop work.
 
-A paired phone can read every unarchived chat, including anything sensitive in one. Removing
-the phone stops further reads; it cannot erase what the phone has already shown. Live text is
-shown unformatted until the reply is saved.
+If **Mobile Access** is missing, you need a Mac build that includes it. Merging the code doesn’t update an installed app.
 
-## First connection
+**Already paired?** Open your bookmark in the same browser. If you’re moving from the demo to the regular app, [remove the test setup](#remove-the-test-setup) first.
 
-1. On the Mac, turn on **Settings → Mobile Access**. Allow local connections
-   if macOS asks. On a fresh setup the app creates the certificates for this
-   Mac’s local name and Wi-Fi address.
-2. Click **Show certificate**. AirDrop only **Smaller Talk.cer** from the
-   Finder window to your iPhone. Never send a private key.
-3. On the iPhone, install **Settings → Profile Downloaded**. Then enable the
-   matching Smaller Talk root under **Settings → General → About → Certificate
-   Trust Settings**. [Apple explains this separate trust step](https://support.apple.com/en-us/102390).
-   Only trust a certificate you received directly from your own Mac.
-4. Choose **Pair a phone** on the Mac. Open the displayed HTTPS address in
-   your phone’s browser on the same Wi-Fi and enter the code. Check that both screens
-   show the same four digits before approving.
+## One-time setup
 
-For your own phone choose **Approve & remember**. Bookmark the address in
-the browser you paired. Next time, open the bookmark while Smaller Talk is running. The Mac
-extends the 30-day session when a live view opens, at most once a day. If
-the session expires or your browser loses the cookie, pair again. The certificate
-can stay installed. Use **Approve** for a fixed 30 days instead.
+### 1. Send the certificate from your Mac
 
-Choose **Remove** on the Mac to revoke access immediately. If you lose the
-phone, remove it even if the expiry date is near. A remembered session can
-keep renewing while someone uses it.
+1. In Smaller Talk, open **Settings → Mobile Access**. Turn on **Read chats on a paired phone**. Allow local connections if macOS asks.
+2. Click **Show certificate**. In Finder, select **Smaller Talk.cer** and choose **Share → AirDrop**. Select your iPhone.
+3. Accept the file on your iPhone. Send only that file. Never send a key or the whole folder.
 
-The login cookie is shared by every HTTPS service on the same hostname, whatever its port.
-Do not serve anything else over HTTPS from this Mac's `.local` name.
+### 2. Install it, then turn on full trust
 
-## When it does not connect
+The certificate helps your iPhone recognize your Mac. **Installing it doesn’t turn on trust.** Both steps are required.
 
-| What you see | What to do |
-| --- | --- |
-| The browser warns about the certificate | Do not continue past it. Check the root is installed and trusted, and that the address matches the one on the Mac. |
-| The page does not load | Use the same Wi-Fi, not a guest network. Check the macOS firewall and that the setting is on. |
-| "This Mac no longer has the address" or "The network changed" | On a trusted network, turn Mobile Access off and back on to confirm the new address. For manual setups, update the config first. |
-| "Reconnecting…" | The Mac is asleep, the app is closed, or the network dropped. It catches up by itself. |
+1. Open **Settings → Profile Downloaded → Install**. Enter your iPhone passcode if asked and finish the prompts. If the profile disappeared, AirDrop it again.
+2. Open **Settings → General → About**. Scroll down to **Certificate Trust Settings**.
+3. Under **Enable Full Trust for Root Certificates**, turn on **Smaller Talk local root for …** matching your Mac. Confirm.
 
-## Renewal and removal
+Trust applies across your iPhone. Only trust the certificate you just sent from your own Mac. If you’re unsure which one it is, stop. Apple has screenshots for [installation](https://support.apple.com/en-us/102400) and [full trust](https://support.apple.com/en-us/102390).
 
-The Mac checks its server certificate at startup and daily while enabled.
-It renews within 30 days of expiry under the same root. No iPhone step is
-needed for that renewal. The root itself lasts two years.
+### 3. Pair your browser
 
-When the root expires or you rename the Mac, turn Mobile Access off, remove
-the old profile under **Settings → General → VPN & Device Management**, and
-move the app’s `mobile` folder out of its data directory. This resets all
-pairings. Repeat the first connection steps. To stop using the feature,
-leave it off and remove the profile.
+1. In a regular Chrome or Safari tab on your iPhone, open the **exact address** shown on the Mac. It looks like `https://my-mac.local:8443`. Keep the colon before `8443`.
+2. **Security warning? Stop.** Check the address and the full trust switch. Close the tab and try again. Don’t bypass the warning.
+3. Choose **Pair a phone** on the Mac. Enter the **8-digit code** on your phone within two minutes. Tap **Continue**.
+4. Compare the **4-digit number** on both screens. If they match, choose **Approve & remember** on the Mac for your own phone. Otherwise choose **Decline**.
+5. Bookmark the chat list. Tap a chat to read it and **‹ Chats** to return.
 
-Existing manual configurations stay manual. They continue to use the
-original setup script and CA directory. To switch to automatic setup, use
-the reset steps above. The demo uses a separate test root and pairing.
+## Everyday use
 
-## Try it with synthetic data
+- **Asked to pair again?** Repeat step 3. Remembered access lasts 30 days and renews with use. **Approve** alone expires after 30 days. Switching browsers or clearing cookies also requires pairing again.
+- **Can’t connect?** Check the Mac is awake, the app is open and both devices are on the same Wi-Fi. Avoid guest Wi-Fi. After changing networks, turn Mobile Access off and back on at home.
+- **Pause access** by turning Mobile Access off. Pairings stay saved.
+- **Lost phone?** Choose **Remove** beside it on the Mac immediately. If unsure, remove all paired phones. This blocks future reads.
 
-The demo serves throwaway chats and a scripted provider, and reads none of yours.
+## Remove the test setup
 
-```sh
-python3 scripts/mobile_setup.py --data-dir .dev/mobile92/demo --ca-dir .dev/mobile92/demo-ca
-```
+1. In the test app on your Mac, remove the phone, turn Mobile Access off and quit. For the terminal demo, type `revoke`, then `quit`.
+2. On iPhone, turn off trust for that root. Go to **Settings → General → VPN & Device Management**, select the Smaller Talk test profile and tap **Remove Profile**. [Apple’s removal guide](https://support.apple.com/guide/iphone/install-or-remove-configuration-profiles-iph6c493b19/ios)
+3. For the regular app, start at step 1 with its own certificate. Two copies can show the same Mac name but use different certificates.
 
-```sh
-cargo run -p smaller-talk-mobile --example demo -- .dev/mobile92/demo/mobile
-```
-
-AirDrop only `.dev/mobile92/demo-ca/root.cer`. Type `help` in the demo for commands. Remove the test profile afterward.
-
-## Building the phone UI
-
-The Mac embeds the production files in `crates/mobile/assets`. Cargo builds
-use the checked-in files directly. To change the React UI, work in
-`crates/mobile/web` and run these commands there.
-
-```sh
-pnpm install --frozen-lockfile
-pnpm lint
-pnpm build
-```
-
-Commit the generated route tree and assets alongside the source. Rebuild the
-desktop app or demo to test with the Mac’s HTTPS service. Vite alone does
-not provide the session, pairing or live chat endpoints.
+Normal updates keep the same setup. If the root expires after two years, you rename the Mac or a warning persists, see [certificate recovery](mobile-development.md#certificate-recovery).

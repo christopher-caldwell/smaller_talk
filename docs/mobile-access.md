@@ -1,20 +1,13 @@
 # Mobile access feasibility review
 
-[Issue #92](https://github.com/christopher-caldwell/smaller_talk/issues/92) was
-researched and rechecked against the same tree, `3a29c91` (0.8.0). Keep the
-single Mac host, independent navigation, and read-only milestone before writes.
-**Phase 0 remains open.** Test trusted HTTPS on a physical iPhone with
-synthetic data alongside a windowless live reader. Defer production networking
-until the owner can connect, reconnect and revoke access safely.
+For current instructions, see [iPhone setup](mobile-setup.md) and [mobile development](mobile-development.md).
+This document records [issue #92](https://github.com/christopher-caldwell/smaller_talk/issues/92) and the original review against `3a29c91` (0.8.0). Later phases describe proposals.
 
 ## Implementation status (2026-12-23)
 
-Phases 1–3 are built: see [mobile setup](mobile-setup.md). **Phase 0 remains
-open**. Chrome on a physical iPhone paired and displayed a synthetic chat
-after a certificate warning. Trusted HTTPS remains unverified. The original
-hash-based reader intermittently failed to return to the list. The React
-reader uses TanStack Router with direct chat paths. The measurements below
-predate that change and describe one Mac.
+The read-only proof of concept is complete. Chrome on an iPhone paired with the synthetic Mac app. The first attempt bypassed a certificate warning. The owner then enabled full trust and continued testing. The trace measures navigation, not the browser’s trust indicator. Confirm a warning-free connection before using personal data.
+
+With the sticky header, 15 returns worked, then 21 taps inside the link reached another element. After separating the header and scroll pane, all 62 return clicks reached the list. Median click-to-list time was 61 ms. No obstruction was recorded. The performance figures below predate the React UI.
 
 - **Automated:** ten service tests against a scripted provider and temporary
   database, plus a settings-page window test.
@@ -369,7 +362,7 @@ desktop-only actions. Keep access off by default.
 Four temporary probes exercised the existing application with synthetic values,
 the queue test suite's temporary SQLite database and scripted provider, and the
 approval module's test harness. They reproduced the following behavior. These
-are local API calls. There is no mobile endpoint in this build.
+are local API calls. The reviewed 0.8.0 baseline had no mobile endpoint.
 
 | Reproduction | Observed in 0.8.0 | Required before exposing the action |
 | --- | --- | --- |

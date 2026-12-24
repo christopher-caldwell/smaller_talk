@@ -9,6 +9,8 @@ Build and sign on an Apple Silicon Mac, then upload directly to [GitHub Releases
 3. Run `just lint`, `just test` and `just dmg` in a clean worktree. Verify the DMG, bundle version and code signature. Launch the copied app’s `Contents/MacOS/Smaller Talk` executable with `SMALLER_TALK_DATA_DIR` set to a temporary directory.
 4. After merging, check out the exact merged commit. Reuse the tested files only if the merged tree matches the tested tree. Otherwise rebuild and retest.
 
+For a release that changes the phone UI, [rebuild the embedded assets](mobile-development.md#build-and-serve) before the release build and check that the generated files match the commit. Keep Mobile Access off in a fresh install. Each Mac creates its own HTTPS keys on first enable. Never package a test data folder or use a mobile signing key for release signatures.
+
 ## Sign and publish locally
 
 Keep the original Minisign private key outside the repository, readable only by its owner. Back it up securely. Existing installations trust [release.pub](../release.pub), so replacing the key without a transition breaks updates.

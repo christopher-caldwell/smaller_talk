@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { type FC, memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type FC, memo, useLayoutEffect, useRef, useState } from 'react'
 
 import {
   continuation,
@@ -46,8 +46,9 @@ const Reply = memo(function Reply({ chat, message }: MessageProps) {
     </li>
   )
 })
-type Props = { chat: string; detail: Detail; history: Page; live?: Segment }
-export const Conversation: FC<Props> = ({ chat, detail, history, live }) => {
+type Props = { chat: string; detail: Detail; history: Page; live?: Segment; timing?: string }
+export const Conversation: FC<Props> = ({ chat, detail, history, live, timing }) => {
+  const viewport = useRef<HTMLElement>(null)
   const client = useQueryClient()
   const [previous, setPrevious] = useState<Message[]>([])
   const [cursor, setCursor] = useState(history.older)
@@ -56,7 +57,7 @@ export const Conversation: FC<Props> = ({ chat, detail, history, live }) => {
   const pages = useMutation({
     mutationFn: (cursor: NonNullable<Page['older']>) => historyPage(chat, cursor),
     onSuccess: (page) => {
-      anchor.current = document.body.scrollHeight
+      anchor.current = viewport.current?.scrollHeight ?? null
       setCursor(page.older)
       setPrevious((old) => [...page.messages, ...old])
     },
@@ -64,21 +65,22 @@ export const Conversation: FC<Props> = ({ chat, detail, history, live }) => {
       if (error.message === '401') setSession(client, false)
     },
   })
-  useEffect(() => {
-    const remember = () => {
-      follow.current = innerHeight + scrollY >= document.body.scrollHeight - 80
-    }
-    window.addEventListener('scroll', remember)
-    return () => window.removeEventListener('scroll', remember)
-  }, [])
   useLayoutEffect(() => {
+    const pane = viewport.current
+    if (!pane) return
     if (anchor.current !== null) {
-      window.scrollBy(0, document.body.scrollHeight - anchor.current)
+      pane.scrollTop += pane.scrollHeight - anchor.current
       anchor.current = null
-    } else if (follow.current) window.scrollTo(0, document.body.scrollHeight)
+    } else if (follow.current) pane.scrollTop = pane.scrollHeight
   }, [history, live, previous])
   return (
-    <section id="chat">
+    <main
+      id="chat"
+      ref={viewport}
+      onScroll={({ currentTarget: pane }) => {
+        follow.current = pane.clientHeight + pane.scrollTop >= pane.scrollHeight - 80
+      }}
+    >
       {cursor ? (
         <button id="older" disabled={pages.isPending} onClick={() => pages.mutate(cursor)}>
           {pages.isError ? 'Retry loading history' : 'Load older messages'}
@@ -115,6 +117,7 @@ export const Conversation: FC<Props> = ({ chat, detail, history, live }) => {
         ))}
       </div>
       {detail.paused ? <p id="paused">{detail.paused}</p> : null}
-    </section>
+      {timing ? <footer id="timing">{timing}</footer> : null}
+    </main>
   )
 }

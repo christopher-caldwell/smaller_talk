@@ -57,7 +57,7 @@ export const Monitor: FC<Props> = ({ chat, timing }) => {
   const detail = screen.state
   const description = detail ? describe(detail) : ''
   return (
-    <>
+    <div className="reader">
       <header>
         {chat ? (
           <Link id="back" to="/" search={(prev) => ({ timing: prev.timing })} replace>
@@ -69,13 +69,18 @@ export const Monitor: FC<Props> = ({ chat, timing }) => {
           {status || description}
         </p>
       </header>
-      <main>
-        {screen.list ? <ChatList {...screen.list} /> : null}
-        {chat && detail && screen.history ? (
-          <Conversation key={screen.revision} chat={chat} detail={detail} history={screen.history} live={screen.live} />
-        ) : null}
-        {screen.timing ? <footer id="timing">{screen.timing}</footer> : null}
-      </main>
-    </>
+      {chat && detail && screen.history ? (
+        <Conversation
+          key={screen.revision}
+          chat={chat}
+          detail={detail}
+          history={screen.history}
+          live={screen.live}
+          timing={screen.timing}
+        />
+      ) : (
+        <main>{screen.list ? <ChatList {...screen.list} /> : null}</main>
+      )}
+    </div>
   )
 }

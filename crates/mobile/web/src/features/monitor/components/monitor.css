@@ -33,15 +33,29 @@ body {
     system-ui,
     sans-serif;
 }
+/* Keep navigation outside the scrolling layer, including during momentum scrolling. */
+.reader {
+  height: 100vh;
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+}
+.reader > main {
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  overflow-anchor: none;
+}
 header {
-  position: sticky;
-  top: 0;
-  z-index: 1;
   background: var(--background);
   border-bottom: 1px solid var(--line);
   padding: calc(8px + env(safe-area-inset-top)) 14px 8px;
 }
 h1 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   font-size: 17px;
   margin: 0;
   overflow-wrap: anywhere;

@@ -11,6 +11,10 @@ The source build shares the [installed app’s data](chat-workspace.md#local-dat
 
 Run `just` to list recipes. They use rustup’s [pinned toolchain](../rust-toolchain.toml) and prepare dependencies automatically. Before running Cargo directly, [restore the patched dependencies](../patches/README.md).
 
+## Mobile reader
+
+The Mac embeds a prebuilt React app. Follow [mobile development](mobile-development.md) to rebuild it, run the synthetic demo or manage test certificates. The project skill [`$smaller-talk-mobile`](../.agents/skills/smaller-talk-mobile/SKILL.md) summarizes the workflow for Codex and Claude. In a chat assigned to this checkout, type `$smaller-talk-mobile` or refresh the Skills picker. Merging source and publishing a release are separate operations.
+
 ## Checks
 
 Run `just format-check`, `just lint`, `just check`, and `just test`. Use `just format` to apply formatting and `just build` for an optimized build in `target/release/`.
@@ -43,4 +47,5 @@ DATABASE_URL=sqlite:///absolute/path/to/chats.sqlite3 cargo sqlx prepare --works
 - [Local chat extension](chat-extension.md)
 - [Local panels](local-panel.md)
 - [Memory benchmarks](memory-benchmark.md)
+- [iPhone setup and removal](mobile-setup.md)
 - [Obsidian backlog guide](<../vault/Backlog Guide.md>)

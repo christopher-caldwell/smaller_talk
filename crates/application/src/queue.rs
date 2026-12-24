@@ -172,6 +172,8 @@ pub enum QueueEvent {
     Snapshot(Uuid, MessageQueue),
     Started(Uuid),
     Conversation(ConversationEvent),
+    /// The pending provider request was answered and forwarded.
+    Answered(Uuid, String),
     Finished(Uuid, Result<(), QueueError>),
     Error(Uuid, QueueError),
 }
@@ -754,11 +756,13 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                     if run.pending_request.as_deref() != Some(response.id.as_str()) {
                         return Err("This is not the pending provider request.".into());
                     }
+                    let id = response.id.clone();
                     run.responses
                         .send(response)
                         .map_err(|_| "The provider is no longer waiting".to_string())?;
                     run.waiting = false;
                     run.pending_request = None;
+                    let _ = self.output.send(QueueEvent::Answered(chat, id));
                 }
                 self.publish(chat).await?;
             }

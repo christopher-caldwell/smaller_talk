@@ -1,0 +1,4 @@
+interface:
+  display_name: "Smaller Talk Mobile"
+  short_description: "Build, test and troubleshoot the read-only phone UI"
+  default_prompt: "Use $smaller-talk-mobile to work on the Smaller Talk phone reader, verify the change and keep device credentials private."

@@ -13,6 +13,7 @@ mod logs;
 mod manage_extensions;
 pub(crate) use manage_extensions::ExtensionAdmin;
 mod menus;
+mod mobile;
 mod navigation;
 mod navigation_tools;
 mod schedules;
@@ -516,6 +517,7 @@ pub struct ChatsView {
     app_settings: AppSettings,
     settings_open: bool,
     settings_section: settings::SettingsSection,
+    mobile: Option<Arc<smaller_talk_mobile::Mobile>>,
     settings_tabs_scroll: ScrollHandle,
     global_settings_save: settings::GlobalSettingsSave,
     settings_focus: Option<FocusHandle>,
@@ -832,6 +834,7 @@ impl ChatsView {
             app_settings,
             settings_open: false,
             settings_section: settings::SettingsSection::default(),
+            mobile: None,
             settings_tabs_scroll: ScrollHandle::new(),
             global_settings_save: settings::GlobalSettingsSave::default(),
             settings_focus: None,
@@ -1459,6 +1462,8 @@ impl ChatsView {
                 }
                 QueueEvent::Conversation(event) => self.apply_conversation(event, cx),
                 QueueEvent::Finished(id, result) => self.finish_turn(id, result, cx),
+                // Only the mobile reader needs to know a request was answered.
+                QueueEvent::Answered(..) => {}
                 QueueEvent::Error(id, error) => {
                     if let Some(state) = self.states.get_mut(&id) {
                         state.error = Some(error.to_string());
@@ -2859,6 +2864,9 @@ impl ChatsView {
                 },
                 cx,
             );
+        }
+        if let Some(mobile) = &self.mobile {
+            mobile.monitor().live().dismiss_deferred(id);
         }
         if let Some(state) = self.states.get_mut(&id) {
             dismiss_deferred(state);

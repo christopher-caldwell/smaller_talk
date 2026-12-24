@@ -16,6 +16,7 @@ The app is ad-hoc signed and hasn’t been notarized by Apple. If macOS blocks i
 
 ## Guides
 
+- [Read chats on your iPhone](docs/mobile-setup.md) · Requires a Mac build with **Settings → Mobile Access**. Off by default.
 - [Chat workspace](docs/chat-workspace.md) · [Settings and Git review](docs/settings-git-response-display.md) · [Scheduled tasks](docs/scheduled-tasks.md)
 - [Browser](docs/browser.md) · [Run shell commands](docs/run-code-blocks.md) · [Read aloud](docs/read-aloud.md)
 - [Local extensions and their trust boundaries](docs/extensions.md)

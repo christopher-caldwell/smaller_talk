@@ -1,0 +1,44 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.id AS \"id!: String\",\n  CASE WHEN trim(c.title) IN ('', 'Untitled') THEN\n    COALESCE((SELECT substr(m.body, 1, 200) FROM messages m WHERE m.chat_id = c.id AND m.role = 'user' ORDER BY m.created_at, m.id LIMIT 1), c.title)\n  ELSE c.title END AS \"title!: String\",\n  s.project_id AS \"project_id: String\",\n  (SELECT COUNT(*) FROM message_queue q WHERE q.chat_id = c.id AND q.state <> 'dispatching') AS \"queued!: i64\",\n  EXISTS(SELECT 1 FROM queue_state p WHERE p.chat_id = c.id AND p.reason IS NOT NULL) AS \"paused!: i64\"\nFROM chats c LEFT JOIN chat_settings s ON s.chat_id = c.id\nWHERE c.archived_at IS NULL AND (? IS NULL OR c.id = ?)\nORDER BY c.created_at DESC, c.id DESC\nLIMIT ?;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: String",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "title!: String",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "project_id: String",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "queued!: i64",
+        "ordinal": 3,
+        "type_info": "Integer"
+      },
+      {
+        "name": "paused!: i64",
+        "ordinal": 4,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "efac00686bb7967124b559b832a21ad6991fd538031f8ea941de9e5126180b7d"
+}

@@ -1,2 +1,7 @@
 # Unified diffs use a leading space on empty context lines.
 patches/*.patch -whitespace
+
+# The embedded production bundle contains upstream license comments.
+crates/mobile/assets/app.js linguist-generated=true -whitespace
+crates/mobile/assets/app.css linguist-generated=true
+crates/mobile/web/src/routeTree.gen.ts linguist-generated=true

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT substr(body, ? + 1, ?) AS \"text!: String\", length(body) > ? + ? AS \"more!: i64\"\nFROM messages\nWHERE chat_id = ? AND id = ?;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "text!: String",
+        "ordinal": 0,
+        "type_info": "Null"
+      },
+      {
+        "name": "more!: i64",
+        "ordinal": 1,
+        "type_info": "Null"
+      }
+    ],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "693a719b8228615aaa547002d26c2273857ae22b5a5a80ce5afd2c804d959856"
+}

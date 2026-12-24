@@ -1,0 +1,265 @@
+{
+  "schema_version": 1,
+  "run_id": "e577f548a9584f899fbb99d071742921",
+  "started_at": "2026-12-23T02:33:12.276149+00:00",
+  "benchmark_protocol": 1,
+  "label": "92 settled temporary TLS playback probe vs unchanged desktop",
+  "context": "busy",
+  "outcome": "completed",
+  "expected_attempts": 6,
+  "source": {
+    "revision": "c66145ea177da987bbed53139c1bb8665f589e65",
+    "branch": "92-add-opt-in-lan-hosted-mobile-web-client-multi-client-architecture-and-phased-implementation-roadmap",
+    "dirty": true
+  },
+  "host": {
+    "macos": "26.7.3",
+    "machine": "arm64",
+    "cpu_count": 8,
+    "memory_bytes": 25769803776
+  },
+  "interval_s": 0.5,
+  "aggregation": "median of independent run summaries; peaks are sampled",
+  "footprint_accounting": "sum of per-process accounting, not deduplicated group physical memory",
+  "results": [
+    {
+      "scenario": "playback",
+      "build": "baseline",
+      "binary_sha256": "7b933865e10fe7025d98e16bfc38a16343fac1e3ddf95504a528be3c93b8e70e",
+      "attempts": {
+        "completed": 3
+      },
+      "verification": [
+        "verified_automated"
+      ],
+      "model": "benchmark-playback",
+      "effort": "low",
+      "provider_version": null,
+      "provider_sha256": null,
+      "workload": {
+        "prompt_sha256": "4a200020904b043d85308502826d1b4973316de24987f085e499cb5b71f7df27",
+        "response_fixture_sha256": "834c676700832d26df148da7449e6044ea138f6c029e2e86b4c3ddf82f38ad6f",
+        "history_sha256": "fa60cf7e6205b52577c511131ba6f9c7c93a3a897cd89a9b8905140fa49da9f5",
+        "history_messages": 200,
+        "workspace_revision": "39222c06056f610903b079d2a4f9d70d7211cc0e",
+        "settle_s": 3.0,
+        "retention_cycles": 0,
+        "chunk_chars": 80,
+        "chunk_interval_s": 0.08
+      },
+      "sample_errors": 0,
+      "malformed_records": 0,
+      "phases": [
+        {
+          "phase": "launch",
+          "runs": 3,
+          "samples": 4,
+          "codex_samples": 0,
+          "non_app_process_samples": 1,
+          "other_process_names": [
+            "Python"
+          ],
+          "app_rss_median_mib": 12.047,
+          "app_rss_peak_mib": 12.047,
+          "group_rss_peak_mib": 12.047,
+          "app_footprint_median_mib": 3.391,
+          "app_footprint_peak_mib": 3.391,
+          "group_footprint_peak_mib": 3.391
+        },
+        {
+          "phase": "settle",
+          "runs": 3,
+          "samples": 20,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 117.102,
+          "app_rss_peak_mib": 117.125,
+          "group_rss_peak_mib": 117.125,
+          "app_footprint_median_mib": 120.892,
+          "app_footprint_peak_mib": 120.923,
+          "group_footprint_peak_mib": 120.923
+        },
+        {
+          "phase": "idle",
+          "runs": 3,
+          "samples": 18,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 117.133,
+          "app_rss_peak_mib": 117.25,
+          "group_rss_peak_mib": 117.25,
+          "app_footprint_median_mib": 66.681,
+          "app_footprint_peak_mib": 66.798,
+          "group_footprint_peak_mib": 66.798
+        },
+        {
+          "phase": "work",
+          "runs": 3,
+          "samples": 31,
+          "codex_samples": 0,
+          "non_app_process_samples": 30,
+          "other_process_names": [
+            "Python",
+            "git"
+          ],
+          "app_rss_median_mib": 138.906,
+          "app_rss_peak_mib": 142.734,
+          "group_rss_peak_mib": 160.75,
+          "app_footprint_median_mib": 137.47,
+          "app_footprint_peak_mib": 139.329,
+          "group_footprint_peak_mib": 147.908
+        },
+        {
+          "phase": "post",
+          "runs": 3,
+          "samples": 18,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 138.625,
+          "app_rss_peak_mib": 138.625,
+          "group_rss_peak_mib": 138.625,
+          "app_footprint_median_mib": 83.814,
+          "app_footprint_peak_mib": 138.048,
+          "group_footprint_peak_mib": 138.048
+        },
+        {
+          "phase": "closed-baseline",
+          "runs": 3,
+          "samples": 18,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 139.359,
+          "app_rss_peak_mib": 139.359,
+          "group_rss_peak_mib": 139.359,
+          "app_footprint_median_mib": 84.361,
+          "app_footprint_peak_mib": 138.595,
+          "group_footprint_peak_mib": 138.595
+        }
+      ]
+    },
+    {
+      "scenario": "playback",
+      "build": "candidate",
+      "binary_sha256": "7a21024bcdf56fea7e362931b07c091b27a816c1bf4362e48a48b9dc9d7e2b69",
+      "attempts": {
+        "completed": 3
+      },
+      "verification": [
+        "verified_automated"
+      ],
+      "model": "benchmark-playback",
+      "effort": "low",
+      "provider_version": null,
+      "provider_sha256": null,
+      "workload": {
+        "prompt_sha256": "4a200020904b043d85308502826d1b4973316de24987f085e499cb5b71f7df27",
+        "response_fixture_sha256": "834c676700832d26df148da7449e6044ea138f6c029e2e86b4c3ddf82f38ad6f",
+        "history_sha256": "fa60cf7e6205b52577c511131ba6f9c7c93a3a897cd89a9b8905140fa49da9f5",
+        "history_messages": 200,
+        "workspace_revision": "39222c06056f610903b079d2a4f9d70d7211cc0e",
+        "settle_s": 3.0,
+        "retention_cycles": 0,
+        "chunk_chars": 80,
+        "chunk_interval_s": 0.08
+      },
+      "sample_errors": 0,
+      "malformed_records": 0,
+      "phases": [
+        {
+          "phase": "launch",
+          "runs": 3,
+          "samples": 3,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 12.078,
+          "app_rss_peak_mib": 12.078,
+          "group_rss_peak_mib": 12.078,
+          "app_footprint_median_mib": 3.438,
+          "app_footprint_peak_mib": 3.438,
+          "group_footprint_peak_mib": 3.438
+        },
+        {
+          "phase": "settle",
+          "runs": 3,
+          "samples": 21,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 119.391,
+          "app_rss_peak_mib": 119.594,
+          "group_rss_peak_mib": 119.594,
+          "app_footprint_median_mib": 121.657,
+          "app_footprint_peak_mib": 121.892,
+          "group_footprint_peak_mib": 121.892
+        },
+        {
+          "phase": "idle",
+          "runs": 3,
+          "samples": 18,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 119.57,
+          "app_rss_peak_mib": 119.594,
+          "group_rss_peak_mib": 119.594,
+          "app_footprint_median_mib": 67.767,
+          "app_footprint_peak_mib": 67.767,
+          "group_footprint_peak_mib": 67.767
+        },
+        {
+          "phase": "work",
+          "runs": 3,
+          "samples": 30,
+          "codex_samples": 0,
+          "non_app_process_samples": 28,
+          "other_process_names": [
+            "Python",
+            "git"
+          ],
+          "app_rss_median_mib": 140.742,
+          "app_rss_peak_mib": 144.203,
+          "group_rss_peak_mib": 162.312,
+          "app_footprint_median_mib": 137.407,
+          "app_footprint_peak_mib": 140.048,
+          "group_footprint_peak_mib": 148.689
+        },
+        {
+          "phase": "post",
+          "runs": 3,
+          "samples": 18,
+          "codex_samples": 0,
+          "non_app_process_samples": 0,
+          "other_process_names": [],
+          "app_rss_median_mib": 140.203,
+          "app_rss_peak_mib": 140.203,
+          "group_rss_peak_mib": 140.203,
+          "app_footprint_median_mib": 84.532,
+          "app_footprint_peak_mib": 138.767,
+          "group_footprint_peak_mib": 138.767
+        },
+        {
+          "phase": "closed-baseline",
+          "runs": 3,
+          "samples": 18,
+          "codex_samples": 0,
+          "non_app_process_samples": 1,
+          "other_process_names": [
+            "gh",
+            "git"
+          ],
+          "app_rss_median_mib": 140.938,
+          "app_rss_peak_mib": 140.938,
+          "group_rss_peak_mib": 141.312,
+          "app_footprint_median_mib": 111.9,
+          "app_footprint_peak_mib": 139.017,
+          "group_footprint_peak_mib": 139.017
+        }
+      ]
+    }
+  ]
+}

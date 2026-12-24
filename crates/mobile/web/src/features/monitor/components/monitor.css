@@ -1,0 +1,251 @@
+:root {
+  color-scheme: light dark;
+  --background: #f8f8fa;
+  --panel: #fff;
+  --text: #191c1f;
+  --muted: #615d6a;
+  --line: #d5d3da;
+  --accent: #286b41;
+  --action: #286b41;
+  --ink: #fff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #191c1f;
+    --panel: #242629;
+    --text: #f1f0f4;
+    --muted: #b4afbe;
+    --line: #414047;
+    --accent: #92cda4;
+    --action: #92cda4;
+    --ink: #14251b;
+  }
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--text);
+  font:
+    16px/1.45 -apple-system,
+    system-ui,
+    sans-serif;
+}
+/* Keep navigation outside the scrolling layer, including during momentum scrolling. */
+.reader {
+  height: 100vh;
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+}
+.reader > main {
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  overflow-anchor: none;
+}
+header {
+  background: var(--background);
+  border-bottom: 1px solid var(--line);
+  padding: calc(8px + env(safe-area-inset-top)) 14px 8px;
+}
+h1 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: 17px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+header p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+main {
+  padding: 12px 14px calc(24px + env(safe-area-inset-bottom));
+}
+button,
+input {
+  font: inherit;
+  min-height: 44px;
+  padding: 6px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+#back:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 44px;
+  padding-right: 14px;
+  color: var(--accent);
+  text-decoration: none;
+  touch-action: manipulation;
+}
+#back span {
+  font-size: 28px;
+  line-height: 1;
+}
+#pair {
+  max-width: 360px;
+  margin: clamp(16px, 7vh, 72px) auto 0;
+}
+#pair h2 {
+  font-size: 25px;
+  line-height: 1.2;
+  letter-spacing: -0.5px;
+  color: inherit;
+  margin: 0;
+}
+#pair p {
+  color: var(--muted);
+  margin: 10px 0 0;
+}
+#pair strong {
+  font-weight: 600;
+  color: var(--text);
+}
+#pair label {
+  display: block;
+  margin: 24px 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+#code,
+#number {
+  display: block;
+  width: 100%;
+  padding: 10px 0;
+  text-align: center;
+  font-size: 24px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.25em;
+  text-indent: 0.25em;
+  background: var(--panel);
+  color: var(--text);
+}
+#code:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+#pair button {
+  width: 100%;
+  margin-top: 14px;
+  background: var(--action);
+  color: var(--ink);
+  font-weight: 600;
+  border: 0;
+}
+#pair button:disabled {
+  opacity: 0.65;
+}
+#number {
+  margin-top: 24px;
+  font-size: 36px;
+  font-weight: 600;
+  border-radius: 10px;
+}
+#pair-status {
+  text-align: center;
+  font-size: 15px;
+}
+#pair .note {
+  margin-top: 24px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  font-size: 14px;
+}
+h2 {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 18px 0 6px;
+}
+.row {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin-bottom: 8px;
+  background: none;
+  color: inherit;
+}
+.row small {
+  display: block;
+  color: var(--muted);
+}
+.row.attention {
+  border-color: var(--accent);
+  border-width: 2px;
+}
+ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+li,
+article {
+  margin: 0 0 16px;
+  overflow-wrap: anywhere;
+}
+.who {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.user .body,
+.text,
+.rest {
+  white-space: pre-wrap;
+  margin: 0;
+}
+.user {
+  border-left: 3px solid var(--accent);
+  padding-left: 10px;
+}
+.body pre {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px;
+}
+.body table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+.body td,
+.body th {
+  border: 1px solid var(--line);
+  padding: 3px 8px;
+}
+.card {
+  border: 2px solid var(--accent);
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+.card p {
+  margin: 4px 0;
+  white-space: pre-wrap;
+}
+#paused,
+#truncated,
+footer {
+  color: var(--muted);
+  font-size: 13px;
+}
+.row {
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.row:active,
+#back:active {
+  background: var(--panel);
+}

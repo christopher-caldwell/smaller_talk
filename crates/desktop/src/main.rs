@@ -23,7 +23,8 @@ use gpui::{
 };
 use smaller_talk_application::*;
 use smaller_talk_database::{
-    SqliteChatStore, SqliteUnitOfWork, create_empty_database, migrate_existing, open_existing,
+    SqliteChangeFeed, SqliteChatStore, SqliteUnitOfWork, create_empty_database, migrate_existing,
+    open_existing,
 };
 use smaller_talk_infrastructure::{AgentRouter, LocalAttachments};
 use std::sync::Arc;
@@ -408,6 +409,24 @@ fn main() -> anyhow::Result<()> {
         scheduler.start();
         watched.events
     });
+    // Reads the queue from startup, so enabling mobile access later misses nothing.
+    let live = Arc::new(LiveMonitor::new(Some(app_approvals.clone())));
+    let (queue_events, forwarding) = live.clone().tap(queue_events);
+    runtime.spawn(forwarding);
+    let mobile = Arc::new(smaller_talk_mobile::Mobile::new(
+        data_dir.join("mobile"),
+        Arc::new(MonitorService::new(
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            Arc::new(SqliteChangeFeed::new(path.clone())),
+            live,
+        )),
+    ));
+    if app_settings.mobile_access_enabled {
+        // A failure is shown on the settings page.
+        let _ = runtime.block_on(mobile.start());
+    }
     let attachment_storage: Arc<dyn AttachmentStorage> = Arc::new(LocalAttachments::new(
         path.parent()
             .context("database has no parent")?
@@ -498,6 +517,7 @@ fn main() -> anyhow::Result<()> {
             },
         },
     };
+    let mobile_handle = runtime.handle().clone();
     let app = gpui_platform::application().with_assets(theme::Icons);
     app.on_reopen(|cx| {
         if cx.windows().is_empty() {
@@ -555,7 +575,8 @@ fn main() -> anyhow::Result<()> {
             )
         });
         view.update(cx, |view, _| {
-            view.enable_extension_management(extension_admin)
+            view.enable_extension_management(extension_admin);
+            view.enable_mobile(mobile.clone());
         });
         if let Some(benchmark) = benchmark {
             view.update(cx, |view, cx| view.attach_benchmark(benchmark, cx));
@@ -563,11 +584,14 @@ fn main() -> anyhow::Result<()> {
         cx.set_global(Root(view));
         let root = cx.global::<Root>().0.clone();
         let quitting_router = router.clone();
+        let mobile_runtime = mobile_handle.clone();
         let mut extension = extension.map(|(_, supervisor)| supervisor);
         cx.on_app_quit(move |cx| {
             // Closes the extension's stdin and waits briefly for it to exit.
             let stopping = extension.take();
             let mut panel = None;
+            let closing = mobile.clone();
+            let closed = mobile_runtime.spawn(async move { closing.stop().await });
             let receiver = root.update(cx, |view, cx| {
                 // First, and at once: nothing else ends them with the app.
                 view.kill_commands();
@@ -576,6 +600,7 @@ fn main() -> anyhow::Result<()> {
                 view.persist_all(cx)
             });
             async move {
+                let _ = closed.await;
                 let _ = receiver.await;
                 if let Some(panel) = panel {
                     panel.stop().await;

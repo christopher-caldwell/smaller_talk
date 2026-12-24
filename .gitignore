@@ -17,3 +17,21 @@ __pycache__/
 
 # Full benchmark reports stay local; compact results live in benchmarks/results/.
 docs/benchmarks/
+
+# Local HTTPS material, including copies outside the ignored .dev/ directory.
+*.cer
+*.crt
+*.der
+*.pem
+*.key
+*.p12
+*.pfx
+*.mobileconfig
+**/mobile/authority/
+**/mobile/AirDrop/
+**/mobile/config.json
+**/mobile/config.json.new
+**/mobile/devices.json
+**/mobile/devices.tmp
+**/mobile/.issue.*/
+/mobile-ca/

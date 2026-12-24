@@ -122,6 +122,14 @@ impl AppApprovals {
         }
     }
 
+    /// Whether a card that outlives its turn is still waiting for an answer.
+    pub fn is_offer_open(&self, id: &str) -> bool {
+        self.offers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(id)
+    }
+
     /// Take the user's answer if it is to one of the app's own questions.
     pub fn answer(&self, chat: Uuid, response: &InteractionResponse) -> bool {
         if !response.id.starts_with(ID_PREFIX) {

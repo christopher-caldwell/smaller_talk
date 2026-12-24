@@ -4,6 +4,8 @@
 
 The default data folder is `~/Library/Application Support/SmallerTalk/`. Before upgrading, quit all copies of Smaller Talk and back up this folder, including `chats.sqlite3` and attachments. If you use a [custom data directory](development.md#run-locally), back up that folder instead.
 
+If you enabled Mobile Access, the `mobile` subfolder includes private signing keys and paired devices. Encrypt your backup and [review pairings before restoring](mobile-development.md#git-and-backups).
+
 ## Use
 
 Use the [model picker](settings-git-response-display.md#settings-and-models) to choose a provider and model for each chat. The effort menu shows the selected model’s available choices, current selection, and default when known. Use Up/Down or Home/End to navigate, Enter to choose, and Escape to return to the composer.

@@ -1,11 +1,11 @@
 ---
 name: smaller-talk-mobile
-description: Develop, build, test or troubleshoot Smaller Talk’s read-only phone reader, local HTTPS certificates, iPhone pairing, React navigation and live updates. Use for this repository’s Mobile Access feature, including isolated phone demos.
+description: Develop, build, test or troubleshoot Smaller Talk’s phone web client, local HTTPS certificates, iPhone pairing, React navigation and live updates. Use for this repository’s Mobile Access feature, including isolated phone demos.
 ---
 
 # Smaller Talk mobile
 
-Use [phone setup](../../../docs/mobile-setup.md) for owner-facing steps. Keep those answers brief. Use [mobile development](../../../docs/mobile-development.md) for exact commands, file ownership, Git checks and recovery. Run commands from the repository root unless the guide specifies the web package. The feasibility review is historical. Future control features are outside the reader’s scope.
+Use [phone setup](../../../docs/mobile-setup.md) for owner-facing steps. Keep those answers brief. Use [mobile development](../../../docs/mobile-development.md) for exact commands, file ownership, Git checks and recovery. Run commands from the repository root unless the guide specifies the web package. The feasibility review is historical.
 
 ## Choose the right environment
 
@@ -16,7 +16,7 @@ Use [phone setup](../../../docs/mobile-setup.md) for owner-facing steps. Keep th
 ## Trace the affected layer
 
 - Mac controls live in `crates/desktop/src/shell/mobile.rs`. Reuse shared settings rows, captions, actions and theme. Composition starts in `crates/desktop/src/main.rs`.
-- In `crates/mobile/src/`, inspect `setup.rs` and `scripts/mobile_certificate.sh` for certificates, `controller.rs` and `server.rs` for lifecycle, `access.rs` for pairing, `routes.rs` for guards and embedded assets, and `stream.rs` for SSE. Keep the API read-only for chats. Preserve origin checks, revocation, sanitized Markdown and one stream per visible screen.
+- In `crates/mobile/src/`, inspect `setup.rs` and `scripts/mobile_certificate.sh` for certificates, `controller.rs` and `server.rs` for lifecycle, `access.rs` for pairing, `routes.rs` for guards and embedded assets, and `stream.rs` for SSE. Reads are open to any paired device. Every `/api/control/*` route (`control.rs`) requires the Mac-granted control right. Preserve origin checks, revocation, sanitized Markdown and one stream per visible screen.
 - Under `crates/mobile/web/src/`, keep TanStack file routes small. The monitor feature owns API calls, stream lifecycle and components. Use the project’s React Playbook when available. Keep navigation outside the scrolling message pane. For missed taps, compare the actual hit target, URL, stream snapshot and rendered list. A connected socket alone does not prove navigation worked.
 
 ## Verify and hand off

@@ -93,6 +93,8 @@ pub struct LinkedEnqueueInput {
     pub draft: Draft,
     /// Add the text to this entry instead, while it is still waiting to be sent.
     pub merge_into: Option<Uuid>,
+    /// Whether to consume a matching draft on the Mac when the entry is committed.
+    pub clear_draft: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -163,6 +165,36 @@ pub enum SteerOutcome {
     NotRunning,
 }
 
+/// What the coordinator itself knows about a chat. A remote client names the attempt it saw,
+/// so a late action never reaches a later turn, even one that retries the same entry.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RunState {
+    pub attempt: Option<Uuid>,
+    pub entry: Option<Uuid>,
+    pub stopping: bool,
+    pub compacting: bool,
+    pub steer_available: bool,
+}
+
+impl RunState {
+    pub fn busy(&self) -> bool {
+        self.attempt.is_some() || self.compacting
+    }
+}
+
+/// Why an action from a remote client was not applied. Nothing is paused or changed.
+#[derive(Debug, thiserror::Error, Eq, PartialEq)]
+pub enum RemoteQueueError {
+    #[error("That response has already moved on. Refresh and try again.")]
+    Stale,
+    #[error("This message is no longer waiting in the queue.")]
+    Gone,
+    #[error("Steering is not available for this response. The message remains queued.")]
+    NotSteerable,
+    #[error("Message queue is unavailable")]
+    Unavailable,
+}
+
 pub enum QueueEvent {
     CompactionStarted(Uuid),
     CompactionFinished(
@@ -206,11 +238,21 @@ enum Command {
     Stop(Uuid),
     StopChat,
     Respond(InteractionResponse),
+    State(oneshot::Sender<RunState>),
+    StopAttempt(Uuid, oneshot::Sender<Result<(), RemoteQueueError>>),
+    SteerAttempt(Uuid, Uuid, oneshot::Sender<Result<(), RemoteQueueError>>),
+    RespondAttempt(
+        Uuid,
+        InteractionResponse,
+        oneshot::Sender<Result<(), RemoteQueueError>>,
+    ),
+    Take(Uuid, oneshot::Sender<Result<Draft, RemoteQueueError>>),
     Event(ConversationEvent),
     Finished(Result<(), QueueError>),
     SteeringResult(Uuid, SteerOutcome),
 }
 struct Running {
+    attempt: Uuid,
     entry: Uuid,
     stop: Option<oneshot::Sender<()>>,
     entry_delivered: bool,
@@ -371,6 +413,50 @@ impl QueueCoordinator {
     pub fn stop_chat(&self, chat: Uuid) {
         let _ = self.commands.send((chat, Command::StopChat));
     }
+    async fn ask<T>(
+        &self,
+        chat: Uuid,
+        command: impl FnOnce(oneshot::Sender<T>) -> Command,
+    ) -> Result<T, RemoteQueueError> {
+        let (tx, rx) = oneshot::channel();
+        self.commands
+            .send((chat, command(tx)))
+            .map_err(|_| RemoteQueueError::Unavailable)?;
+        rx.await.map_err(|_| RemoteQueueError::Unavailable)
+    }
+    pub async fn run_state(&self, chat: Uuid) -> Result<RunState, RemoteQueueError> {
+        self.ask(chat, Command::State).await
+    }
+    /// Stop the named attempt and no other.
+    pub async fn stop_attempt(&self, chat: Uuid, attempt: Uuid) -> Result<(), RemoteQueueError> {
+        self.ask(chat, |reply| Command::StopAttempt(attempt, reply))
+            .await?
+    }
+    pub async fn steer_attempt(
+        &self,
+        chat: Uuid,
+        attempt: Uuid,
+        entry: Uuid,
+    ) -> Result<(), RemoteQueueError> {
+        self.ask(chat, |reply| Command::SteerAttempt(attempt, entry, reply))
+            .await?
+    }
+    /// Answer the request the named attempt is waiting on, exactly once.
+    pub async fn respond_attempt(
+        &self,
+        chat: Uuid,
+        attempt: Uuid,
+        response: InteractionResponse,
+    ) -> Result<(), RemoteQueueError> {
+        self.ask(chat, |reply| {
+            Command::RespondAttempt(attempt, response, reply)
+        })
+        .await?
+    }
+    /// Remove a waiting entry and hand its content to the caller to edit.
+    pub async fn take(&self, chat: Uuid, entry: Uuid) -> Result<Draft, RemoteQueueError> {
+        self.ask(chat, |reply| Command::Take(entry, reply)).await?
+    }
     pub fn respond(&self, input: RespondQueueInput) {
         let _ = self
             .commands
@@ -432,6 +518,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
         self.running.insert(
             chat,
             Running {
+                attempt: Uuid::new_v4(),
                 entry: entry.id,
                 stop: Some(stop),
                 entry_delivered: false,
@@ -604,13 +691,16 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 }
                 let result = self
                     .enqueuer
-                    .enqueue(&QueuedMessage {
-                        id: input.id,
-                        chat_id: chat,
-                        draft: input.draft,
-                        state: "pending".into(),
-                        error: None,
-                    })
+                    .enqueue_with_draft_policy(
+                        &QueuedMessage {
+                            id: input.id,
+                            chat_id: chat,
+                            draft: input.draft,
+                            state: "pending".into(),
+                            error: None,
+                        },
+                        input.clear_draft,
+                    )
                     .await
                     .map(|()| LinkedEnqueueOutcome::Queued(input.id));
                 let saved = result.is_ok();
@@ -764,6 +854,105 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                     run.pending_request = None;
                     let _ = self.output.send(QueueEvent::Answered(chat, id));
                 }
+                self.publish(chat).await?;
+            }
+            Command::State(reply) => {
+                let run = self.running.get(&chat);
+                let _ = reply.send(RunState {
+                    attempt: run.map(|r| r.attempt),
+                    entry: run.map(|r| r.entry),
+                    stopping: run.is_some_and(|r| r.stop.is_none()),
+                    compacting: self.compacting.contains(&chat),
+                    steer_available: run
+                        .is_some_and(|r| r.stop.is_some() && r.steering_available && !r.waiting),
+                });
+            }
+            Command::StopAttempt(attempt, reply) => {
+                let stop = self
+                    .running
+                    .get_mut(&chat)
+                    .filter(|run| run.attempt == attempt)
+                    .and_then(|run| run.stop.take());
+                let Some(stop) = stop else {
+                    let _ = reply.send(Err(RemoteQueueError::Stale));
+                    return Ok(());
+                };
+                let _ = stop.send(());
+                let _ = reply.send(Ok(()));
+                self.publish(chat).await?;
+            }
+            Command::SteerAttempt(attempt, id, reply) => {
+                let steerable = self.running.get(&chat).is_some_and(|run| {
+                    run.attempt == attempt
+                        && run.stop.is_some()
+                        && run.steering_available
+                        && !run.waiting
+                }) && self.follow_ups.get(&chat) != Some(&id);
+                if !steerable {
+                    let _ = reply.send(Err(RemoteQueueError::NotSteerable));
+                    return Ok(());
+                }
+                let queue = self
+                    .queries
+                    .queue(chat)
+                    .await
+                    .map_err(QueueError::from_source)?;
+                if queue.paused.is_some()
+                    || !queue
+                        .entries
+                        .iter()
+                        .any(|e| e.id == id && e.state == "pending")
+                {
+                    let _ = reply.send(Err(RemoteQueueError::Gone));
+                    return Ok(());
+                }
+                let _ = reply.send(Ok(()));
+                return Box::pin(self.handle(chat, Command::Steer(id))).await;
+            }
+            Command::RespondAttempt(attempt, response, reply) => {
+                let run = self.running.get_mut(&chat).filter(|run| {
+                    run.attempt == attempt
+                        && run.stop.is_some()
+                        && run.pending_request.as_deref() == Some(response.id.as_str())
+                });
+                let id = response.id.clone();
+                let sent = run.is_some_and(|run| {
+                    let sent = run.responses.send(response).is_ok();
+                    if sent {
+                        run.waiting = false;
+                        run.pending_request = None;
+                    }
+                    sent
+                });
+                if !sent {
+                    let _ = reply.send(Err(RemoteQueueError::Stale));
+                    return Ok(());
+                }
+                let _ = self.output.send(QueueEvent::Answered(chat, id));
+                let _ = reply.send(Ok(()));
+                self.publish(chat).await?;
+            }
+            Command::Take(id, reply) => {
+                let queue = self
+                    .queries
+                    .queue(chat)
+                    .await
+                    .map_err(QueueError::from_source)?;
+                let running = self.running.get(&chat).map(|run| run.entry);
+                let entry = queue.entries.into_iter().find(|e| {
+                    e.id == id
+                        && running != Some(id)
+                        && matches!(e.state.as_str(), "pending" | "failed" | "uncertain")
+                });
+                let Some(entry) = entry else {
+                    let _ = reply.send(Err(RemoteQueueError::Gone));
+                    return Ok(());
+                };
+                self.writes
+                    .remove_queued(chat, id, false)
+                    .await
+                    .map_err(QueueError::from_source)?;
+                let _ = reply.send(Ok(entry.draft));
                 self.publish(chat).await?;
             }
             Command::Event(event) => {

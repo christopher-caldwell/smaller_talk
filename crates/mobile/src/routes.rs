@@ -1,6 +1,7 @@
-//! HTTP surface: checks, then one call. Nothing here changes a chat.
+//! HTTP surface: checks, then one call. Changes to chats live in [`crate::control`].
 use crate::{
     access::{Access, PairOutcome, SESSION_SECONDS},
+    control::{self, Control},
     markdown,
     server::Peer,
     stream,
@@ -17,6 +18,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use smaller_talk_application::{
     HistoryCursor, HistoryPage, MessagePreview, MonitorError, MonitorService, PREVIEW_CHARS,
+    RemoteControl,
 };
 use smaller_talk_domain::MessageRole;
 use std::{
@@ -29,15 +31,20 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 const SESSION: &str = "__Host-st_session";
+/// The port the app manages. Cookies ignore ports, so a listener on any other port names its
+/// cookie after it and cannot replace the app's pairing on the same host.
+const MANAGED_PORT: u16 = 8443;
 const CHALLENGE: &str = "__Host-st_pair";
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
-     base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+     img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 #[derive(Clone)]
 pub(crate) struct App {
     pub authority: Arc<str>,
+    session_cookie: Arc<str>,
     pub access: Arc<Access>,
     pub monitor: Arc<MonitorService>,
+    pub control: Option<Arc<Control>>,
     pub stopping: watch::Receiver<bool>,
     pub epoch: Uuid,
     pub streams: Arc<Mutex<HashMap<Uuid, usize>>>,
@@ -72,14 +79,23 @@ impl Rates {
 
 pub(crate) fn router(
     authority: String,
+    port: u16,
     access: Arc<Access>,
     monitor: Arc<MonitorService>,
     stopping: watch::Receiver<bool>,
+    remote: Option<(Arc<RemoteControl>, std::path::PathBuf)>,
 ) -> Router {
+    // Port 0 picks a new port each start, which a name must outlive.
+    let session_cookie = match port {
+        0 | MANAGED_PORT => SESSION.to_owned(),
+        port => format!("{SESSION}_{port}"),
+    };
     let app = App {
+        session_cookie: session_cookie.into(),
         authority: authority.into(),
         access,
         monitor,
+        control: remote.map(|(remote, dir)| Arc::new(Control::new(remote, dir))),
         stopping,
         epoch: Uuid::new_v4(),
         streams: Default::default(),
@@ -114,6 +130,7 @@ pub(crate) fn router(
         .route("/api/chats/{chat}/history", get(history))
         .route("/api/chats/{chat}/messages/{message}", get(message))
         .layer(DefaultBodyLimit::max(1024))
+        .merge(control::router(&app))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
 }
@@ -151,7 +168,7 @@ async fn guard(State(app): State<App>, request: Request, next: Next) -> Response
         .get::<Peer>()
         .cloned()
         .unwrap_or_default();
-    let device = cookie(headers, SESSION).and_then(|token| app.access.session(token));
+    let device = cookie(headers, &app.session_cookie).and_then(|token| app.access.session(token));
     let allowed = app
         .rates
         .lock()
@@ -169,14 +186,18 @@ async fn guard(State(app): State<App>, request: Request, next: Next) -> Response
         }
         let refresh = request.uri().path() == "/api/stream" && request.method() == Method::GET;
         let token = refresh
-            .then(|| cookie(headers, SESSION).map(str::to_owned))
+            .then(|| cookie(headers, &app.session_cookie).map(str::to_owned))
             .flatten();
         let response = next.run(request).await;
         if let (Some(id), Some(token)) = (device, token)
             && response.status().is_success()
             && app.access.refresh(id).unwrap_or(false)
         {
-            (set_cookie(SESSION, &token, SESSION_SECONDS), response).into_response()
+            (
+                set_cookie(&app.session_cookie, &token, SESSION_SECONDS),
+                response,
+            )
+                .into_response()
         } else {
             response
         }
@@ -198,7 +219,7 @@ async fn guard(State(app): State<App>, request: Request, next: Next) -> Response
 
 /// The paired device behind a request, or 401.
 pub(crate) fn authorized(app: &App, headers: &HeaderMap) -> Result<Uuid, StatusCode> {
-    cookie(headers, SESSION)
+    cookie(headers, &app.session_cookie)
         .and_then(|token| app.access.session(token))
         .ok_or(StatusCode::UNAUTHORIZED)
 }
@@ -230,7 +251,7 @@ async fn pair_status(State(app): State<App>, headers: HeaderMap) -> Response {
     let challenge = cookie(&headers, CHALLENGE).unwrap_or_default();
     match app.access.claim(challenge) {
         Ok(PairOutcome::Approved(token)) => (
-            set_cookie(SESSION, &token, SESSION_SECONDS),
+            set_cookie(&app.session_cookie, &token, SESSION_SECONDS),
             Json(json!({"state": "approved"})),
         )
             .into_response(),
@@ -241,8 +262,9 @@ async fn pair_status(State(app): State<App>, headers: HeaderMap) -> Response {
 }
 
 async fn session(State(app): State<App>, headers: HeaderMap) -> Result<Json<Value>, StatusCode> {
-    authorized(&app, &headers)?;
-    Ok(Json(json!({"ok": true})))
+    let device = authorized(&app, &headers)?;
+    let control = app.control.is_some() && app.access.has_control(device);
+    Ok(Json(json!({"ok": true, "control": control})))
 }
 
 fn failure(error: MonitorError) -> StatusCode {

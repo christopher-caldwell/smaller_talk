@@ -1,6 +1,6 @@
-# Mobile reader development and certificate recovery
+# Mobile development and certificate recovery
 
-For a phone owner, start with [Read Smaller Talk on your iPhone](mobile-setup.md). This guide covers source builds, isolated tests and recovery. [The feasibility review](mobile-access.md) records earlier experiments and future work. The current scope is read-only.
+For a phone owner, start with [Use Smaller Talk on your iPhone](mobile-setup.md). This guide covers source builds, isolated tests and recovery. [The feasibility review](mobile-access.md) records earlier experiments and future work. Phones pair read-only. **Allow chat control** on the Mac lets one paired phone send and manage chats through `/api/control/*`, which drives the same application services as the desktop (`crates/application/src/remote.rs`). The phone can select Supervised access or a mode allowed by the Mac’s provider settings. Skills, slash commands, forms, links and secret questions stay on the Mac.
 
 ## Pick one host
 
@@ -8,11 +8,11 @@ For a phone owner, start with [Read Smaller Talk on your iPhone](mobile-setup.md
 | --- | --- | --- |
 | Read personal chats | A Mac build with **Settings → Mobile Access** | The app’s data folder |
 | Exercise the real settings UI in isolation | A source build with a fresh `SMALLER_TALK_DATA_DIR` | That separate folder |
-| Test the phone UI with scripted replies | The Rust demo below | Temporary chats, persistent test certificate and pairings |
+| Test the phone UI with scripted replies | The Rust demo below | Separate test chats, certificate and pairings |
 
 A merge changes the source. It doesn’t upgrade an installed app, move a test pairing, or publish a DMG. If Mobile Access is missing, check which build is running.
 
-**One host at a time.** Quit other copies before switching. Port 8443 can already be in use. The browser’s secure session cookie belongs to the hostname across ports. Keep other HTTPS services off the same hostname. Different data folders can produce identically named roots with different fingerprints. Use one test root at a time and [remove it](mobile-setup.md#remove-the-test-setup) before switching. Never copy the demo’s keys or device list to the regular app.
+**Give each host its own port and data folder.** Browser cookies belong to the hostname across ports, so a server on a configured port other than 8443 adds the port to its session cookie name and leaves the app’s pairing alone. Keep unrelated HTTPS services off the same hostname. Different data folders can produce identically named roots with different fingerprints. Use one test root at a time and [remove it](mobile-setup.md#remove-the-test-setup) before switching. Never copy the demo’s keys or device list to the regular app.
 
 ## Build and serve
 
@@ -41,18 +41,20 @@ A fresh workspace starts empty. Use the [phone setup guide](mobile-setup.md) to 
 
 ## Scripted demo
 
-Use this instead of a personal database to test pairing, long history, streaming, questions and revocation. From the repository root on a trusted LAN, with the normal listener off, run the following commands.
+The demo saves test chats separately and uses a scripted provider. Prepare its certificate once on a trusted LAN. Port 8444 lets the installed app keep serving on 8443.
 
 ```sh
 just deps
-python3 scripts/mobile_setup.py --data-dir .dev/phone/demo --ca-dir .dev/phone/ca
-SQLX_OFFLINE=true cargo run --locked -p smaller-talk-mobile --example demo -- .dev/phone/demo/mobile
+python3 scripts/mobile_setup.py --data-dir .dev/phone/demo --ca-dir .dev/phone/ca --port 8444
+scripts/phone_demo.sh .dev/phone/demo/mobile
 ```
 
-1. AirDrop only `.dev/phone/ca/root.cer`. Follow [installation and full trust](mobile-setup.md#2-install-it-then-turn-on-full-trust). Use the exact HTTPS address the demo prints.
-2. Type `pair` in the demo terminal. Enter the eight digits on the phone. When the phone shows four digits, type `approve NNNN` in the demo, replacing `NNNN` with those digits. The demo checks for a match before granting access.
-3. Open **Synthetic long history**. Page back and tap **‹ Chats** with the pane scrolled. Open **Synthetic live chat**, type `stream` and watch it update. Use `ask` and `answer` for **Synthetic question**. Type `off` and `on` to check reconnect.
-4. Type `revoke` to remove all demo devices. Confirm the phone goes back to pairing. Type `quit`. Remove the demo profile before discarding the two test folders. Quitting alone preserves device records.
+1. On your phone, open the address printed in Terminal. Install and trust the demo's public root certificate once if needed. [Certificate setup](mobile-setup.md#2-install-it-then-turn-on-full-trust)
+2. Enter the code printed in Terminal. Then type the four digits shown on your phone into the same Terminal window. That confirmation grants chat control for the test phone. Type `pair` if you need a fresh code.
+3. Send `question`, `permission`, `plan` (in Plan mode), `slow` (to queue, steer and stop), or `fail` to try the scripted flows.
+4. Type **`update`** in the demo Terminal. The launcher rebuilds and reopens the same demo. Reload the phone page when the address appears. The address, certificate, pairing, and saved chats carry over. Files attached to an unsent draft may need reattaching after an update.
+
+Type `readonly` to withdraw control, `revoke` to remove demo pairings, or `quit` to stop the demo. The saved chats and file attachments are under the demo's `mobile/demo-data` directory.
 
 ## Certificate and session files
 

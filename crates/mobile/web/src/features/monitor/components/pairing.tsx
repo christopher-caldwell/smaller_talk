@@ -1,3 +1,4 @@
+import { Button } from '@mantine/core'
 import { useForm } from '@tanstack/react-form'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FC, useEffect } from 'react'
@@ -31,7 +32,9 @@ export const Pairing: FC = () => {
             {challenge.data.confirmation}
           </output>
           {pending.isError ? (
-            <button onClick={() => pending.refetch()}>Retry approval check</button>
+            <Button className="reader-button" onClick={() => pending.refetch()}>
+              Retry approval check
+            </Button>
           ) : (
             <p id="pair-status" role="status">
               Waiting for approval…
@@ -65,9 +68,9 @@ export const Pairing: FC = () => {
               />
             )}
           </form.Field>
-          <button disabled={challenge.isPending} type="submit">
+          <Button className="reader-button" disabled={challenge.isPending} type="submit">
             {challenge.isPending ? 'Checking code…' : 'Continue'}
-          </button>
+          </Button>
           {challenge.isError ? (
             <p role="alert">
               {invalid ? 'That code didn’t work. Get a new code on your Mac.' : 'Couldn’t check the code. Try again.'}
@@ -76,7 +79,10 @@ export const Pairing: FC = () => {
           {state === 'gone' ? <p role="alert">Pairing ended. Get a new code on your Mac.</p> : null}
         </form>
       )}
-      <p className="note">This phone can read all unarchived chats. You can remove it in Mobile Access on your Mac.</p>
+      <p className="note">
+        This phone can read all unarchived chats. Sending and managing chats is a separate choice on your Mac, where you
+        can also remove this phone.
+      </p>
     </section>
   )
 }

@@ -16,6 +16,7 @@ mod menus;
 mod mobile;
 mod navigation;
 mod navigation_tools;
+mod remote;
 mod schedules;
 use navigation_tools::ManagementView;
 mod pane_view;
@@ -406,6 +407,7 @@ enum UiEvent {
     ProjectInstructionsSaved(Uuid, CustomInstructions, Result<(), String>),
     Queue(QueueEvent),
     Linked(LinkedChatEvent),
+    Remote(smaller_talk_application::RemoteEvent),
     Schedule(ScheduleEvent),
     Extension(ExtensionEvent),
     ExtensionChat(Chat, ChatPreferences),
@@ -1323,6 +1325,7 @@ impl ChatsView {
                     }
                 }
             }
+            UiEvent::Remote(event) => self.apply_remote(event, cx),
             UiEvent::ArchiveSearch(generation, result) => {
                 if generation == self.management_generation {
                     match result {
@@ -1462,8 +1465,8 @@ impl ChatsView {
                 }
                 QueueEvent::Conversation(event) => self.apply_conversation(event, cx),
                 QueueEvent::Finished(id, result) => self.finish_turn(id, result, cx),
-                // Only the mobile reader needs to know a request was answered.
-                QueueEvent::Answered(..) => {}
+                // A phone may have answered; a card answered here is already gone.
+                QueueEvent::Answered(chat, request) => self.request_resolved(chat, &request),
                 QueueEvent::Error(id, error) => {
                     if let Some(state) = self.states.get_mut(&id) {
                         state.error = Some(error.to_string());

@@ -576,6 +576,7 @@ impl LinkedChatService {
                     ..Default::default()
                 },
                 merge_into,
+                clear_draft: true,
             })
             .await;
         match result {

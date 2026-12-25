@@ -68,8 +68,8 @@ impl ChatsView {
     ) -> gpui::Div {
         let row = toggle_row(
             "mobile-access-enabled",
-            "Read chats on a paired phone",
-            "Phones you approve can read all unarchived chats on this network.",
+            "Use chats on a paired phone",
+            "Phones you approve can read all unarchived chats on this network. You choose which may also control them.",
             self.mobile
                 .is_some()
                 .then_some(settings.mobile_access_enabled),
@@ -85,7 +85,7 @@ impl ChatsView {
         );
         let mut page = feature_page(
             row,
-            "Phones can’t send messages, approve requests or stop work. Removing a phone blocks future access.",
+            "New phones are read-only until you allow chat control. Removing a phone blocks future access.",
         );
         let Some(mobile) = &self.mobile else {
             return page;
@@ -196,14 +196,41 @@ impl ChatsView {
                     .unwrap_or_default()
             };
             let id = device.id;
+            let allowed = device.control;
             devices = devices.when(index > 0, |d| d.child(separator())).child(
                 setting_row()
                     .child(setting_text(
                         format!("Phone paired {}", date(device.created)),
-                        if device.remembered {
-                            format!("Access renews on use and expires {}", date(device.expires))
+                        format!(
+                            "{} {} {}",
+                            if device.control {
+                                "Can send, stop, answer requests and manage chats."
+                            } else {
+                                "Read-only."
+                            },
+                            if device.remembered {
+                                "Access renews on use and expires"
+                            } else {
+                                "Access expires"
+                            },
+                            date(device.expires)
+                        ),
+                    ))
+                    .child(button(
+                        ("mobile-control", index),
+                        if device.control {
+                            "Make read-only"
                         } else {
-                            format!("Access expires {}", date(device.expires))
+                            "Allow chat control"
+                        },
+                        cx,
+                        move |this, _, cx| {
+                            if let Some(mobile) = &this.mobile
+                                && let Err(error) = mobile.set_control(id, !allowed)
+                            {
+                                this.banner = Some(error.to_string());
+                            }
+                            cx.notify();
                         },
                     ))
                     .child(button(
@@ -280,7 +307,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(mobile.status().url, None, "off by default");
 
-        click("Read chats on a paired phone", cx);
+        click("Use chats on a paired phone", cx);
         assert!(
             mobile.status().url.is_some(),
             "{:?}",
@@ -290,7 +317,7 @@ mod tests {
             cx.simulate_resize(gpui::size(px(width), px(800.)));
             cx.run_until_parked();
             let edge = cx
-                .debug_bounds("Read chats on a paired phone")
+                .debug_bounds("Use chats on a paired phone")
                 .unwrap()
                 .right();
             for label in ["Show certificate", "Pair a phone"] {
@@ -303,7 +330,7 @@ mod tests {
         }
         click("Pair a phone", cx);
         assert_eq!(mobile.status().code.map(|c| c.len()), Some(8));
-        click("Read chats on a paired phone", cx);
+        click("Use chats on a paired phone", cx);
         assert_eq!(mobile.status().url, None);
         assert_eq!(mobile.status().code, None);
     }

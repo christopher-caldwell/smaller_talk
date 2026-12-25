@@ -1,10 +1,20 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 
-import type { Detail, Overview, Page, Segment } from '../api/reader'
+import type { Control, Detail, Manage, Overview, Page, Segment } from '../api/reader'
 import { subscribe } from '../api/stream'
+import { rememberFirstOverview } from './read_replies'
 
-type Screen = { revision?: number; list?: Overview; state?: Detail; history?: Page; live?: Segment; timing?: string }
+type Screen = {
+  revision?: number
+  list?: Overview
+  manage?: Manage
+  state?: Detail
+  control?: Control
+  history?: Page
+  live?: Segment
+  timing?: string
+}
 const merge = (previous: Page | undefined, next: Page) => {
   if (!previous) return next
   const entries = new Map(previous.messages.map((message) => [message.id, message]))
@@ -13,11 +23,12 @@ const merge = (previous: Page | undefined, next: Page) => {
   return { messages, older: previous.older }
 }
 
-export const useMonitor = (chat?: string, timing?: boolean) => {
+export const useMonitor = (chat?: string, timing?: boolean, enabled = true) => {
   const client = useQueryClient()
   const [status, setStatus] = useState('Connecting…')
   const [screen, setScreen] = useState<Screen>({})
   useEffect(() => {
+    if (!enabled) return
     let current: Screen = {}
     let revision = 0
     let bytes = 0
@@ -34,8 +45,13 @@ export const useMonitor = (chat?: string, timing?: boolean) => {
       chat,
       (data, reset) => {
         if (reset) current = {}
-        if (data.list) current.list = data.list
+        if (data.list) {
+          rememberFirstOverview(data.list.chats)
+          current.list = data.list
+        }
         if (data.state) current.state = data.state
+        if (data.manage) current.manage = data.manage
+        if (data.control) current.control = data.control
         if (data.history) {
           if (data.history.reset) current.revision = ++revision
           current.history = merge(data.history.reset ? undefined : current.history, data.history)
@@ -83,6 +99,6 @@ export const useMonitor = (chat?: string, timing?: boolean) => {
       unsubscribe()
       cancelAnimationFrame(frame)
     }
-  }, [chat, client, timing])
+  }, [chat, client, enabled, timing])
   return { screen, status }
 }

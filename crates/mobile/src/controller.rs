@@ -4,7 +4,7 @@ use crate::{
     server,
 };
 use serde::Deserialize;
-use smaller_talk_application::MonitorService;
+use smaller_talk_application::{MonitorService, RemoteControl};
 use std::{
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
@@ -90,6 +90,7 @@ struct Inner {
 pub struct Mobile {
     dir: PathBuf,
     monitor: Arc<MonitorService>,
+    control: Option<Arc<RemoteControl>>,
     inner: Mutex<Inner>,
 }
 
@@ -99,8 +100,15 @@ impl Mobile {
         Self {
             dir,
             monitor,
+            control: None,
             inner: Default::default(),
         }
+    }
+
+    /// Let devices the owner allows change chats. Without this every phone is read-only.
+    pub fn with_control(mut self, control: Arc<RemoteControl>) -> Self {
+        self.control = Some(control);
+        self
     }
 
     pub fn monitor(&self) -> &MonitorService {
@@ -148,7 +156,15 @@ impl Mobile {
             if config.managed && !explicit {
                 crate::setup::issue(&self.dir, &config.hostname)?;
             }
-            server::Server::start(config, self.access()?, self.monitor.clone()).await
+            server::Server::start(
+                config,
+                self.access()?,
+                self.monitor.clone(),
+                self.control
+                    .clone()
+                    .map(|control| (control, self.dir.clone())),
+            )
+            .await
         }
         .await;
         let mut inner = self.lock();
@@ -218,7 +234,16 @@ impl Mobile {
     }
 
     pub fn approve_remembered(&self, confirmation: &str) -> Result<(), AccessError> {
-        self.access()?.approve_for(confirmation, true)
+        self.access()?.approve_for(confirmation, true, false)
+    }
+
+    /// Approve the matching phone and explicitly grant it chat control.
+    pub fn approve_with_control(&self, confirmation: &str) -> Result<(), AccessError> {
+        self.access()?.approve_for(confirmation, false, true)
+    }
+
+    pub fn set_control(&self, device: Uuid, control: bool) -> Result<(), AccessError> {
+        self.access()?.set_control(device, control)
     }
 
     pub fn revoke(&self, device: Uuid) -> Result<(), AccessError> {

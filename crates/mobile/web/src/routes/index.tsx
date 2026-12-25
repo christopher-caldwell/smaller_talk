@@ -6,5 +6,8 @@ export const Route = createFileRoute('/')({
     const chatId = new URLSearchParams(location.hash).get('chat')
     if (chatId) throw redirect({ to: '/chats/$chatId', params: { chatId }, search, replace: true })
   },
-  component: () => <Monitor />,
+  component: function DirectoryRoute() {
+    const { project } = Route.useSearch()
+    return <Monitor project={project} />
+  },
 })

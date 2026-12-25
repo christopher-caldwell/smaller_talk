@@ -106,7 +106,7 @@ impl Client {
         method: &str,
         path: &str,
         headers: &[(&str, &str)],
-        body: &str,
+        body: &[u8],
     ) -> Option<BufReader<TlsStream<TcpStream>>> {
         let tcp = TcpStream::connect(self.address).await.ok()?;
         let name = ServerName::try_from("localhost").unwrap();
@@ -136,8 +136,9 @@ impl Client {
         for (name, value) in headers.iter().filter(|(_, v)| !v.is_empty()) {
             request += &format!("{name}: {value}\r\n");
         }
-        request += &format!("Connection: close\r\n\r\n{body}");
+        request += "Connection: close\r\n\r\n";
         stream.write_all(request.as_bytes()).await.ok()?;
+        stream.write_all(body).await.ok()?;
         Some(BufReader::new(stream))
     }
 
@@ -147,6 +148,17 @@ impl Client {
         path: &str,
         headers: &[(&str, &str)],
         body: &str,
+    ) -> Reply {
+        self.request_bytes(method, path, headers, body.as_bytes())
+            .await
+    }
+
+    pub async fn request_bytes(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
     ) -> Reply {
         let mut stream = self.open(method, path, headers, body).await.unwrap();
         let (status, headers) = head(&mut stream).await.unwrap();
@@ -170,8 +182,9 @@ impl Client {
         self.request("GET", path, &[], "").await
     }
 
+    #[allow(dead_code)]
     pub async fn stream_cookie(&self) -> Option<String> {
-        let mut stream = self.open("GET", "/api/stream", &[], "").await.unwrap();
+        let mut stream = self.open("GET", "/api/stream", &[], b"").await.unwrap();
         let (status, headers) = head(&mut stream).await.unwrap();
         assert_eq!(status, 200);
         headers
@@ -181,7 +194,7 @@ impl Client {
     }
 
     pub async fn stream(&self, path: &str) -> Result<Events, u16> {
-        let mut stream = self.open("GET", path, &[], "").await.ok_or(0u16)?;
+        let mut stream = self.open("GET", path, &[], b"").await.ok_or(0u16)?;
         let (status, _) = head(&mut stream).await.ok_or(0u16)?;
         if status == 200 {
             Ok(Events(stream))

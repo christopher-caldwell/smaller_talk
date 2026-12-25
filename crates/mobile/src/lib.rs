@@ -1,6 +1,8 @@
-//! The opt-in, read-only HTTPS service for a paired phone. Off until [`Mobile::start`], and
-//! every route that returns chat content requires a device the Mac owner approved.
+//! The opt-in HTTPS service for a paired phone. Off until [`Mobile::start`], and every route
+//! that returns chat content requires a device the Mac owner approved. A device is read-only
+//! until the owner separately allows it to control chats.
 mod access;
+mod control;
 mod controller;
 mod markdown;
 mod routes;

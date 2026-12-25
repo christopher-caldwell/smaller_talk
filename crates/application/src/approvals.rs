@@ -37,7 +37,7 @@ struct Slot {
 pub struct AppApprovals {
     turns: Mutex<HashMap<Uuid, Slot>>,
     /// Cards that outlive their turn, each with what to do if the user approves.
-    offers: Mutex<HashMap<String, Approved>>,
+    offers: Mutex<HashMap<String, (Uuid, Approved)>>,
 }
 
 /// Detaches the turn when dropped; any question still open is then declined.
@@ -89,7 +89,7 @@ impl AppApprovals {
         self.offers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id.clone(), Box::pin(approved));
+            .insert(id.clone(), (chat, Box::pin(approved)));
         let _ = events.send(ExecutionEvent::Interaction(Interaction {
             id,
             title: title.into(),
@@ -130,17 +130,41 @@ impl AppApprovals {
             .contains_key(id)
     }
 
+    fn take_offer(&self, chat: Uuid, id: &str) -> Option<Approved> {
+        let mut offers = self
+            .offers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !offers.get(id).is_some_and(|(owner, _)| *owner == chat) {
+            return None;
+        }
+        offers.remove(id).map(|(_, approved)| approved)
+    }
+
+    /// Consume an offer only if it still belongs to this chat.
+    pub(crate) fn answer_offer(&self, chat: Uuid, response: &InteractionResponse) -> bool {
+        let Some(approved) = self.take_offer(chat, &response.id) else {
+            return false;
+        };
+        if response.approved {
+            tokio::spawn(approved);
+        }
+        if let Some(events) = self
+            .lock()
+            .get(&chat)
+            .and_then(|slot| slot.events.upgrade())
+        {
+            let _ = events.send(ExecutionEvent::InteractionResolved(response.id.clone()));
+        }
+        true
+    }
+
     /// Take the user's answer if it is to one of the app's own questions.
     pub fn answer(&self, chat: Uuid, response: &InteractionResponse) -> bool {
         if !response.id.starts_with(ID_PREFIX) {
             return false;
         }
-        let offer = self
-            .offers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&response.id);
-        if let Some(approved) = offer
+        if let Some(approved) = self.take_offer(chat, &response.id)
             && response.approved
         {
             tokio::spawn(approved);
@@ -278,7 +302,9 @@ mod tests {
         drop(attached);
         drop(events);
         assert!(approvals.answer(chat, &response(&cards[0], false)));
-        assert!(approvals.answer(chat, &response(&cards[1], true)));
+        assert!(!approvals.answer_offer(Uuid::new_v4(), &response(&cards[1], true)));
+        assert!(approvals.answer_offer(chat, &response(&cards[1], true)));
+        assert!(!approvals.answer_offer(chat, &response(&cards[1], true)));
         assert_eq!(done.recv().await, Some("approved"));
         assert!(done.try_recv().is_err());
     }

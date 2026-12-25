@@ -1678,6 +1678,29 @@ fn validate_selection(
     Ok(())
 }
 
+/// A new chat's title: the first words of its first message, or its first file's name.
+pub(crate) fn first_title(hint: Option<&str>, draft: &Draft) -> String {
+    let source = hint
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or(&draft.text);
+    if source.trim().is_empty() {
+        let name = draft
+            .attachments
+            .first()
+            .map_or("file", |f| f.name.as_str());
+        format!("Attachment: {name}")
+    } else {
+        source
+            .split_whitespace()
+            .take(80)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+    .chars()
+    .take(80)
+    .collect()
+}
+
 impl ChatService {
     pub fn new(queries: Arc<dyn ChatQueries>, writes: Arc<dyn ChatWrites>) -> Self {
         Self {
@@ -1754,6 +1777,14 @@ impl ChatService {
     }
 
     pub async fn start_chat(&self, input: StartChatInput) -> Result<Chat, StartChatError> {
+        self.start_chat_with_entry(input, Uuid::new_v4()).await
+    }
+
+    pub(crate) async fn start_chat_with_entry(
+        &self,
+        input: StartChatInput,
+        entry_id: Uuid,
+    ) -> Result<Chat, StartChatError> {
         if input.draft.text.trim().is_empty() && input.draft.attachments.is_empty() {
             return Err(StartChatError::EmptyMessage);
         }
@@ -1761,23 +1792,7 @@ impl ChatService {
             .setup_writes
             .as_ref()
             .ok_or(StartChatError::Unavailable)?;
-        let source = input
-            .title
-            .as_deref()
-            .filter(|title| !title.trim().is_empty())
-            .unwrap_or(&input.draft.text);
-        let title: String = if source.trim().is_empty() {
-            format!("Attachment: {}", input.draft.attachments[0].name)
-        } else {
-            source
-                .split_whitespace()
-                .take(80)
-                .collect::<Vec<_>>()
-                .join(" ")
-        }
-        .chars()
-        .take(80)
-        .collect();
+        let title = first_title(input.title.as_deref(), &input.draft);
         let created_at = Utc::now().trunc_subsecs(3);
         let chat = NewChat {
             id: input.chat_id,
@@ -1790,7 +1805,7 @@ impl ChatService {
                 chat,
                 input.preferences,
                 QueuedMessage {
-                    id: Uuid::new_v4(),
+                    id: entry_id,
                     chat_id: input.chat_id,
                     draft: input.draft,
                     state: "pending".into(),
@@ -1899,3 +1914,5 @@ mod schedules;
 pub use schedules::*;
 mod read_aloud;
 pub use read_aloud::*;
+mod remote;
+pub use remote::*;

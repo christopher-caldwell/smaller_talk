@@ -8,7 +8,7 @@ use hyper_util::{
     rt::{TokioIo, TokioTimer},
     service::TowerToHyperService,
 };
-use smaller_talk_application::MonitorService;
+use smaller_talk_application::{MonitorService, RemoteControl};
 use std::{
     collections::HashMap,
     io,
@@ -117,6 +117,7 @@ impl Server {
         config: Config,
         access: Arc<Access>,
         monitor: Arc<MonitorService>,
+        control: Option<(Arc<RemoteControl>, std::path::PathBuf)>,
     ) -> Result<Self, StartError> {
         let acceptor = tls(&config)?;
         let mask = netmask(config.address).ok_or(StartError::Address(config.address))?;
@@ -135,7 +136,14 @@ impl Server {
         };
         let url = format!("https://{authority}");
         let (shutdown, stopping) = watch::channel(false);
-        let router = routes::router(authority, access.clone(), monitor, stopping.clone());
+        let router = routes::router(
+            authority,
+            config.port,
+            access.clone(),
+            monitor,
+            stopping.clone(),
+            control,
+        );
         let lost = Arc::new(Mutex::new(None));
         let task = tokio::spawn(accept(Accept {
             listener,

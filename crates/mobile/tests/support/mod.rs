@@ -2,7 +2,10 @@
 use smaller_talk_application::*;
 use smaller_talk_database::*;
 use smaller_talk_domain::*;
-use smaller_talk_infrastructure::testing::{Agent, Run};
+use smaller_talk_infrastructure::{
+    LocalAttachments,
+    testing::{Agent, Run},
+};
 use smaller_talk_mobile::Mobile;
 use std::{
     net::IpAddr,
@@ -12,7 +15,27 @@ use std::{
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+/// Both providers report ready, so the scripted models are offered.
+pub struct Ready;
+
+#[async_trait::async_trait]
+impl ProviderControl for Ready {
+    fn configure(&self, _: Provider, _: PathBuf, _: bool) {}
+    async fn readiness(&self, _: Provider) -> ProviderReadiness {
+        ProviderReadiness::Ready
+    }
+    async fn refresh(&self, _: Provider) -> Result<ProviderCapabilities, ExecutionError> {
+        unreachable!()
+    }
+}
+
+/// The demo and each test binary read different parts.
+#[allow(dead_code)]
 pub struct Host {
+    pub workspace: Arc<WorkspaceService>,
+    pub settings: Arc<SettingsService>,
+    /// What the desktop would be told about changes made from a phone.
+    pub remote_events: mpsc::UnboundedReceiver<RemoteEvent>,
     pub db: Arc<SqliteChatStore>,
     pub queue: QueueCoordinator,
     pub runs: mpsc::UnboundedReceiver<Run>,
@@ -53,7 +76,11 @@ pub async fn host() -> Host {
 /// `setup` is a folder already holding `config.json`; otherwise a loopback one is made.
 pub async fn host_with(setup: Option<PathBuf>) -> Host {
     let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("chats.sqlite3");
+    let data = setup
+        .as_ref()
+        .map(|dir| dir.join("demo-data"))
+        .unwrap_or_else(|| temp.path().to_owned());
+    let path = data.join("chats.sqlite3");
     create_empty_database(&path).await.unwrap();
     migrate_existing(&path).await.unwrap();
     let db = Arc::new(SqliteChatStore::new(open_existing(&path).await.unwrap()));
@@ -66,7 +93,7 @@ pub async fn host_with(setup: Option<PathBuf>) -> Host {
             db.clone(),
             db.clone(),
             Arc::new(Agent(runs_tx)),
-            temp.path().into(),
+            data.clone(),
         )
         .with_workspace(db.clone(), db.clone())
         .with_accepted_input_writes(db.clone())
@@ -82,7 +109,7 @@ pub async fn host_with(setup: Option<PathBuf>) -> Host {
             db.clone(),
             db.clone(),
         )),
-        conversation,
+        conversation.clone(),
         output,
     );
     let live = Arc::new(LiveMonitor::new(Some(approvals.clone())));
@@ -103,9 +130,27 @@ pub async fn host_with(setup: Option<PathBuf>) -> Host {
             (dir, certificate)
         }
     };
-    let mobile = Arc::new(Mobile::new(dir, monitor.clone()));
+    let chats = ChatService::new(db.clone(), db.clone()).with_setup_writes(db.clone());
+    let workspace = Arc::new(WorkspaceService::new(db.clone(), db.clone()));
+    let settings = Arc::new(SettingsService::new(db.clone(), db.clone()));
+    let (remote, remote_events) = RemoteControl::new(RemotePorts {
+        chats: Arc::new(ChatService::new(db.clone(), db.clone()).with_setup_writes(db.clone())),
+        workspace: workspace.clone(),
+        conversation,
+        queue: queue.clone(),
+        queue_queries: db.clone(),
+        settings: settings.clone(),
+        providers: Arc::new(Ready),
+        attachments: Arc::new(LocalAttachments::new(data.join("attachments"))),
+        approvals: approvals.clone(),
+        live: live.clone(),
+    });
+    let mobile = Arc::new(Mobile::new(dir, monitor.clone()).with_control(remote));
     Host {
-        chats: ChatService::new(db.clone(), db.clone()),
+        workspace,
+        settings,
+        remote_events,
+        chats,
         db,
         queue,
         runs,

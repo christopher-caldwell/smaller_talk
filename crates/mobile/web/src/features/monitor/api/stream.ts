@@ -25,6 +25,7 @@ export const subscribe = (
     status('Reconnecting…')
     const paired = await client.fetchQuery({ ...session, staleTime: 0 }).catch(() => undefined)
     if (current !== generation || document.hidden) return
+    // A change of rights closes the stream; the fetched session already reflects it.
     if (paired === false) return setSession(client, false)
     timer = window.setTimeout(connect, retry)
     retry = Math.min(10000, retry * 2)

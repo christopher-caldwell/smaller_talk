@@ -7,7 +7,7 @@ export const Route = createFileRoute('/chats/$chatId')({
   },
   component: function ChatRoute() {
     const { chatId } = Route.useParams()
-    const { timing } = Route.useSearch()
-    return <Monitor key={chatId} chat={chatId} timing={timing} />
+    const { project, timing, message } = Route.useSearch()
+    return <Monitor key={chatId} chat={chatId} project={project} timing={timing} message={message} />
   },
 })

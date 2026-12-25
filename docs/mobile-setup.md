@@ -1,6 +1,6 @@
-# Read Smaller Talk on your iPhone
+# Use Smaller Talk on your iPhone
 
-Keep the Mac awake with Smaller Talk open. Use the same trusted Wi-Fi on both devices. A paired phone can read **all unarchived chats**, including sensitive messages. It cannot send messages, approve requests or stop work.
+Keep the Mac awake with Smaller Talk open. Use the same trusted Wi-Fi on both devices. A paired phone can read **all unarchived chats**, including sensitive messages. It cannot send messages, approve requests or stop work unless you choose **Allow chat control** beside it on the Mac. A phone with control can also start and delete chats, so allow only your own. **Make read-only** withdraws it.
 
 If **Mobile Access** is missing, you need a Mac build that includes it. Merging the code doesn’t update an installed app.
 
@@ -10,7 +10,7 @@ If **Mobile Access** is missing, you need a Mac build that includes it. Merging 
 
 ### 1. Send the certificate from your Mac
 
-1. In Smaller Talk, open **Settings → Mobile Access**. Turn on **Read chats on a paired phone**. Allow local connections if macOS asks.
+1. In Smaller Talk, open **Settings → Mobile Access**. Turn on **Use chats on a paired phone**. Allow local connections if macOS asks.
 2. Click **Show certificate**. In Finder, select **Smaller Talk.cer** and choose **Share → AirDrop**. Select your iPhone.
 3. Accept the file on your iPhone. Send only that file. Never send a key or the whole folder.
 
@@ -37,7 +37,7 @@ Trust applies across your iPhone. Only trust the certificate you just sent from 
 - **Asked to pair again?** Repeat step 3. Remembered access lasts 30 days and renews with use. **Approve** alone expires after 30 days. Switching browsers or clearing cookies also requires pairing again.
 - **Can’t connect?** Check the Mac is awake, the app is open and both devices are on the same Wi-Fi. Avoid guest Wi-Fi. After changing networks, turn Mobile Access off and back on at home.
 - **Pause access** by turning Mobile Access off. Pairings stay saved.
-- **Lost phone?** Choose **Remove** beside it on the Mac immediately. If unsure, remove all paired phones. This blocks future reads.
+- **Lost phone?** Choose **Remove** beside it on the Mac immediately. If unsure, remove all paired phones. This blocks future access.
 
 ## Remove the test setup
 

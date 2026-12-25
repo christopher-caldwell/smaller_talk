@@ -1,6 +1,9 @@
 //! One Server-Sent Events stream per visible screen. It starts with the current state and then
 //! sends what changed. A slow reader delays only itself: the next send is composed afresh.
-use crate::routes::{App, authorized, message_json, older_json};
+use crate::{
+    control::{self, Control},
+    routes::{App, authorized, message_json, older_json},
+};
 use axum::{
     extract::{Query, State},
     http::{HeaderMap, StatusCode},
@@ -10,7 +13,7 @@ use futures_util::Stream;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use smaller_talk_application::{LiveSegment, MonitorError};
-use std::{collections::HashMap, convert::Infallible, time::Duration};
+use std::{collections::HashMap, convert::Infallible, sync::Arc, time::Duration};
 use tokio::{
     sync::mpsc,
     time::{Instant, MissedTickBehavior},
@@ -67,6 +70,10 @@ pub(crate) async fn open(
         }
         *count += 1;
     }
+    let control = app
+        .control
+        .clone()
+        .filter(|_| app.access.has_control(device));
     let slot = Slot { app, device };
     // One event of room: nothing queues up behind a slow socket.
     let (output, events) = mpsc::channel(1);
@@ -75,6 +82,7 @@ pub(crate) async fn open(
             slot,
             output,
             chat: screen.chat,
+            control,
             sent: Sent::default(),
         };
         stream.run().await;
@@ -95,12 +103,15 @@ struct Sent {
     /// Message, generation and bytes of the live text sent.
     live: Option<(Uuid, u64, usize)>,
     pending: bool,
+    control: Option<Value>,
 }
 
 struct Writer {
     slot: Slot,
     output: mpsc::Sender<Event>,
     chat: Option<Uuid>,
+    /// Present for a device allowed to control chats when the stream opened.
+    control: Option<Arc<Control>>,
     sent: Sent,
 }
 
@@ -110,7 +121,11 @@ struct Closed;
 impl Writer {
     async fn send(&mut self, name: &str, data: &Value) -> Result<(), Closed> {
         let slot = &self.slot;
-        if !slot.app.access.is_valid(slot.device) {
+        // A change of control closes the stream, so the next one starts with the new rights.
+        if !slot.app.access.is_valid(slot.device)
+            || (self.control.is_some()
+                != (slot.app.control.is_some() && slot.app.access.has_control(slot.device)))
+        {
             return Err(Closed);
         }
         let event = Event::default().event(name).data(data.to_string());
@@ -194,12 +209,20 @@ impl Writer {
                             .map(|c| json!({
                                 "id": c.id, "title": c.title, "project": c.project,
                                 "status": c.status, "queued": c.queued, "attention": c.attention,
+                                "lastReply": c.last_reply,
                             }))
                             .collect::<Vec<_>>(),
                     });
                     if self.sent.list.as_ref() != Some(&list) {
                         update.insert("list".into(), list.clone());
                         self.sent.list = Some(list);
+                    }
+                    if let Some(control) = &self.control {
+                        let manage = control::manage_json(control).await.map_err(|_| Closed)?;
+                        if self.sent.control.as_ref() != Some(&manage) {
+                            update.insert("manage".into(), manage.clone());
+                            self.sent.control = Some(manage);
+                        }
                     }
                     None
                 }
@@ -210,11 +233,22 @@ impl Writer {
                     self.sent.pending = !detail.pending.is_empty();
                     let state = json!({
                         "title": detail.title, "status": detail.status, "queued": detail.queued,
-                        "paused": detail.paused, "pending": detail.pending,
+                        "paused": detail.paused, "pending": detail.pending, "lastReply": detail.last_reply,
+                        "project": detail.project,
                     });
                     if self.sent.state.as_ref() != Some(&state) {
                         update.insert("state".into(), state.clone());
                         self.sent.state = Some(state);
+                    }
+                    if let Some(control) = &self.control {
+                        let chat = control.remote.state(chat).await.map_err(|_| Closed)?;
+                        // A card answered after its turn leaves no commit behind.
+                        self.sent.pending |= !chat.cards.is_empty();
+                        let chat = control::chat_json(&chat);
+                        if self.sent.control.as_ref() != Some(&chat) {
+                            update.insert("control".into(), chat.clone());
+                            self.sent.control = Some(chat);
+                        }
                     }
                     let page = &detail.history;
                     // Nothing in common with what was sent: the reader must not splice.

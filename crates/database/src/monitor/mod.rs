@@ -33,6 +33,7 @@ impl SqliteChatStore {
                     project: row.project_id.as_deref().map(parse).transpose()?,
                     queued: row.queued.max(0) as u64,
                     paused: row.paused != 0,
+                    last_reply: row.last_reply.as_deref().map(parse).transpose()?,
                 })
             })
             .collect()

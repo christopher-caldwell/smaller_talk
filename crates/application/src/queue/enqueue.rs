@@ -20,7 +20,12 @@ pub enum EnqueueError {
 #[async_trait]
 pub trait QueueStore<U: UnitOfWork>: Send + Sync {
     async fn capacity(&self, uow: &mut U, chat: Uuid) -> Result<QueueCapacity, PersistenceError>;
-    async fn enqueue(&self, uow: &mut U, entry: &QueuedMessage) -> Result<(), PersistenceError>;
+    async fn enqueue(
+        &self,
+        uow: &mut U,
+        entry: &QueuedMessage,
+        clear_draft: bool,
+    ) -> Result<(), PersistenceError>;
 }
 
 pub struct EnqueueService<U: UnitOfWork> {
@@ -36,6 +41,14 @@ impl<U: UnitOfWork> EnqueueService<U> {
     }
 
     pub async fn enqueue(&self, entry: &QueuedMessage) -> Result<(), EnqueueError> {
+        self.enqueue_with_draft_policy(entry, true).await
+    }
+
+    pub(crate) async fn enqueue_with_draft_policy(
+        &self,
+        entry: &QueuedMessage,
+        clear_draft: bool,
+    ) -> Result<(), EnqueueError> {
         if entry.draft.text.trim().is_empty() && entry.draft.attachments.is_empty() {
             return Err(EnqueueError::EmptyMessage);
         }
@@ -46,7 +59,7 @@ impl<U: UnitOfWork> EnqueueService<U> {
                 limit: MAX_QUEUED_MESSAGES,
             });
         }
-        self.store.enqueue(&mut uow, entry).await?;
+        self.store.enqueue(&mut uow, entry, clear_draft).await?;
         uow.commit().await?;
         Ok(())
     }

@@ -198,6 +198,7 @@ impl QueueStore<SqliteUnitOfWork> for SqliteChatStore {
         &self,
         uow: &mut SqliteUnitOfWork,
         entry: &QueuedMessage,
+        clear_draft: bool,
     ) -> Result<(), PersistenceError> {
         let chat = entry.chat_id.to_string();
         let id = entry.id.to_string();
@@ -206,10 +207,12 @@ impl QueueStore<SqliteUnitOfWork> for SqliteChatStore {
             .execute(&mut *uow.transaction)
             .await
             .map_err(PersistenceError::new)?;
-        sqlx::query_file!("src/queue/sql/clear_draft.sql", chat, payload, payload)
-            .execute(&mut *uow.transaction)
-            .await
-            .map_err(PersistenceError::new)?;
+        if clear_draft {
+            sqlx::query_file!("src/queue/sql/clear_draft.sql", chat, payload, payload)
+                .execute(&mut *uow.transaction)
+                .await
+                .map_err(PersistenceError::new)?;
+        }
         Ok(())
     }
 }

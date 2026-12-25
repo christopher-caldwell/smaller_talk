@@ -38,6 +38,8 @@ pub enum AccessError {
     Full,
     #[error("No phone is waiting for approval.")]
     NothingPending,
+    #[error("That phone is no longer paired.")]
+    UnknownDevice,
 }
 
 /// Only a hash of the credential is kept.
@@ -49,6 +51,9 @@ pub struct Device {
     pub expires: u64,
     #[serde(default)]
     pub remembered: bool,
+    /// Allowed on the Mac, separately from pairing. Older pairings stay read-only.
+    #[serde(default)]
+    pub control: bool,
 }
 
 /// What a browser asking about its challenge is told.
@@ -65,6 +70,7 @@ struct Challenge {
     confirmation: String,
     approved: bool,
     remembered: bool,
+    control: bool,
 }
 
 struct Window {
@@ -221,19 +227,21 @@ impl Access {
             confirmation: confirmation.clone(),
             approved: false,
             remembered: false,
+            control: false,
         });
         Some((token, confirmation))
     }
 
     /// The Mac owner approves the browser showing the confirmation value.
     pub fn approve(&self, confirmation: &str) -> Result<(), AccessError> {
-        self.approve_for(confirmation, false)
+        self.approve_for(confirmation, false, false)
     }
 
     pub(crate) fn approve_for(
         &self,
         confirmation: &str,
         remembered: bool,
+        control: bool,
     ) -> Result<(), AccessError> {
         let mut state = self.lock();
         if state.devices.len() >= MAX_DEVICES {
@@ -247,6 +255,7 @@ impl Access {
             .ok_or(AccessError::NothingPending)?;
         challenge.approved = true;
         challenge.remembered = remembered;
+        challenge.control = control;
         Ok(())
     }
 
@@ -273,6 +282,7 @@ impl Access {
             created: now,
             expires: now + SESSION_SECONDS,
             remembered: pending.remembered,
+            control: pending.control,
         });
         self.save(&devices)?;
         state.devices = devices;
@@ -308,6 +318,34 @@ impl Access {
         self.save(&devices)?;
         state.devices = devices;
         Ok(true)
+    }
+
+    /// Grant or withdraw chat control for one paired device. Withdrawal applies at once.
+    pub fn set_control(&self, device: Uuid, control: bool) -> Result<(), AccessError> {
+        {
+            let mut state = self.lock();
+            let mut devices = state.devices.clone();
+            let found = devices
+                .iter_mut()
+                .find(|d| d.id == device)
+                .ok_or(AccessError::UnknownDevice)?;
+            found.control = control;
+            let saved = self.save(&devices);
+            // Never keep control that could not be saved as withdrawn.
+            if saved.is_ok() || !control {
+                state.devices = devices;
+            }
+            saved?;
+        }
+        self.changed();
+        Ok(())
+    }
+
+    pub fn has_control(&self, device: Uuid) -> bool {
+        self.lock()
+            .devices
+            .iter()
+            .any(|d| d.id == device && d.control)
     }
 
     /// Still paired and unexpired.
@@ -383,8 +421,8 @@ mod tests {
         let pair = |remember| {
             let code = access.open_pairing();
             let (challenge, shown) = access.use_code(PEER, &code).unwrap();
-            access.approve_for(&shown, remember).unwrap();
-            assert!(access.approve_for(&shown, !remember).is_err());
+            access.approve_for(&shown, remember, false).unwrap();
+            assert!(access.approve_for(&shown, !remember, false).is_err());
             let PairOutcome::Approved(token) = access.claim(&challenge).unwrap() else {
                 panic!()
             };

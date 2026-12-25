@@ -1,0 +1,107 @@
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { type FC, useState } from 'react'
+
+import { chatAction, models, sendMessage, startChat, type Submission } from '../api/control'
+import { type Choice, type Control, RequestError } from '../api/reader'
+import { type Draft, type NewChat, readDraft, useDraft } from '../hooks/drafts'
+import { Composer } from './composer'
+import { ModelPicker } from './model_picker'
+import { Queue } from './queue'
+
+type Props = {
+  chat: string
+  /** Set until the first message creates the chat on the Mac. */
+  unsent?: NewChat
+  onUnsent: (chat: NewChat) => void
+  onStarted: () => void
+  control?: Control
+}
+
+const withoutPending = (draft: Draft): Draft => ({ text: draft.text, files: draft.files })
+
+export const Dock: FC<Props> = ({ chat, unsent, onUnsent, onStarted, control }) => {
+  const [draft, change] = useDraft(chat)
+  const [picking, setPicking] = useState(false)
+  const catalog = useQuery(models)
+  const choice = unsent ? (unsent.choice ?? catalog.data?.default ?? null) : (control?.choice ?? null)
+
+  const send = useMutation({
+    mutationFn: (request: { body: Omit<Submission, 'operation'>; signature: string; operation: string }) => {
+      const submission = { ...request.body, operation: request.operation }
+      return unsent
+        ? startChat({ ...submission, chat, project: unsent.project, choice: choice! })
+        : sendMessage(chat, submission)
+    },
+    onSuccess: (_, { body }) => {
+      // Keep anything typed or attached after this was sent.
+      change((old) => ({
+        text: old.text.trim() === body.text ? '' : old.text,
+        files: old.files.filter(({ id }) => !body.attachments.includes(id)),
+      }))
+      if (unsent) onStarted()
+    },
+    onError: (error) => {
+      // A definite refusal saved nothing. Otherwise keep the identity for the retry.
+      const status = error instanceof RequestError ? error.status : 0
+      if (status >= 400 && status < 500 && status !== 429) change(withoutPending)
+    },
+  })
+  const submit = () => {
+    const current = readDraft(chat)
+    const body = { text: current.text.trim(), attachments: current.files.map(({ id }) => id) }
+    const signature = JSON.stringify(unsent ? [body, unsent.project, choice] : body)
+    const operation = current.pending?.signature === signature ? current.pending.operation : crypto.randomUUID()
+    change((old) => ({ ...old, pending: { operation, signature } }))
+    send.mutate({ body, signature, operation })
+  }
+
+  const stop = useMutation({
+    mutationFn: (attempt: string) => chatAction(chat, { action: 'stop', attempt }),
+  })
+  const save = useMutation({
+    mutationFn: (next: Choice) => chatAction(chat, { action: 'model', choice: next }),
+    onSuccess: () => setPicking(false),
+  })
+
+  const model = catalog.data?.providers
+    .find(({ provider }) => provider === choice?.provider)
+    ?.models.find(({ id }) => id === choice?.model)
+  const label = model?.label ?? (choice?.model || (choice?.provider === 'claude' ? 'Claude' : 'Model'))
+  const effort = [choice?.effort, choice?.plan ? 'Plan' : null].filter(Boolean).join(' · ') || 'Default'
+  const attempt = control?.attempt
+  const unconfirmed = send.error instanceof RequestError && send.error.status === 0
+
+  return (
+    <>
+      {control ? <Queue chat={chat} control={control} draft={draft} onEdit={change} /> : null}
+      <Composer
+        draft={draft}
+        onChange={change}
+        onSend={() => (choice || !unsent ? submit() : setPicking(true))}
+        onStop={attempt && !control.stopping ? () => stop.mutate(attempt) : undefined}
+        sending={send.isPending}
+        error={
+          unconfirmed
+            ? 'Not confirmed. Send again to check; it will not be sent twice.'
+            : (send.error?.message ?? stop.error?.message)
+        }
+        model={label}
+        effort={effort}
+        onModel={control?.busy ? undefined : () => setPicking(true)}
+      />
+      {picking ? (
+        <ModelPicker
+          choice={choice}
+          accessLabel={control?.permission}
+          error={save.error?.message}
+          onClose={() => setPicking(false)}
+          onSave={(next) => {
+            if (!unsent) return save.mutate(next)
+            onUnsent({ ...unsent, choice: next })
+            setPicking(false)
+          }}
+        />
+      ) : null}
+    </>
+  )
+}

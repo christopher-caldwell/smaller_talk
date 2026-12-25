@@ -42,6 +42,7 @@ pub struct ListedChat {
     pub project: Option<Uuid>,
     pub queued: u64,
     pub paused: bool,
+    pub last_reply: Option<Uuid>,
 }
 
 #[async_trait::async_trait]
@@ -101,6 +102,8 @@ struct LiveChat {
     blocking: Option<Interaction>,
     deferred: Option<Interaction>,
     offers: Vec<Interaction>,
+    /// The server-issued identity of each card. Provider request ids can recur.
+    tokens: HashMap<String, u64>,
 }
 
 impl LiveChat {
@@ -232,6 +235,10 @@ impl LiveMonitor {
                 chat_id,
                 interaction,
             } => self.change(*chat_id, |live| {
+                let token = self
+                    .generations
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                live.tokens.insert(interaction.id.clone(), token);
                 if !interaction.deferred {
                     live.blocking = Some(interaction.clone());
                 } else if AppApprovals::owns(&interaction.id) {
@@ -255,6 +262,35 @@ impl LiveMonitor {
             ConversationEvent::ReplyCompleted { chat_id, .. } => self.change(*chat_id, |_| {}),
             _ => {}
         }
+    }
+
+    /// The cards waiting in a chat, each with the identity a remote client answers by.
+    pub fn cards(&self, chat: Uuid) -> Vec<(u64, Interaction)> {
+        let live = self.capture(chat);
+        live.blocking
+            .iter()
+            .chain(&live.deferred)
+            .chain(&live.offers)
+            .filter_map(|card| Some((*live.tokens.get(&card.id)?, card.clone())))
+            .collect()
+    }
+
+    /// Claim a question that did not wait, so only one client answers it.
+    pub fn take_deferred(&self, chat: Uuid, id: &str) -> Option<Interaction> {
+        let mut taken = None;
+        self.change(chat, |live| {
+            if live.deferred.as_ref().is_some_and(|card| card.id == id) {
+                taken = live.deferred.take();
+            }
+        });
+        taken
+    }
+
+    /// Show the question again when its answer could not be queued.
+    pub fn restore_deferred(&self, chat: Uuid, card: Interaction) {
+        self.change(chat, |live| {
+            live.deferred.get_or_insert(card);
+        });
     }
 
     /// Close a question the user dismissed on the Mac.
@@ -454,6 +490,7 @@ pub struct ChatSummary {
     pub status: ChatStatus,
     pub queued: u64,
     pub attention: bool,
+    pub last_reply: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -479,6 +516,8 @@ pub struct ChatDetail {
     pub pending: Vec<PendingSummary>,
     pub history: HistoryPage,
     pub live: Option<LiveSegment>,
+    pub last_reply: Option<Uuid>,
+    pub project: Option<Uuid>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -561,6 +600,7 @@ impl MonitorService {
                         || live.deferred.is_some()
                         || live.offers.iter().any(|card| self.live.offer_open(card)),
                     status,
+                    last_reply: row.last_reply,
                 }
             })
             .collect();
@@ -617,6 +657,8 @@ impl MonitorService {
                 .collect(),
             history,
             live: live.segment,
+            last_reply: row.last_reply,
+            project: row.project,
         })
     }
 

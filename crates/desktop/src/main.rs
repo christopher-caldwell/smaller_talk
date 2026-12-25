@@ -413,20 +413,6 @@ fn main() -> anyhow::Result<()> {
     let live = Arc::new(LiveMonitor::new(Some(app_approvals.clone())));
     let (queue_events, forwarding) = live.clone().tap(queue_events);
     runtime.spawn(forwarding);
-    let mobile = Arc::new(smaller_talk_mobile::Mobile::new(
-        data_dir.join("mobile"),
-        Arc::new(MonitorService::new(
-            store.clone(),
-            store.clone(),
-            store.clone(),
-            Arc::new(SqliteChangeFeed::new(path.clone())),
-            live,
-        )),
-    ));
-    if app_settings.mobile_access_enabled {
-        // A failure is shown on the settings page.
-        let _ = runtime.block_on(mobile.start());
-    }
     let attachment_storage: Arc<dyn AttachmentStorage> = Arc::new(LocalAttachments::new(
         path.parent()
             .context("database has no parent")?
@@ -437,6 +423,36 @@ fn main() -> anyhow::Result<()> {
         attachment_storage
             .collect_unreferenced(runtime.block_on(workspace.attachment_references())?),
     )?;
+    // Phones the owner gives chat control act through the same services as this window.
+    let (remote, remote_events) = RemoteControl::new(RemotePorts {
+        chats: chats.clone(),
+        workspace: workspace.clone(),
+        conversation: conversation.clone(),
+        queue: queue.clone(),
+        queue_queries: store.clone(),
+        settings: settings.clone(),
+        providers: router.clone(),
+        attachments: attachment_storage.clone(),
+        approvals: app_approvals.clone(),
+        live: live.clone(),
+    });
+    let mobile = Arc::new(
+        smaller_talk_mobile::Mobile::new(
+            data_dir.join("mobile"),
+            Arc::new(MonitorService::new(
+                store.clone(),
+                store.clone(),
+                store.clone(),
+                Arc::new(SqliteChangeFeed::new(path.clone())),
+                live,
+            )),
+        )
+        .with_control(remote),
+    );
+    if app_settings.mobile_access_enabled {
+        // A failure is shown on the settings page.
+        let _ = runtime.block_on(mobile.start());
+    }
     let generator: Arc<dyn TextGenerator> =
         Arc::new(smaller_talk_infrastructure::CliTextGenerator::new(
             router.clone(),
@@ -574,9 +590,10 @@ fn main() -> anyhow::Result<()> {
                 cx,
             )
         });
-        view.update(cx, |view, _| {
+        view.update(cx, |view, cx| {
             view.enable_extension_management(extension_admin);
             view.enable_mobile(mobile.clone());
+            view.watch_remote(remote_events, cx);
         });
         if let Some(benchmark) = benchmark {
             view.update(cx, |view, cx| view.attach_benchmark(benchmark, cx));

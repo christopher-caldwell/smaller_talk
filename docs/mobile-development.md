@@ -87,7 +87,7 @@ Keep backups encrypted. Restoring an old device list can bring back revoked acce
 
 ## Certificate recovery
 
-**Address change only.** Managed setup uses the lowercased Mac local hostname plus `.local`, the IPv4 address of `en0`, and port 8443. Startup reuses the stored address. A missing address or changed netmask stops service. Turn the switch off and on to accept a new address on trusted Wi-Fi. A different Wi-Fi network can reuse the same address and mask. Turn access off before leaving a trusted LAN. Check local network permission, firewall, client isolation and local hostname resolution if the phone cannot connect. Do not substitute an IP address for the certificate’s DNS name.
+**Address change only.** Managed setup uses the lowercased Mac local hostname plus `.local`, the IPv4 address of the Mac’s Wi-Fi interface, and port 8443. Startup reuses the stored address. A missing address or changed netmask stops service. Turn the switch off and on to accept a new address on trusted Wi-Fi. A different Wi-Fi network can reuse the same address and mask. Turn access off before leaving a trusted LAN. Check local network permission, firewall, client isolation and local hostname resolution if the phone cannot connect. Do not substitute an IP address for the certificate’s DNS name.
 
 **Warning or unknown root.** Stop before pairing. Confirm the exact hostname, iPhone full trust setting and device clocks. Compare the SHA-256 fingerprint against the certificate details on the phone if available. If two profiles have the same name and you cannot distinguish them, remove the obsolete Smaller Talk test profiles you installed and send a fresh copy from the intended Mac. Never remove unrelated or organization-managed profiles.
 

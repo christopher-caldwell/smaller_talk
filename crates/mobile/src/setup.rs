@@ -7,13 +7,26 @@ fn read(program: &str, args: &[&str]) -> Result<String, StartError> {
         .args(args)
         .output()
         .map_err(|_| StartError::Network)?;
-    let value = String::from_utf8_lossy(&output.stdout)
-        .trim()
-        .to_lowercase();
+    let value = String::from_utf8_lossy(&output.stdout);
+    let value = value.trim();
     if !output.status.success() || value.is_empty() {
         return Err(StartError::Network);
     }
-    Ok(value)
+    Ok(value.to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn wifi_device() -> Option<String> {
+    // SAFETY: The shared client and its retained interface stay within this call.
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let client = objc2_core_wlan::CWWiFiClient::sharedWiFiClient();
+        Some(client.interface()?.interfaceName()?.to_string())
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn wifi_device() -> Option<String> {
+    None
 }
 
 /// Only an explicit enable may select a new network address.
@@ -22,8 +35,9 @@ pub(crate) fn enable(dir: &Path) -> Result<(), StartError> {
     if path.try_exists().map_err(|_| StartError::Config)? && !Config::load(dir)?.managed {
         return Ok(());
     }
-    let name = read("/usr/sbin/scutil", &["--get", "LocalHostName"])?;
-    let ip = read("/usr/sbin/ipconfig", &["getifaddr", "en0"])?
+    let name = read("/usr/sbin/scutil", &["--get", "LocalHostName"])?.to_lowercase();
+    let device = wifi_device().ok_or(StartError::Network)?;
+    let ip = read("/usr/sbin/ipconfig", &["getifaddr", &device])?
         .parse::<Ipv4Addr>()
         .map_err(|_| StartError::Network)?;
     configure(dir, &format!("{name}.local"), ip)
@@ -82,6 +96,7 @@ pub(crate) fn issue(dir: &Path, hostname: &str) -> Result<(), StartError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn reissuing_preserves_phone_trust_and_refuses_a_different_host() {
         let root = tempfile::tempdir().unwrap();

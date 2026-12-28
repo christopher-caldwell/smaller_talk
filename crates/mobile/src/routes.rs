@@ -275,17 +275,30 @@ fn failure(error: MonitorError) -> StatusCode {
 }
 
 pub(crate) fn message_json(message: &MessagePreview) -> Value {
-    let (role, key, body) = match message.role {
-        MessageRole::User => ("user", "text", message.text.clone()),
-        MessageRole::Assistant => ("assistant", "html", markdown::render(&message.text)),
+    saved_message_json(
+        message.id,
+        message.role,
+        message.created_at_ms,
+        &message.text,
+        message.truncated.then_some(PREVIEW_CHARS),
+    )
+}
+
+pub(crate) fn saved_message_json(
+    id: Uuid,
+    role: MessageRole,
+    at: i64,
+    text: &str,
+    more: Option<usize>,
+) -> Value {
+    let (role, html) = match role {
+        MessageRole::User => ("user", markdown::render_sent(text)),
+        MessageRole::Assistant => ("assistant", markdown::render(text)),
     };
-    let mut value = json!({
-        "id": message.id,
-        "role": role,
-        "at": message.created_at_ms,
-        "more": message.truncated.then_some(PREVIEW_CHARS),
-    });
-    value[key] = body.into();
+    let mut value = json!({"id": id, "role": role, "at": at, "more": more, "html": html});
+    if role == "user" {
+        value["text"] = text.into();
+    }
     value
 }
 
@@ -329,6 +342,8 @@ async fn history(
 #[derive(Deserialize)]
 struct Offset {
     offset: usize,
+    #[serde(default)]
+    markdown: bool,
 }
 
 async fn message(
@@ -347,5 +362,6 @@ async fn message(
         return Err(StatusCode::UNAUTHORIZED);
     }
     let next = more.then(|| from.offset + PREVIEW_CHARS);
-    Ok(Json(json!({"text": text, "more": next})))
+    let html = from.markdown.then(|| markdown::render_sent(&text));
+    Ok(Json(json!({"text": text, "more": next, "html": html})))
 }

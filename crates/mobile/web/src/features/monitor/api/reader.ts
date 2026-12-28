@@ -4,13 +4,15 @@ export type Chat = {
   id: string
   title: string
   project: string | null
+  parent?: string | null
+  updatedAt?: number
   status: string
   queued: number
   attention: boolean
   lastReply?: string | null
 }
 export type Overview = { projects: { id: string; name: string }[]; chats: Chat[] }
-export type Detail = Pick<Chat, 'title' | 'status' | 'queued' | 'lastReply'> & {
+export type Detail = Pick<Chat, 'title' | 'status' | 'queued' | 'lastReply' | 'updatedAt'> & {
   project?: string | null
   paused: string | null
   pending: { title: string; questions: { prompt: string; options: string[] }[] }[]
@@ -133,5 +135,7 @@ export const approval = (signal: AbortSignal) =>
   request<{ state: 'waiting' | 'approved' | 'gone' }>('/api/pair/status', { ...post({}), signal })
 export const historyPage = (chat: string, cursor: Cursor) =>
   request<Page>(`/api/chats/${chat}/history?at=${cursor.at}&id=${cursor.id}`)
-export const continuation = (chat: string, id: string, offset: number) =>
-  request<{ text: string; more: number | null }>(`/api/chats/${chat}/messages/${id}?offset=${offset}`)
+export const continuation = (chat: string, id: string, offset: number, markdown: boolean) =>
+  request<{ text: string; html?: string | null; more: number | null }>(
+    `/api/chats/${chat}/messages/${id}?offset=${offset}&markdown=${markdown}`,
+  )

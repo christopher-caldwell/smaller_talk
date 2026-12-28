@@ -208,6 +208,7 @@ impl Writer {
                         "chats": overview.chats.iter()
                             .map(|c| json!({
                                 "id": c.id, "title": c.title, "project": c.project,
+                                "parent": c.parent, "updatedAt": c.updated_at_ms,
                                 "status": c.status, "queued": c.queued, "attention": c.attention,
                                 "lastReply": c.last_reply,
                             }))
@@ -232,7 +233,7 @@ impl Writer {
                 Ok(detail) => {
                     self.sent.pending = !detail.pending.is_empty();
                     let state = json!({
-                        "title": detail.title, "status": detail.status, "queued": detail.queued,
+                        "title": detail.title, "status": detail.status, "queued": detail.queued, "updatedAt": detail.updated_at_ms,
                         "paused": detail.paused, "pending": detail.pending, "lastReply": detail.last_reply,
                         "project": detail.project,
                     });

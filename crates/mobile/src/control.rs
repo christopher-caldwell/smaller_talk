@@ -2,7 +2,7 @@
 //! call into [`RemoteControl`]. A read-only device never gets past [`allowed`].
 use crate::{
     markdown,
-    routes::{App, authorized},
+    routes::{App, authorized, saved_message_json},
 };
 use axum::{
     Json, Router,
@@ -20,7 +20,7 @@ use smaller_talk_application::{
     CardAnswer, ModelChoice, RemoteCard, RemoteChat, RemoteControl, RemoteError, StartRemoteChat,
     phone_permission_allowed,
 };
-use smaller_talk_domain::{Attachment, InteractionKind, MessageRole, PermissionMode, Provider};
+use smaller_talk_domain::{Attachment, InteractionKind, PermissionMode, Provider};
 use std::{
     collections::{BTreeMap, HashMap},
     path::PathBuf,
@@ -445,11 +445,19 @@ async fn manage(State(app): State<App>, headers: HeaderMap) -> Reply {
 #[derive(Deserialize)]
 struct Text {
     q: String,
+    #[serde(default)]
+    hidden: String,
 }
 
 async fn search(State(app): State<App>, headers: HeaderMap, Query(input): Query<Text>) -> Reply {
     let (control, _) = context(&app, &headers)?;
-    let hits = control.remote.search(&input.q).await?;
+    let hidden_projects = input
+        .hidden
+        .split_terminator(',')
+        .map(Uuid::parse_str)
+        .collect::<Result<_, _>>()
+        .map_err(|_| Problem(StatusCode::BAD_REQUEST, "Invalid project filter.".into()))?;
+    let hits = control.remote.search(&input.q, hidden_projects).await?;
     context(&app, &headers)?;
     Ok(Json(json!({"hits": hits.iter().map(|h| json!({
         "chat": h.chat_id, "title": h.title, "project": h.project,
@@ -461,24 +469,15 @@ async fn archived(State(app): State<App>, headers: HeaderMap, Path(chat): Path<U
     let (control, _) = context(&app, &headers)?;
     let (chat, messages) = control.remote.archived_history(chat).await?;
     context(&app, &headers)?;
+    let updated_at = messages
+        .last()
+        .map_or(chat.created_at, |message| message.created_at);
     Ok(Json(json!({
         "title": chat.title,
-        "messages": messages.iter().map(|m| {
-            let mut value = json!({
-                "id": m.id, "at": m.created_at.timestamp_millis(), "more": Value::Null,
-            });
-            match m.role {
-                MessageRole::User => {
-                    value["role"] = "user".into();
-                    value["text"] = m.body.clone().into();
-                }
-                MessageRole::Assistant => {
-                    value["role"] = "assistant".into();
-                    value["html"] = markdown::render(&m.body).into();
-                }
-            }
-            value
-        }).collect::<Vec<_>>(),
+        "updatedAt": updated_at.timestamp_millis(),
+        "messages": messages.iter().map(|message| saved_message_json(
+            message.id, message.role, message.created_at.timestamp_millis(), &message.body, None,
+        )).collect::<Vec<_>>(),
     })))
 }
 

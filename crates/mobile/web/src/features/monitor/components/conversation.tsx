@@ -2,7 +2,7 @@ import { Button, UnstyledButton } from '@mantine/core'
 import { useClipboard } from '@mantine/hooks'
 import { IconArrowDown, IconCheck, IconCopy, IconDeviceLaptop, IconFile } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type FC, memo, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type FC, memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { chatFiles, fileUrl } from '../api/control'
 import {
@@ -16,36 +16,50 @@ import {
   type Segment,
   setSession,
 } from '../api/reader'
+import { useMessageWindow } from '../hooks/message_window'
 import { Request } from './request'
 
-type MessageProps = { chat: string; message: Message; files?: FileRef[]; found: boolean }
-const Reply = memo(function Reply({ chat, message, files, found }: MessageProps) {
+type MessageProps = { chat: string; message: Message; files?: FileRef[]; found: boolean; placeholderHeight?: number }
+const Reply = memo(function Reply({ chat, message, files, found, placeholderHeight }: MessageProps) {
   const client = useQueryClient()
   const [rest, setRest] = useState('')
+  const [restHtml, setRestHtml] = useState('')
   const [offset, setOffset] = useState(message.more)
   const body = useRef<HTMLDivElement>(null)
   const clipboard = useClipboard()
+  const assistant = message.role === 'assistant'
   const more = useMutation({
-    mutationFn: (offset: number) => continuation(chat, message.id, offset),
+    mutationFn: (offset: number) => continuation(chat, message.id, offset, !assistant),
     onSuccess: (part) => {
-      setRest((text) => text + part.text)
+      if (part.html != null) setRestHtml((html) => html + part.html)
+      else setRest((text) => text + part.text)
       setOffset(part.more)
     },
     onError: (error) => {
       if ((error as { status?: number }).status === 401) setSession(client, false)
     },
   })
-  const assistant = message.role === 'assistant'
-  // Only the Mac's sanitized Markdown renderer supplies HTML. User and live text stay plain.
-  const html = message.html?.replaceAll('<a href=', '<a target="_blank" rel="noopener noreferrer" href=') ?? ''
+  if (placeholderHeight !== undefined && !found) {
+    return (
+      <li className={message.role} data-id={message.id} style={{ blockSize: placeholderHeight }} aria-hidden="true" />
+    )
+  }
+  // Saved messages use the Mac's sanitized HTML. Streaming text stays plain until saved.
+  const markup = ((message.html ?? '') + restHtml).replaceAll(
+    '<a href=',
+    '<a target="_blank" rel="noopener noreferrer" href=',
+  )
   return (
     <li className={found ? `${message.role} found` : message.role} data-id={message.id}>
       <p className="screen-reader-only">{assistant ? 'Reply' : 'You'}</p>
-      {assistant ? (
-        <div ref={body} className="body" dangerouslySetInnerHTML={{ __html: html }} />
+      {message.html !== undefined ? (
+        <div ref={body} className="body" dangerouslySetInnerHTML={{ __html: markup }} />
       ) : (
-        <div className="body">{message.text}</div>
+        <div className="body body-plain">{message.text}</div>
       )}
+      {message.html === undefined && restHtml ? (
+        <div className="body" dangerouslySetInnerHTML={{ __html: markup }} />
+      ) : null}
       {rest ? <p className="rest">{rest}</p> : null}
       {files?.length ? (
         <ul className="message-files" aria-label="Attached files">
@@ -89,6 +103,37 @@ const Reply = memo(function Reply({ chat, message, files, found }: MessageProps)
   )
 })
 
+type MessageListProps = {
+  chat: string
+  messages: Message[]
+  files?: (FileRef & { message: string })[]
+  target?: string
+  heights: Map<string, number>
+}
+
+const MessageList = memo(function MessageList({ chat, messages, files, target, heights }: MessageListProps) {
+  const filesByMessage = new Map<string, FileRef[]>()
+  for (const file of files ?? []) {
+    const group = filesByMessage.get(file.message) ?? []
+    group.push(file)
+    filesByMessage.set(file.message, group)
+  }
+  return (
+    <ol id="messages" role="list" aria-label="Messages">
+      {messages.map((message) => (
+        <Reply
+          key={message.id}
+          chat={chat}
+          message={message}
+          found={message.id === target}
+          files={filesByMessage.get(message.id)}
+          placeholderHeight={heights.get(message.id)}
+        />
+      ))}
+    </ol>
+  )
+})
+
 type Props = {
   chat: string
   detail: Detail
@@ -115,8 +160,11 @@ export const Conversation: FC<Props> = (props) => {
   const follow = useRef(!target)
   const jumped = useRef(false)
   const [canJump, setCanJump] = useState(false)
-  const seen = new Set(history.messages.map(({ id }) => id))
-  const messages = [...previous.filter(({ id }) => !seen.has(id)), ...history.messages]
+  const messages = useMemo(() => {
+    const seen = new Set(history.messages.map(({ id }) => id))
+    return [...previous.filter(({ id }) => !seen.has(id)), ...history.messages]
+  }, [previous, history.messages])
+  const heights = useMessageWindow(viewport, messages)
   const newest = messages.at(-1)?.id
   const files = useQuery({
     queryKey: ['files', chat, newest],
@@ -206,17 +254,7 @@ export const Conversation: FC<Props> = (props) => {
           ) : null}
           {isEmpty ? <p className="empty-chat">No messages yet.</p> : null}
           {messages.length ? (
-            <ol id="messages" role="list" aria-label="Messages">
-              {messages.map((message) => (
-                <Reply
-                  key={message.id}
-                  chat={chat}
-                  message={message}
-                  found={message.id === target}
-                  files={files.data?.files.filter((file) => file.message === message.id)}
-                />
-              ))}
-            </ol>
+            <MessageList chat={chat} messages={messages} files={files.data?.files} target={target} heights={heights} />
           ) : null}
           {live ? (
             <article id="live" className="assistant">

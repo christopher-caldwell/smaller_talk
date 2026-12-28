@@ -20,7 +20,8 @@ type Props = {
 const withoutPending = (draft: Draft): Draft => ({ text: draft.text, files: draft.files })
 
 export const Dock: FC<Props> = ({ chat, unsent, onUnsent, onStarted, control }) => {
-  const [draft, change] = useDraft(chat)
+  const { draft, hasText, change, changeText } = useDraft(chat)
+  const hasDraft = hasText || draft.files.length > 0
   const [picking, setPicking] = useState(false)
   const catalog = useQuery(models)
   const choice = unsent ? (unsent.choice ?? catalog.data?.default ?? null) : (control?.choice ?? null)
@@ -73,10 +74,12 @@ export const Dock: FC<Props> = ({ chat, unsent, onUnsent, onStarted, control }) 
 
   return (
     <>
-      {control ? <Queue chat={chat} control={control} draft={draft} onEdit={change} /> : null}
+      {control ? <Queue chat={chat} control={control} hasDraft={hasDraft} onEdit={change} /> : null}
       <Composer
         draft={draft}
+        hasContent={hasDraft}
         onChange={change}
+        onTextChange={changeText}
         onSend={() => (choice || !unsent ? submit() : setPicking(true))}
         onStop={attempt && !control.stopping ? () => stop.mutate(attempt) : undefined}
         sending={send.isPending}

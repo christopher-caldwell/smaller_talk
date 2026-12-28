@@ -50,9 +50,13 @@ export type Hit = {
   message: string | null
   excerpt: string
 }
-export const search = (text: string) => request<{ hits: Hit[] }>(`/api/control/search?q=${encodeURIComponent(text)}`)
+export const search = (text: string, hiddenProjects: string[]) => {
+  const query = new URLSearchParams({ q: text })
+  if (hiddenProjects.length) query.set('hidden', hiddenProjects.join(','))
+  return request<{ hits: Hit[] }>(`/api/control/search?${query}`)
+}
 export const archivedChat = (chat: string) =>
-  request<{ title: string; messages: Message[] }>(`/api/control/archived/${chat}`)
+  request<{ title: string; updatedAt?: number; messages: Message[] }>(`/api/control/archived/${chat}`)
 export const chatFiles = (chat: string) =>
   request<{ files: (FileRef & { message: string })[] }>(`/api/control/chats/${chat}/attachments`)
 export const fileUrl = (chat: string, file: string) =>

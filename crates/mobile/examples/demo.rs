@@ -23,7 +23,7 @@ const HELP: &str = "Commands:
   off | on       stop or start listening
   quit
 Words in a message you send from the phone choose the scripted reply:
-  question, permission, plan (in Plan mode), slow, fail. Anything else gets a short answer.";
+  question, permission, link, plan (in Plan mode), slow, fail. Anything else gets a short answer.";
 
 const REPLY: &str = "1. The function sorts the ranges, then walks them once.\n\n\
     ```rust\nif start <= *last_end { *last_end = (*last_end).max(end); }\n```\n\n\
@@ -56,6 +56,16 @@ async fn script(mut run: Run) -> Option<()> {
             allow_label: "Allow".into(),
             linked_chat: None,
         }))
+    } else if prompt.contains("link") {
+        Some(InteractionKind::OpenLink(
+            LinkRequest::new(
+                "Demo".into(),
+                "Open a browser step.".into(),
+                "https://example.invalid/",
+                None,
+            )
+            .ok()?,
+        ))
     } else if prompt.contains("plan") && run.request.settings.plan_mode {
         Some(InteractionKind::LeavePlan {
             detail: "## Plan\n\n1. Read the files.\n2. Change one thing.".into(),

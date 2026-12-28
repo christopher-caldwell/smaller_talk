@@ -40,6 +40,8 @@ pub struct ListedChat {
     pub id: Uuid,
     pub title: String,
     pub project: Option<Uuid>,
+    pub parent: Option<Uuid>,
+    pub updated_at_ms: i64,
     pub queued: u64,
     pub paused: bool,
     pub last_reply: Option<Uuid>,
@@ -47,7 +49,7 @@ pub struct ListedChat {
 
 #[async_trait::async_trait]
 pub trait MonitorQueries: Send + Sync {
-    /// Unarchived chats, newest first.
+    /// Unarchived chats ordered by most recent message, or creation for an empty chat.
     async fn listed_chats(&self, limit: usize) -> Result<Vec<ListedChat>, PersistenceError>;
     /// The chat's row, or `None` when it is deleted or archived.
     async fn listed_chat(&self, chat: Uuid) -> Result<Option<ListedChat>, PersistenceError>;
@@ -490,6 +492,8 @@ pub struct ChatSummary {
     pub id: Uuid,
     pub title: String,
     pub project: Option<Uuid>,
+    pub parent: Option<Uuid>,
+    pub updated_at_ms: i64,
     pub status: ChatStatus,
     pub queued: u64,
     pub attention: bool,
@@ -513,6 +517,7 @@ pub struct HistoryPage {
 pub struct ChatDetail {
     pub id: Uuid,
     pub title: String,
+    pub updated_at_ms: i64,
     pub status: ChatStatus,
     pub queued: u64,
     pub paused: Option<String>,
@@ -597,6 +602,8 @@ impl MonitorService {
                     id: row.id,
                     title: title(&row.title),
                     project: row.project,
+                    parent: row.parent,
+                    updated_at_ms: row.updated_at_ms,
                     queued: row.queued,
                     attention: row.paused
                         || live.blocking.is_some()
@@ -648,6 +655,7 @@ impl MonitorService {
         Ok(ChatDetail {
             id: chat,
             title: title(&row.title),
+            updated_at_ms: row.updated_at_ms,
             status,
             queued: row.queued,
             paused: queue.paused.as_deref().map(pause_reason),

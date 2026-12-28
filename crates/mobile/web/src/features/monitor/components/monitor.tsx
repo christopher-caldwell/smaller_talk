@@ -1,4 +1,5 @@
 import { UnstyledButton } from '@mantine/core'
+import { useClipboard, useLocalStorage } from '@mantine/hooks'
 import { IconChevronLeft, IconFolder, IconPlus } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useLocation, useRouter } from '@tanstack/react-router'
@@ -14,6 +15,7 @@ import { describeChatStatus } from './chat_status'
 import { ChatMenu, Confirm, NameEditor, ProjectMenu } from './controls'
 import { Conversation } from './conversation'
 import { Dock } from './dock'
+import { LastUpdated } from './last_updated'
 import { ProjectPicker } from './project_picker'
 
 const emptyHistory: Page = { messages: [], older: null }
@@ -27,6 +29,12 @@ export const Monitor: FC<Props> = ({ chat, project, timing, message }) => {
   const client = useQueryClient()
   const [editor, setEditor] = useState<Editor>()
   const [newChat, setNewChat] = useState(readNewChat)
+  const chatIdClipboard = useClipboard()
+  const [pinnedChats, setPinnedChats] = useLocalStorage<string[]>({
+    key: 'smaller-talk:pinned-chats',
+    defaultValue: [],
+    getInitialValueInEffect: false,
+  })
   const reader = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const element = reader.current
@@ -76,15 +84,19 @@ export const Monitor: FC<Props> = ({ chat, project, timing, message }) => {
     detail = blank('New chat')
     history = emptyHistory
   } else if (archived) {
-    detail = past.data ? blank(past.data.title) : undefined
+    detail = past.data ? { ...blank(past.data.title), updatedAt: past.data.updatedAt } : undefined
     history = past.data ? { messages: past.data.messages, older: null } : undefined
   }
   const lastReply = detail?.lastReply
+  const savedChat = chat && detail && !unsent ? chat : undefined
   useEffect(() => {
     if (chat && lastReply !== undefined && !document.hidden) markReplyRead(chat, lastReply)
   }, [chat, lastReply])
 
   const description = detail && (detail.status !== 'idle' || detail.queued > 0) ? describeChatStatus(detail) : ''
+  let chatStatus = unsent || archived ? (past.error?.message ?? '') : status || description
+  if (chatIdClipboard.copied) chatStatus = 'Chat ID copied'
+  if (chatIdClipboard.error) chatStatus = 'Couldn’t copy chat ID'
   const namedProject = projects.find(({ id }) => id === project)
   const projectName = project === 'other' ? 'Other chats' : namedProject?.name
   const chatProject = unsent ? unsent.project : (screen.control?.project ?? detail?.project ?? null)
@@ -154,13 +166,18 @@ export const Monitor: FC<Props> = ({ chat, project, timing, message }) => {
           ) : null}
           <div className="reader-heading">
             <h1 id="title">{title}</h1>
+            {chat && detail?.updatedAt !== undefined ? (
+              <p className="chat-updated">
+                <LastUpdated at={detail.updatedAt} />
+              </p>
+            ) : null}
             <p id="status" role="status">
               {unsent ? (projects.find(({ id }) => id === unsent.project)?.name ?? '') : ''}
-              {unsent || archived ? (past.error?.message ?? '') : status || description}
+              {chatStatus}
               {!editor && error ? error : ''}
             </p>
           </div>
-          {control ? (
+          {control || savedChat ? (
             <div className="preview-header-actions">
               {unsent ? (
                 <UnstyledButton
@@ -171,18 +188,35 @@ export const Monitor: FC<Props> = ({ chat, project, timing, message }) => {
                   <IconFolder size={21} aria-hidden="true" />
                 </UnstyledButton>
               ) : null}
-              {chat && detail && !unsent ? (
+              {savedChat ? (
                 <ChatMenu
                   archived={archived}
                   hasProject={!!chatProject}
-                  onRename={() => open('rename-chat')}
-                  onMove={() => open('move-chat')}
-                  onDelete={() => open('delete-chat')}
-                  onArchive={() =>
-                    act.mutate(async () => {
-                      await chatAction(chat, { action: 'archive', archived: !archived })
-                      await goHome(archived ? undefined : project)
-                    })
+                  pinned={pinnedChats.includes(savedChat)}
+                  onCopyId={() => chatIdClipboard.copy(savedChat)}
+                  onTogglePin={
+                    archived
+                      ? undefined
+                      : () =>
+                          setPinnedChats((current) =>
+                            current.includes(savedChat)
+                              ? current.filter((id) => id !== savedChat)
+                              : [savedChat, ...current],
+                          )
+                  }
+                  actions={
+                    control
+                      ? {
+                          onRename: () => open('rename-chat'),
+                          onMove: () => open('move-chat'),
+                          onDelete: () => open('delete-chat'),
+                          onArchive: () =>
+                            act.mutate(async () => {
+                              await chatAction(savedChat, { action: 'archive', archived: !archived })
+                              await goHome(archived ? undefined : project)
+                            }),
+                        }
+                      : undefined
                   }
                 />
               ) : null}
@@ -230,6 +264,7 @@ export const Monitor: FC<Props> = ({ chat, project, timing, message }) => {
           projects={projects}
           project={project}
           control={control}
+          pinnedChats={pinnedChats}
           archived={screen.manage?.archived}
           onNewProject={control ? () => open('new-project') : undefined}
         />

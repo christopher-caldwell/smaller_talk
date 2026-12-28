@@ -1,14 +1,17 @@
 import '@mantine/core/styles/Popover.css'
 import '@mantine/core/styles/Menu.css'
 
-import { Button, Menu, TextInput, type TextInputProps, UnstyledButton } from '@mantine/core'
+import { Button, Menu, type MenuProps, TextInput, type TextInputProps, UnstyledButton } from '@mantine/core'
 import {
   IconArchive,
   IconArrowBackUp,
   IconChevronRight,
+  IconCopy,
   IconDots,
   IconFolder,
   IconPencil,
+  IconPin,
+  IconPinnedOff,
   IconTrash,
 } from '@tabler/icons-react'
 import { type FC, type ReactNode, useState } from 'react'
@@ -17,71 +20,98 @@ import { Sheet, SheetOption } from './sheet'
 
 const menu = { dropdown: 'preview-chat-menu', item: 'preview-chat-action', divider: 'preview-menu-divider' }
 
+type ActionMenuProps = {
+  label: string
+  icon: ReactNode
+  children: ReactNode
+  position?: MenuProps['position']
+  disabled?: boolean
+}
+
+export const ActionMenu: FC<ActionMenuProps> = ({ label, icon, children, position = 'bottom-end', disabled }) => (
+  <Menu position={position} offset={6} width={230} radius={18} zIndex={100} classNames={menu}>
+    <Menu.Target>
+      <UnstyledButton className="preview-icon-button" aria-label={label} disabled={disabled}>
+        {icon}
+      </UnstyledButton>
+    </Menu.Target>
+    <Menu.Dropdown>{children}</Menu.Dropdown>
+  </Menu>
+)
+
 type ChatMenuProps = {
   archived: boolean
   hasProject: boolean
-  onRename: () => void
-  onMove: () => void
-  onArchive: () => void
-  onDelete: () => void
+  pinned: boolean
+  onCopyId: () => void
+  onTogglePin?: () => void
+  actions?: {
+    onRename: () => void
+    onMove: () => void
+    onArchive: () => void
+    onDelete: () => void
+  }
 }
 
-export const ChatMenu: FC<ChatMenuProps> = ({ archived, hasProject, onRename, onMove, onArchive, onDelete }) => {
+export const ChatMenu: FC<ChatMenuProps> = ({ archived, hasProject, pinned, onCopyId, onTogglePin, actions }) => {
   const ArchiveIcon = archived ? IconArrowBackUp : IconArchive
+  const PinIcon = pinned ? IconPinnedOff : IconPin
   return (
-    <Menu position="bottom-end" offset={6} width={230} radius={18} zIndex={100} classNames={menu}>
-      <Menu.Target>
-        <UnstyledButton className="preview-icon-button" aria-label="Chat actions">
-          <IconDots size={22} aria-hidden="true" />
-        </UnstyledButton>
-      </Menu.Target>
-      <Menu.Dropdown>
-        {archived ? null : (
-          <>
-            <Menu.Item leftSection={<IconPencil size={18} aria-hidden="true" />} onClick={onRename}>
-              Rename chat
-            </Menu.Item>
-            <Menu.Item
-              leftSection={<IconFolder size={18} aria-hidden="true" />}
-              rightSection={<IconChevronRight size={16} aria-hidden="true" />}
-              onClick={onMove}
-            >
-              {hasProject ? 'Move to project' : 'Add to project'}
-            </Menu.Item>
-            <Menu.Divider />
-          </>
-        )}
-        <Menu.Item
-          data-destructive={archived ? undefined : true}
-          leftSection={<ArchiveIcon size={18} aria-hidden="true" />}
-          onClick={onArchive}
-        >
-          {archived ? 'Restore chat' : 'Archive chat'}
+    <ActionMenu label="Chat actions" icon={<IconDots size={22} aria-hidden="true" />}>
+      {onTogglePin ? (
+        <Menu.Item leftSection={<PinIcon size={18} aria-hidden="true" />} onClick={onTogglePin}>
+          {pinned ? 'Unpin chat' : 'Pin chat'}
         </Menu.Item>
-        <Menu.Item data-destructive leftSection={<IconTrash size={18} aria-hidden="true" />} onClick={onDelete}>
-          Delete chat
-        </Menu.Item>
-      </Menu.Dropdown>
-    </Menu>
+      ) : null}
+      <Menu.Item leftSection={<IconCopy size={18} aria-hidden="true" />} onClick={onCopyId}>
+        Copy chat ID
+      </Menu.Item>
+      {actions && !archived ? (
+        <>
+          <Menu.Item leftSection={<IconPencil size={18} aria-hidden="true" />} onClick={actions.onRename}>
+            Rename chat
+          </Menu.Item>
+          <Menu.Item
+            leftSection={<IconFolder size={18} aria-hidden="true" />}
+            rightSection={<IconChevronRight size={16} aria-hidden="true" />}
+            onClick={actions.onMove}
+          >
+            {hasProject ? 'Move to project' : 'Add to project'}
+          </Menu.Item>
+          <Menu.Divider />
+        </>
+      ) : null}
+      {actions ? (
+        <>
+          <Menu.Item
+            data-destructive={archived ? undefined : true}
+            leftSection={<ArchiveIcon size={18} aria-hidden="true" />}
+            onClick={actions.onArchive}
+          >
+            {archived ? 'Restore chat' : 'Archive chat'}
+          </Menu.Item>
+          <Menu.Item
+            data-destructive
+            leftSection={<IconTrash size={18} aria-hidden="true" />}
+            onClick={actions.onDelete}
+          >
+            Delete chat
+          </Menu.Item>
+        </>
+      ) : null}
+    </ActionMenu>
   )
 }
 
 export const ProjectMenu: FC<{ onRename: () => void; onRemove: () => void }> = ({ onRename, onRemove }) => (
-  <Menu position="bottom-end" offset={6} width={230} radius={18} zIndex={100} classNames={menu}>
-    <Menu.Target>
-      <UnstyledButton className="preview-icon-button" aria-label="Project actions">
-        <IconDots size={22} aria-hidden="true" />
-      </UnstyledButton>
-    </Menu.Target>
-    <Menu.Dropdown>
-      <Menu.Item leftSection={<IconPencil size={18} aria-hidden="true" />} onClick={onRename}>
-        Rename project
-      </Menu.Item>
-      <Menu.Item data-destructive leftSection={<IconTrash size={18} aria-hidden="true" />} onClick={onRemove}>
-        Remove project
-      </Menu.Item>
-    </Menu.Dropdown>
-  </Menu>
+  <ActionMenu label="Project actions" icon={<IconDots size={22} aria-hidden="true" />}>
+    <Menu.Item leftSection={<IconPencil size={18} aria-hidden="true" />} onClick={onRename}>
+      Rename project
+    </Menu.Item>
+    <Menu.Item data-destructive leftSection={<IconTrash size={18} aria-hidden="true" />} onClick={onRemove}>
+      Remove project
+    </Menu.Item>
+  </ActionMenu>
 )
 
 type NameProps = {

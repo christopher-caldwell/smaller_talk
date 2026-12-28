@@ -189,6 +189,9 @@ impl LiveMonitor {
                     live.blocking = None;
                     live.activity = Some(Activity::Working);
                 }
+                if live.deferred.as_ref().is_some_and(|card| card.id == *id) {
+                    live.deferred = None;
+                }
             }),
             QueueEvent::Finished(chat, _) => self.change(*chat, |live| {
                 live.running = false;

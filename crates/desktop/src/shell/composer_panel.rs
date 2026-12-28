@@ -87,11 +87,13 @@ impl ChatsView {
                     .map(effort_label)
                     .unwrap_or_else(|| "Default".into())
             });
-        let queued_action = working
-            || self
-                .queues
-                .get(&id)
-                .is_some_and(|q| q.paused.is_some() || !q.entries.is_empty());
+        let answering = state.pending.as_ref().is_some_and(|p| p.request.deferred);
+        let queued_action = !answering
+            && (working
+                || self
+                    .queues
+                    .get(&id)
+                    .is_some_and(|q| q.paused.is_some() || !q.entries.is_empty()));
         let provider_enabled = self.app_settings.provider(settings.provider).enabled;
         let provider_ready = matches!(
             self.provider_status.get(&settings.provider),

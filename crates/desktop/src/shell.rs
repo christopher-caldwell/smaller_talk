@@ -317,7 +317,7 @@ impl PendingInteraction {
     }
 }
 
-/// Close a deferred question card; its answer, if any, was sent as an ordinary message.
+/// Close a deferred question card when the conversation moves on.
 fn dismiss_deferred(state: &mut ChatViewState) {
     if state.pending.as_ref().is_some_and(|p| p.request.deferred) {
         state.pending = None;
@@ -372,7 +372,12 @@ pub(crate) enum Popup {
 enum Persist {
     EditQueue(Uuid, Uuid),
     ProjectInstructions(Uuid, CustomInstructions),
-    Enqueue(Uuid, Draft),
+    Enqueue {
+        id: Uuid,
+        draft: Draft,
+        question: Option<String>,
+        from_composer: bool,
+    },
     Respond(Uuid, InteractionResponse),
     Draft(Uuid, Draft),
     Session(Box<SessionState>),
@@ -427,6 +432,7 @@ enum UiEvent {
     /// Where an agent-written message came from.
     Origin(MessageOrigin),
     Enqueued(Uuid, Draft, Result<(), String>),
+    AnswerSaved(Uuid, Result<(), String>),
     Loaded(Uuid, Result<Box<LoadedChat>, String>),
     Metadata(Vec<(Uuid, ChatPreferences)>),
     Previews(Vec<(Uuid, String)>),
@@ -607,16 +613,30 @@ impl ChatsView {
                                 response,
                             })
                         }
-                        Persist::Enqueue(id, draft) => {
+                        Persist::Enqueue {
+                            id,
+                            draft,
+                            question,
+                            from_composer,
+                        } => {
                             let result = storage
                                 .queue
-                                .enqueue(EnqueueInput {
-                                    chat_id: id,
-                                    draft: draft.clone(),
-                                })
+                                .enqueue_user(
+                                    EnqueueInput {
+                                        chat_id: id,
+                                        draft: draft.clone(),
+                                    },
+                                    Uuid::new_v4(),
+                                    from_composer,
+                                    question,
+                                )
                                 .await
                                 .map_err(|error| error.to_string());
-                            let _ = notices.send(UiEvent::Enqueued(id, draft, result));
+                            let _ = notices.send(if from_composer {
+                                UiEvent::Enqueued(id, draft, result)
+                            } else {
+                                UiEvent::AnswerSaved(id, result)
+                            });
                         }
                         Persist::Draft(id, draft) => storage
                             .workspace
@@ -1428,6 +1448,14 @@ impl ChatsView {
                 }
                 self.draft_changed(id, cx);
             }
+            UiEvent::AnswerSaved(id, result) => {
+                if let Some(state) = self.states.get_mut(&id) {
+                    state.enqueue_pending = false;
+                    if let Err(error) = result {
+                        state.error = Some(error);
+                    }
+                }
+            }
             UiEvent::Queue(event) => match event {
                 QueueEvent::CompactionStarted(id) => {
                     self.command_notices.remove(&id);
@@ -1465,7 +1493,6 @@ impl ChatsView {
                 }
                 QueueEvent::Conversation(event) => self.apply_conversation(event, cx),
                 QueueEvent::Finished(id, result) => self.finish_turn(id, result, cx),
-                // A phone may have answered; a card answered here is already gone.
                 QueueEvent::Answered(chat, request) => self.request_resolved(chat, &request),
                 QueueEvent::Error(id, error) => {
                     if let Some(state) = self.states.get_mut(&id) {
@@ -1892,7 +1919,7 @@ impl ChatsView {
         if let Some(state) = self.states.get_mut(&id) {
             state.activity = None;
             state.clear_approval_text();
-            // A deferred question outlives its turn: the answer starts the next one.
+            // Keep an unanswered question available after the provider finishes.
             state.pending = state.pending.take().filter(|p| p.request.deferred);
             if matches!(&result, Err(QueueError::Stopped)) {
                 state.error = None;
@@ -2432,11 +2459,14 @@ impl ChatsView {
         if self.browser.saving() && !state.annotations.is_empty() {
             return;
         }
-        // Replying in the composer answers a deferred question in the user's own words.
-        dismiss_deferred(state);
+        let question = state
+            .pending
+            .as_ref()
+            .filter(|pending| pending.request.deferred)
+            .map(|pending| pending.request.id.clone());
         draft.text = browser_pane::with_retry_comments(state, &draft);
         self.attach_annotations(id, &mut draft);
-        self.enqueue_draft(id, draft, cx);
+        self.enqueue_draft(id, draft, question, true, cx);
     }
 
     /// Whether a message may be queued now; otherwise the reason is shown on the chat.
@@ -2497,7 +2527,14 @@ impl ChatsView {
         })
     }
 
-    fn enqueue_draft(&mut self, id: Uuid, draft: Draft, cx: &mut Context<Self>) {
+    fn enqueue_draft(
+        &mut self,
+        id: Uuid,
+        draft: Draft,
+        question: Option<String>,
+        from_composer: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(state) = self.states.get_mut(&id) else {
             return;
         };
@@ -2520,7 +2557,12 @@ impl ChatsView {
                 draft,
             })
         } else {
-            Persist::Enqueue(id, draft)
+            Persist::Enqueue {
+                id,
+                draft,
+                question,
+                from_composer,
+            }
         };
         if self.persist.send(command).is_err() {
             let state = self.states.get_mut(&id).expect("chat view exists");
@@ -2841,7 +2883,7 @@ impl ChatsView {
         }
     }
 
-    /// Send the chosen answers to a deferred question as the next message, or dismiss it.
+    /// Submit the chosen answers to a deferred question, or dismiss it.
     fn answer_deferred(&mut self, id: Uuid, send: bool, cx: &mut Context<Self>) {
         self.focus_composer = true;
         if send {
@@ -2856,6 +2898,7 @@ impl ChatsView {
                 cx.notify();
                 return;
             };
+            let question = pending.request.id.clone();
             if !self.ready_to_send(id, cx) {
                 return;
             }
@@ -2865,17 +2908,17 @@ impl ChatsView {
                     text,
                     ..Draft::default()
                 },
+                Some(question),
+                false,
                 cx,
             );
+            return;
         }
         if let Some(mobile) = &self.mobile {
             mobile.monitor().live().dismiss_deferred(id);
         }
         if let Some(state) = self.states.get_mut(&id) {
             dismiss_deferred(state);
-            if send {
-                state.error = None;
-            }
         }
         cx.notify();
     }

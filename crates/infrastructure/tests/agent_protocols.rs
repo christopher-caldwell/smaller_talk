@@ -798,8 +798,7 @@ for line in sys.stdin:
         questions[0].options,
         ["Install the update now", "Keep my working version"]
     );
-    let question_text =
-        "Install now or keep this version?\n- Install the update now\n- Keep my working version";
+    let question_text = &questions[0].prompt;
     assert!(
         before_closing.contains(&ExecutionEvent::TextSnapshot(format!(
             "The folder is empty.\n\n{question_text}"
@@ -824,7 +823,7 @@ for line in sys.stdin:
         "the empty closing message adds no text or second card: {after:?}"
     );
     assert!(
-        after.contains(&ExecutionEvent::FinalAnswerText(question_text.into())),
+        after.contains(&ExecutionEvent::FinalAnswerText(question_text.clone())),
         "the question stays the final answer: {after:?}"
     );
 }

@@ -222,7 +222,12 @@ enum Command {
     Compact(oneshot::Sender<Result<(), crate::CompactError>>),
     Compacted(Result<crate::CompactionOutcome, crate::CompactConversationError>),
     Edit(Uuid, oneshot::Sender<Result<Draft, QueueError>>),
-    Enqueue(Draft, oneshot::Sender<Result<(), EnqueueError>>),
+    EnqueueUser {
+        entry: QueuedMessage,
+        clear_draft: bool,
+        question: Option<String>,
+        reply: oneshot::Sender<Result<(), EnqueueError>>,
+    },
     EnqueueLinked(
         LinkedEnqueueInput,
         oneshot::Sender<Result<LinkedEnqueueOutcome, EnqueueError>>,
@@ -234,7 +239,7 @@ enum Command {
     Resume,
     Remove(Uuid),
     Retry(Uuid),
-    Steer(Uuid),
+    Steer(Uuid, Option<String>),
     Stop(Uuid),
     StopChat,
     Respond(InteractionResponse),
@@ -260,6 +265,7 @@ struct Running {
     responses: mpsc::UnboundedSender<InteractionResponse>,
     waiting: bool,
     pending_request: Option<String>,
+    deferred_question: Option<String>,
     has_steered: bool,
     steering_available: bool,
     /// The chat is deleted once this turn has ended.
@@ -305,13 +311,37 @@ impl QueueCoordinator {
         Self { commands: sender }
     }
     pub async fn enqueue(&self, input: EnqueueInput) -> Result<(), EnqueueError> {
+        self.enqueue_user(input, Uuid::new_v4(), true, None).await
+    }
+    /// Save a user submission and try live delivery when it answers this turn's question.
+    pub async fn enqueue_user(
+        &self,
+        input: EnqueueInput,
+        id: Uuid,
+        clear_draft: bool,
+        question: Option<String>,
+    ) -> Result<(), EnqueueError> {
         let EnqueueInput {
             chat_id: chat,
             draft,
         } = input;
         let (tx, rx) = oneshot::channel();
         self.commands
-            .send((chat, Command::Enqueue(draft, tx)))
+            .send((
+                chat,
+                Command::EnqueueUser {
+                    entry: QueuedMessage {
+                        id,
+                        chat_id: chat,
+                        draft,
+                        state: "pending".into(),
+                        error: None,
+                    },
+                    clear_draft,
+                    question,
+                    reply: tx,
+                },
+            ))
             .map_err(|_| EnqueueError::Unavailable)?;
         rx.await.map_err(|_| EnqueueError::Unavailable)?
     }
@@ -404,7 +434,7 @@ impl QueueCoordinator {
     pub fn steer(&self, input: SteerQueueInput) {
         let _ = self
             .commands
-            .send((input.chat_id, Command::Steer(input.entry_id)));
+            .send((input.chat_id, Command::Steer(input.entry_id, None)));
     }
     pub fn stop(&self, chat: Uuid, entry: Uuid) {
         let _ = self.commands.send((chat, Command::Stop(entry)));
@@ -526,6 +556,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 responses,
                 waiting: false,
                 pending_request: None,
+                deferred_question: None,
                 has_steered: false,
                 steering_available: false,
                 delete: None,
@@ -655,20 +686,26 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                     self.pump(chat).await?;
                 }
             }
-            Command::Enqueue(draft, reply) => {
+            Command::EnqueueUser {
+                entry,
+                clear_draft,
+                question,
+                reply,
+            } => {
                 let result = self
                     .enqueuer
-                    .enqueue(&QueuedMessage {
-                        id: Uuid::new_v4(),
-                        chat_id: chat,
-                        draft,
-                        state: "pending".into(),
-                        error: None,
-                    })
+                    .enqueue_with_draft_policy(&entry, clear_draft)
                     .await;
                 let saved = result.is_ok();
                 let _ = reply.send(result);
                 if saved {
+                    if let Some(question) = question {
+                        let _ = self
+                            .output
+                            .send(QueueEvent::Answered(chat, question.clone()));
+                        Box::pin(self.handle(chat, Command::Steer(entry.id, Some(question))))
+                            .await?;
+                    }
                     self.publish(chat).await?;
                     self.pump(chat).await?;
                 }
@@ -907,7 +944,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                     return Ok(());
                 }
                 let _ = reply.send(Ok(()));
-                return Box::pin(self.handle(chat, Command::Steer(id))).await;
+                return Box::pin(self.handle(chat, Command::Steer(id, None))).await;
             }
             Command::RespondAttempt(attempt, response, reply) => {
                 let run = self.running.get_mut(&chat).filter(|run| {
@@ -962,13 +999,16 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                     }
                     self.publish(chat).await?;
                 }
-                // A deferred question does not hold the provider, so steering stays available.
                 if let ConversationEvent::Interaction { interaction, .. } = &event
-                    && !interaction.deferred
                     && let Some(run) = self.running.get_mut(&chat)
                 {
-                    run.waiting = true;
-                    run.pending_request = Some(interaction.id.clone());
+                    if !interaction.deferred {
+                        run.waiting = true;
+                        run.pending_request = Some(interaction.id.clone());
+                        run.deferred_question = None;
+                    } else if matches!(&interaction.kind, InteractionKind::Questions(_)) {
+                        run.deferred_question = Some(interaction.id.clone());
+                    }
                 }
                 if let ConversationEvent::InteractionResolved { id, .. } = &event
                     && let Some(run) = self.running.get_mut(&chat)
@@ -986,11 +1026,12 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 }
                 let mut queue_changed = false;
                 if let ConversationEvent::UserMessage(message) = &event {
-                    if let Some(run) = self.running.get_mut(&chat)
-                        && run.entry == message.id
-                    {
-                        run.entry_delivered = true;
-                        queue_changed = true;
+                    if let Some(run) = self.running.get_mut(&chat) {
+                        run.deferred_question = None;
+                        if run.entry == message.id {
+                            run.entry_delivered = true;
+                            queue_changed = true;
+                        }
                     }
                     let queue = self
                         .queries
@@ -1085,7 +1126,20 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 self.publish(chat).await?;
                 self.pump(chat).await?;
             }
-            Command::Steer(id) => {
+            Command::Steer(id, question) => {
+                let automatic = question.is_some();
+                if let Some(question) = question.as_deref() {
+                    let Some(run) = self.running.get_mut(&chat) else {
+                        return Ok(());
+                    };
+                    if run.deferred_question.as_deref() != Some(question) {
+                        return Ok(());
+                    }
+                    run.deferred_question = None;
+                    if run.stop.is_none() || run.waiting || !run.steering_available {
+                        return Ok(());
+                    }
+                }
                 self.service
                     .check_provider_enabled(chat)
                     .await
@@ -1125,6 +1179,9 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                     .await
                     .map_err(QueueError::from_source)?;
                 if queue.paused.is_some() {
+                    if automatic {
+                        return Ok(());
+                    }
                     return Err("Resume the queue before steering.".into());
                 }
                 let Some(entry) = queue
@@ -1175,10 +1232,17 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 let sender = self.sender.clone();
                 tokio::spawn(async move {
                     let result = tokio::time::timeout(std::time::Duration::from_secs(30), rx).await;
-                    let outcome = match result { Ok(Ok(result)) => result, _ => SteerOutcome::Uncertain("Provider did not confirm delivery. Check the conversation before Retry or Remove.".into()) };
+                    let outcome = match result {
+                        // A definitive rejection leaves the answer safe to send in a new turn.
+                        Ok(Ok(SteerOutcome::Rejected(_))) if automatic => SteerOutcome::NotRunning,
+                        Ok(Ok(result)) => result,
+                        _ => SteerOutcome::Uncertain("Provider did not confirm delivery. Check the conversation before Retry or Remove.".into()),
+                    };
                     let _ = sender.send((chat, Command::SteeringResult(id, outcome)));
                 });
-                self.publish(chat).await?;
+                if !automatic {
+                    self.publish(chat).await?;
+                }
             }
             Command::SteeringResult(id, outcome) => {
                 match outcome {

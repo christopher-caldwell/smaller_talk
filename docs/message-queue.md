@@ -16,7 +16,9 @@ Queue previews in desktop memory are limited to 160 characters per entry and con
 
 Queues restore paused after every restart and require Resume. Failed sends pause the queue. Entries that were dispatching or steering at shutdown become uncertain; review the conversation, then choose Retry or Remove before Resume. Retry only makes an uncertain entry eligible; it does not silently replay it. Native delivery cannot be made exactly-once across a process crash, so uncertain delivery is never automatically retried. Stable message IDs prevent duplicate local user messages on an explicit retry.
 
-Questions, approvals, and requests to leave Plan mode block dispatch and steering. They keep their existing explicit response controls; queuing a prompt never answers or approves them.
+Blocking questions, approvals, and requests to leave Plan mode wait for a response through their cards and block dispatch and steering.
+
+Codex can also ask a question in Chat mode and keep working. Choose an option, type a custom answer on the card, or send an answer from the composer. Smaller Talk delivers the answer to the current turn when live delivery is available. If the turn has ended or declines live input, the queue sends the answer automatically as a follow-up.
 
 Codex uses turn/steer with the expected active turn ID. Claude uses streaming JSON input with replayed user UUID acknowledgements and waits for every submitted input's result boundary. Steer is enabled only after the running adapter verifies the necessary native state. Unsupported or rejected steering remains queued with an actionable error. Unknown acknowledgements pause delivery rather than cancelling a turn or substituting an ordinary send.
 

@@ -497,12 +497,7 @@ async fn pending_approval_blocks_steering_and_dispatch() {
     finish(run, Ok(()));
 }
 
-#[tokio::test]
-async fn deferred_question_leaves_steering_open() {
-    let mut s = setup().await;
-    let chat = s.chats.create_empty_chat().await.unwrap().id;
-    s.enqueue(chat, "look around").await;
-    let mut run = next_run(&mut s).await;
+async fn ask_deferred(s: &mut Setup, run: &Run) {
     run.events
         .send(ExecutionEvent::SteeringAvailable(true))
         .unwrap();
@@ -520,35 +515,93 @@ async fn deferred_question_leaves_steering_open() {
             deferred: true,
         }))
         .unwrap();
-    event(&mut s, |e| {
+    event(s, |e| {
         matches!(
             e,
             QueueEvent::Conversation(ConversationEvent::Interaction { .. })
         )
     })
     .await;
-    s.enqueue(chat, "Create a file").await;
-    event(&mut s, |e| matches!(e, QueueEvent::Snapshot(_, q) if q.steer_available && q.entries.iter().any(|e| e.draft.text == "Create a file"))).await;
-    let id = s.db.queue(chat).await.unwrap().entries.last().unwrap().id;
-    s.queue.steer(SteerQueueInput {
-        chat_id: chat,
-        entry_id: id,
-    });
+}
+
+async fn answer_deferred(s: &Setup, chat_id: Uuid) -> Uuid {
+    let answer_id = Uuid::new_v4();
+    s.queue
+        .enqueue_user(
+            EnqueueInput {
+                chat_id,
+                draft: draft("Create a file"),
+            },
+            answer_id,
+            false,
+            Some("call_question".into()),
+        )
+        .await
+        .unwrap();
+    answer_id
+}
+
+#[tokio::test]
+async fn deferred_answer_reaches_the_live_turn_without_steering_an_ordinary_message() {
+    let mut s = setup().await;
+    let chat = s.chats.create_empty_chat().await.unwrap().id;
+    s.enqueue(chat, "look around").await;
+    let mut run = next_run(&mut s).await;
+    s.enqueue(chat, "ordinary follow-up").await;
+    s.db.save_draft(chat, &draft("Create a file"))
+        .await
+        .unwrap();
+    ask_deferred(&mut s, &run).await;
+    let answer_id = answer_deferred(&s, chat).await;
     let command = tokio::time::timeout(Duration::from_secs(5), run.controls.recv())
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(command.input.id, answer_id);
+    assert_eq!(command.input.prompt, "Create a file");
     run.events
         .send(ExecutionEvent::InputAccepted(command.input))
         .unwrap();
     command.result.send(SteerOutcome::Accepted).unwrap();
     assert!(run.responses.try_recv().is_err());
     finish(run, Ok(()));
-    event(
-        &mut s,
-        |e| matches!(e, QueueEvent::Finished(c, Ok(())) if *c == chat),
-    )
-    .await;
+    let follow_up = next_run(&mut s).await;
+    assert_eq!(follow_up.request.prompt, "ordinary follow-up");
+    assert_eq!(s.db.draft(chat).await.unwrap().text, "Create a file");
+    assert_eq!(
+        s.db.list_messages(chat)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|m| m.id == answer_id)
+            .count(),
+        1
+    );
+    finish(follow_up, Ok(()));
+}
+
+#[tokio::test]
+async fn rejected_live_answer_starts_a_new_turn_after_the_original_finishes() {
+    let mut s = setup().await;
+    let chat = s.chats.create_empty_chat().await.unwrap().id;
+    s.enqueue(chat, "look around").await;
+    let mut run = next_run(&mut s).await;
+    ask_deferred(&mut s, &run).await;
+    answer_deferred(&s, chat).await;
+    let command = tokio::time::timeout(Duration::from_secs(5), run.controls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    command
+        .result
+        .send(SteerOutcome::Rejected("turn is closing".into()))
+        .unwrap();
+    assert!(s.runs.try_recv().is_err());
+    finish(run, Ok(()));
+    let answer = next_run(&mut s).await;
+    assert_eq!(answer.request.prompt, "Create a file");
+    assert!(s.db.queue(chat).await.unwrap().paused.is_none());
+    finish(answer, Ok(()));
 }
 
 #[tokio::test]

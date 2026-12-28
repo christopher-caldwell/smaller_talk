@@ -563,18 +563,25 @@ impl RemoteControl {
             .any(|m| m.id == operation))
     }
 
-    async fn enqueue(&self, chat: Uuid, id: Uuid, draft: Draft) -> Result<(), RemoteError> {
+    async fn enqueue(
+        &self,
+        chat: Uuid,
+        id: Uuid,
+        draft: Draft,
+        question: Option<String>,
+    ) -> Result<(), RemoteError> {
         self.ports
             .queue
-            .enqueue_linked(LinkedEnqueueInput {
-                chat_id: chat,
+            .enqueue_user(
+                EnqueueInput {
+                    chat_id: chat,
+                    draft,
+                },
                 id,
-                draft,
-                merge_into: None,
-                clear_draft: false,
-            })
+                false,
+                question,
+            )
             .await
-            .map(|_| ())
             .map_err(|error| match error {
                 EnqueueError::Full { .. } | EnqueueError::EmptyMessage => {
                     conflict(error.to_string())
@@ -645,7 +652,7 @@ impl RemoteControl {
         Ok(())
     }
 
-    /// Queue a follow-up. A repeat of the same operation changes nothing.
+    /// Send a reply or queue a follow-up. A repeat of the same operation changes nothing.
     pub async fn send(
         &self,
         chat: Uuid,
@@ -659,7 +666,14 @@ impl RemoteControl {
         if self.submitted(chat, operation).await? {
             return Ok(());
         }
-        self.enqueue(chat, operation, draft(text, attachments))
+        let cards = self.ports.live.cards(chat);
+        let question = cards
+            .first()
+            .filter(|(_, card)| {
+                card.deferred && matches!(&card.kind, InteractionKind::Questions(_))
+            })
+            .map(|(_, card)| card.id.clone());
+        self.enqueue(chat, operation, draft(text, attachments), question)
             .await
     }
 
@@ -832,7 +846,7 @@ impl RemoteControl {
             if response.approved {
                 let result = match taken.answer_message(&response.answers) {
                     Some(text) => {
-                        self.enqueue(chat, Uuid::new_v4(), draft(text, vec![]))
+                        self.enqueue(chat, Uuid::new_v4(), draft(text, vec![]), Some(id.clone()))
                             .await
                     }
                     None => Err(invalid("Answer each question before continuing.")),

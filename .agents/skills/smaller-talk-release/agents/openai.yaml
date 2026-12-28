@@ -1,0 +1,4 @@
+interface:
+  display_name: "Smaller Talk Release"
+  short_description: "Build, sign, and publish Smaller Talk locally"
+  default_prompt: "Use $smaller-talk-release to cut and verify the requested Smaller Talk version on this Mac."

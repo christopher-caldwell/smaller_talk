@@ -3,7 +3,7 @@
 //! desktop has to redraw. The Mac's settings bound which permission modes a phone can select.
 use crate::*;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::PathBuf,
     sync::Arc,
 };
@@ -173,15 +173,12 @@ fn mac_only(card: &Interaction) -> bool {
     }
 }
 
-fn check_text(text: &str, attachments: &[Attachment]) -> Result<(), RemoteError> {
+fn check_text(text: &str, attachments: &[Attachment]) -> Result<ComposerCommand, RemoteError> {
     if text.trim().is_empty() && attachments.is_empty() {
         return Err(invalid("Add a message or attachment first."));
     }
     if text.len() > MAX_REMOTE_TEXT {
         return Err(invalid("This message is too long to send from a phone."));
-    }
-    if composer_command(text) != ComposerCommand::Message {
-        return Err(invalid("Run slash commands on your Mac."));
     }
     let images: u64 = attachments
         .iter()
@@ -193,7 +190,15 @@ fn check_text(text: &str, attachments: &[Attachment]) -> Result<(), RemoteError>
             "Attach at most 20 files and 80 MiB of images per message.",
         ));
     }
-    Ok(())
+    let command = composer_command(text);
+    match command {
+        ComposerCommand::Invalid(reason) => Err(invalid(reason)),
+        ComposerCommand::Extension(_) => Err(invalid("Manage extensions on your Mac.")),
+        ComposerCommand::Compact if !attachments.is_empty() => {
+            Err(invalid("Use /compact alone, without attachments."))
+        }
+        _ => Ok(command),
+    }
 }
 
 fn draft(text: String, attachments: Vec<Attachment>) -> Draft {
@@ -593,7 +598,11 @@ impl RemoteControl {
     /// Create a chat with its first message. Everything is checked before anything is saved,
     /// and a repeat of the same send changes nothing.
     pub async fn start(&self, input: StartRemoteChat) -> Result<(), RemoteError> {
-        check_text(&input.text, &input.attachments)?;
+        if check_text(&input.text, &input.attachments)? == ComposerCommand::Compact {
+            return Err(invalid(
+                "Send a normal message first to establish the current provider session.",
+            ));
+        }
         let _write = self.write.lock().await;
         let exists = self
             .ports
@@ -660,9 +669,30 @@ impl RemoteControl {
         text: String,
         attachments: Vec<Attachment>,
     ) -> Result<(), RemoteError> {
-        check_text(&text, &attachments)?;
+        let command = check_text(&text, &attachments)?;
         let _write = self.write.lock().await;
-        self.open_chat(chat).await?;
+        let record = self.open_chat(chat).await?;
+        if command == ComposerCommand::Compact {
+            let preferences = self.preferences(chat).await?;
+            if preferences.new_session
+                || record.binding.as_ref().is_none_or(|binding| {
+                    binding.adapter_key != preferences.execution.provider.key()
+                })
+            {
+                return Err(invalid(
+                    "Send a normal message first to establish the current provider session.",
+                ));
+            }
+            return self
+                .ports
+                .queue
+                .compact(chat)
+                .await
+                .map_err(|error| match error {
+                    CompactError::Busy => conflict(error.to_string()),
+                    other => RemoteError::failed(other),
+                });
+        }
         if self.submitted(chat, operation).await? {
             return Ok(());
         }
@@ -804,7 +834,7 @@ impl RemoteControl {
             .into_iter()
             .find_map(|(t, card)| (t == token).then_some(card))
             .ok_or_else(stale)?;
-        if mac_only(&card) {
+        if answer.approved && mac_only(&card) {
             return Err(invalid("Answer this request on your Mac."));
         }
         let answers = match &card.kind {
@@ -834,7 +864,12 @@ impl RemoteControl {
             id: id.clone(),
             approved: answer.approved,
             answers,
-            elicitation: None,
+            elicitation: match &card.kind {
+                InteractionKind::OpenLink(_) | InteractionKind::Form(_) => {
+                    Some(ElicitationReply::Decline)
+                }
+                _ => None,
+            },
         };
         if card.deferred && AppApprovals::owns(&id) {
             // The offer is consumed under the owner's lock, so it runs at most once.
@@ -885,13 +920,21 @@ impl RemoteControl {
         Ok(())
     }
 
-    pub async fn search(&self, text: &str) -> Result<Vec<SearchHit>, RemoteError> {
+    pub async fn search(
+        &self,
+        text: &str,
+        hidden_projects: BTreeSet<Uuid>,
+    ) -> Result<Vec<SearchHit>, RemoteError> {
         if text.len() > 200 {
             return Err(invalid("Search with fewer characters."));
         }
         self.ports
             .workspace
-            .search(text)
+            .search_scoped(&SearchChatsInput {
+                text: text.to_owned(),
+                hidden_projects,
+                ..Default::default()
+            })
             .await
             .map_err(RemoteError::failed)
     }

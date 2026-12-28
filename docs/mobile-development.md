@@ -1,6 +1,6 @@
 # Mobile development and certificate recovery
 
-For a phone owner, start with [Use Smaller Talk on your iPhone](mobile-setup.md). This guide covers source builds, isolated tests and recovery. [The feasibility review](mobile-access.md) records earlier experiments and future work. Phones pair read-only. **Allow chat control** on the Mac lets one paired phone send and manage chats through `/api/control/*`, which drives the same application services as the desktop (`crates/application/src/remote.rs`). The phone can select Supervised access or a mode allowed by the Mac’s provider settings. Skills, slash commands, forms, links and secret questions stay on the Mac.
+For a phone owner, start with [Use Smaller Talk on your iPhone](mobile-setup.md). This guide covers source builds, isolated tests and recovery. [The feasibility review](mobile-access.md) records earlier experiments and future work. Phones pair read-only. **Allow chat control** on the Mac lets one paired phone send and manage chats through `/api/control/*`, which drives the same application services as the desktop (`crates/application/src/remote.rs`). The phone can select Supervised access or a mode allowed by the Mac’s provider settings. Use `/compact` in an idle chat with an established provider session. The phone can decline requests that require the Mac, including forms, links and secret questions. Manage extensions and select skills on the Mac.
 
 ## Pick one host
 
@@ -51,7 +51,7 @@ scripts/phone_demo.sh .dev/phone/demo/mobile
 
 1. On your phone, open the address printed in Terminal. Install and trust the demo's public root certificate once if needed. [Certificate setup](mobile-setup.md#2-install-it-then-turn-on-full-trust)
 2. Enter the code printed in Terminal. Then type the four digits shown on your phone into the same Terminal window. That confirmation grants chat control for the test phone. Type `pair` if you need a fresh code.
-3. Send `question`, `permission`, `plan` (in Plan mode), `slow` (to queue, steer and stop), or `fail` to try the scripted flows.
+3. Send `question`, `permission`, `link`, `plan` (in Plan mode), `slow` (to queue, steer and stop), or `fail` to try the scripted flows.
 4. Type **`update`** in the demo Terminal. The launcher rebuilds and reopens the same demo. Reload the phone page when the address appears. The address, certificate, pairing, and saved chats carry over. Files attached to an unsent draft may need reattaching after an update.
 
 Type `readonly` to withdraw control, `revoke` to remove demo pairings, or `quit` to stop the demo. The saved chats and file attachments are under the demo's `mobile/demo-data` directory.

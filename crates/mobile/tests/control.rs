@@ -199,7 +199,7 @@ async fn a_first_send_creates_one_chat_and_follow_ups_queue_once() {
     let mut changed = follow.clone();
     changed["text"] = "Something else".into();
     assert_eq!(post(&mut client, &path, changed).await.status, 409);
-    for text in ["   ", "/compact"] {
+    for text in ["   ", "/compact extra", "/extension list"] {
         let body = json!({"operation": Uuid::new_v4(), "text": text});
         assert_eq!(post(&mut client, &path, body).await.status, 400, "{text:?}");
     }
@@ -269,6 +269,57 @@ async fn a_first_send_creates_one_chat_and_follow_ups_queue_once() {
         200
     );
     assert_eq!(state(&client, chat).await["permission"], "Supervised");
+}
+
+#[tokio::test]
+async fn compact_from_phone_uses_the_chat_coordinator_once() {
+    let (mut host, mut client, _, _) = controlling().await;
+    let chat = host.chat().await;
+    let path = format!("/api/control/chats/{chat}/messages");
+    let compact = json!({"operation": Uuid::new_v4(), "text": "/compact"});
+    let reply = post(&mut client, &path, compact.clone()).await;
+    assert_eq!(reply.status, 400);
+    assert!(
+        reply
+            .body
+            .contains("establish the current provider session")
+    );
+
+    let run = host.send(chat, "First turn").await;
+    run.events
+        .send(ExecutionEvent::BindingEstablished(ExecutionBinding {
+            adapter_key: run.request.settings.provider.key().into(),
+            native_session_id: "test-session".into(),
+            instructions_fingerprint: None,
+        }))
+        .unwrap();
+    run.answer("First reply");
+    host.finished(chat).await;
+
+    let run = host.send(chat, "Second turn").await;
+    assert_eq!(post(&mut client, &path, compact.clone()).await.status, 409);
+    run.answer("Second reply");
+    host.finished(chat).await;
+
+    assert_eq!(post(&mut client, &path, compact.clone()).await.status, 200);
+    assert_eq!(post(&mut client, &path, compact).await.status, 200);
+    let result = timeout(Duration::from_secs(5), async {
+        loop {
+            if let QueueEvent::CompactionFinished(id, result) = host.events.recv().await.unwrap()
+                && id == chat
+            {
+                return result;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    // The scripted provider has no compaction adapter. Its error proves the command reached it.
+    assert!(matches!(result, Err(CompactConversationError::Provider(_))));
+    assert_eq!(
+        messages(&host, chat).await,
+        ["First turn", "First reply", "Second turn", "Second reply"]
+    );
 }
 
 #[tokio::test]
@@ -392,6 +443,50 @@ async fn requests_are_answered_once_and_unsafe_ones_stay_on_the_mac() {
     assert!(run.responses.try_recv().is_err());
     run.answer("done");
     host.finished(chat).await;
+}
+
+#[tokio::test]
+async fn declining_a_mac_only_link_unblocks_the_phone_chat() {
+    let (mut host, mut client, _, _) = controlling().await;
+    let chat = host.chat().await;
+    let mut run = host.send(chat, "Ask for a link").await;
+    run.events
+        .send(ExecutionEvent::Interaction(Interaction {
+            id: "browser-step".into(),
+            title: "Open a link".into(),
+            kind: InteractionKind::OpenLink(
+                LinkRequest::new(
+                    "test".into(),
+                    "Open a browser step.".into(),
+                    "https://example.invalid/private-step",
+                    None,
+                )
+                .unwrap(),
+            ),
+            deferred: false,
+        }))
+        .unwrap();
+    let shown = card(&client, chat).await;
+    assert_eq!(shown["macOnly"], true);
+    assert_eq!(shown["kind"], "link");
+    assert!(!shown.to_string().contains("private-step"));
+    let mut answer = json!({"action":"respond", "token":shown["token"], "approved":true});
+    assert_eq!(act(&mut client, chat, answer.clone()).await.status, 400);
+    assert!(run.responses.try_recv().is_err());
+
+    host.enqueue(chat, "Use a different approach").await;
+    answer["approved"] = false.into();
+    assert_eq!(act(&mut client, chat, answer.clone()).await.status, 200);
+    let response = timeout(Duration::from_secs(5), run.responses.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.elicitation, Some(ElicitationReply::Decline));
+    assert_eq!(act(&mut client, chat, answer).await.status, 409);
+    run.answer("Continuing without the link.");
+    let next = next_run(&mut host).await;
+    assert_eq!(next.request.prompt, "Use a different approach");
+    next.answer("Handled the follow-up.");
 }
 
 #[tokio::test]
@@ -596,7 +691,8 @@ async fn projects_chats_files_and_search_are_saved_on_the_host() {
     );
     let chat = host.chat().await;
     let messages_path = format!("/api/control/chats/{chat}/messages");
-    let body = json!({"operation": Uuid::new_v4(), "text": "rhubarb notes", "attachments": [file]});
+    let body =
+        json!({"operation": Uuid::new_v4(), "text": "**rhubarb** notes", "attachments": [file]});
     assert_eq!(
         post(&mut other, &messages_path, body.clone()).await.status,
         409
@@ -636,8 +732,16 @@ async fn projects_chats_files_and_search_are_saved_on_the_host() {
     assert_eq!(hits["hits"][0]["chat"], json!(chat));
     assert!(hits["hits"][0]["message"].is_string());
 
+    let assign = json!({"action": "assign", "project": project});
+    assert_eq!(act(&mut client, chat, assign).await.status, 200);
+    let hidden = format!("/api/control/search?q=rhubarb&hidden={project}");
+    assert_eq!(client.get(&hidden).await.json()["hits"], json!([]));
+    assert_eq!(
+        client.get("/api/control/search?q=rhubarb").await.json()["hits"][0]["chat"],
+        json!(chat)
+    );
+
     for body in [
-        json!({"action": "assign", "project": project}),
         json!({"action": "rename", "title": "Soil"}),
         json!({"action": "archive", "archived": true}),
     ] {
@@ -651,6 +755,10 @@ async fn projects_chats_files_and_search_are_saved_on_the_host() {
         .json();
     assert_eq!(past["title"], "Soil");
     assert_eq!(past["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        past["messages"][0]["html"],
+        "<p><strong>rhubarb</strong> notes</p>\n"
+    );
     let listed = client.get("/api/control/projects").await.json();
     assert_eq!(listed["archived"][0]["project"], json!(project));
     let restore = json!({"action": "archive", "archived": false});

@@ -1,20 +1,22 @@
-import { Button } from '@mantine/core'
+import { Button, Menu } from '@mantine/core'
+import { IconPencil, IconRefresh, IconSteeringWheel, IconTrash } from '@tabler/icons-react'
 import { useMutation } from '@tanstack/react-query'
 import type { FC } from 'react'
 
 import { type ChatAction, chatAction, takeQueued } from '../api/control'
 import type { Control } from '../api/reader'
 import type { Draft } from '../hooks/drafts'
+import { ActionMenu } from './controls'
 
 type Props = {
   chat: string
   control: Control
-  draft: Draft
+  hasDraft: boolean
   onEdit: (update: (old: Draft) => Draft) => void
 }
 
 /** Follow-ups waiting on the Mac. */
-export const Queue: FC<Props> = ({ chat, control, draft, onEdit }) => {
+export const Queue: FC<Props> = ({ chat, control, hasDraft, onEdit }) => {
   const act = useMutation({ mutationFn: (action: ChatAction) => chatAction(chat, action) })
   const edit = useMutation({
     mutationFn: (entry: string) => takeQueued(chat, entry),
@@ -27,54 +29,62 @@ export const Queue: FC<Props> = ({ chat, control, draft, onEdit }) => {
   })
   if (!control.queue.length && !control.paused) return null
   const busy = act.isPending || edit.isPending
+  const activeAttempt = control.steer && !control.paused ? control.attempt : null
   const uncertain = control.queue.some(({ state }) => state === 'uncertain')
   const failure = act.error?.message ?? edit.error?.message
   return (
     <section className="queue" aria-label="Queued messages">
-      {control.queue.map((entry) => (
-        <div key={entry.id} className="queue-entry">
-          <p>{entry.text || entry.files.join(', ')}</p>
-          {entry.error || entry.state !== 'pending' ? <small>{entry.error ?? entry.state}</small> : null}
-          <div className="queue-actions">
-            {control.steer && control.attempt && entry.state === 'pending' && !control.paused ? (
-              <Button
-                className="reader-button quiet-button"
+      {control.queue.map((entry) => {
+        const attempt = entry.state === 'pending' ? activeAttempt : null
+        const hasActions = entry.state === 'pending' || entry.state === 'failed' || entry.state === 'uncertain'
+        return (
+          <div key={entry.id} className="queue-entry">
+            <div>
+              <p>{entry.text || entry.files.join(', ')}</p>
+              {entry.error || entry.state !== 'pending' ? <small>{entry.error ?? entry.state}</small> : null}
+            </div>
+            {hasActions ? (
+              <ActionMenu
+                label="Queued message actions"
+                icon={<IconSteeringWheel size={20} aria-hidden="true" />}
+                position="top-end"
                 disabled={busy}
-                onClick={() => act.mutate({ action: 'steer', attempt: control.attempt!, entry: entry.id })}
               >
-                Steer
-              </Button>
-            ) : null}
-            {entry.state === 'uncertain' ? (
-              <Button
-                className="reader-button quiet-button"
-                disabled={busy}
-                onClick={() => act.mutate({ action: 'retry', entry: entry.id })}
-              >
-                Retry
-              </Button>
-            ) : null}
-            {entry.state === 'pending' || entry.state === 'failed' || entry.state === 'uncertain' ? (
-              <>
-                <Button
-                  className="reader-button quiet-button"
-                  disabled={busy || draft.text.trim().length > 0 || draft.files.length > 0}
+                {attempt ? (
+                  <Menu.Item
+                    leftSection={<IconSteeringWheel size={18} aria-hidden="true" />}
+                    onClick={() => act.mutate({ action: 'steer', attempt, entry: entry.id })}
+                  >
+                    Steer
+                  </Menu.Item>
+                ) : null}
+                {entry.state === 'uncertain' ? (
+                  <Menu.Item
+                    leftSection={<IconRefresh size={18} aria-hidden="true" />}
+                    onClick={() => act.mutate({ action: 'retry', entry: entry.id })}
+                  >
+                    Retry
+                  </Menu.Item>
+                ) : null}
+                <Menu.Item
+                  disabled={hasDraft}
+                  leftSection={<IconPencil size={18} aria-hidden="true" />}
                   onClick={() => edit.mutate(entry.id)}
                 >
                   Edit
-                </Button>
-                <Button
-                  className="reader-button quiet-button"
-                  disabled={busy}
+                </Menu.Item>
+                <Menu.Item
+                  data-destructive
+                  leftSection={<IconTrash size={18} aria-hidden="true" />}
                   onClick={() => act.mutate({ action: 'remove', entry: entry.id })}
                 >
                   Remove
-                </Button>
-              </>
+                </Menu.Item>
+              </ActionMenu>
             ) : null}
           </div>
-        </div>
-      ))}
+        )
+      })}
       {control.paused && !uncertain ? (
         <Button className="reader-button" disabled={busy} onClick={() => act.mutate({ action: 'resume' })}>
           Resume queue

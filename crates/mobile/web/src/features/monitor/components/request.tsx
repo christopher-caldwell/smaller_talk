@@ -35,7 +35,14 @@ export const Request: FC<{ chat: string; card: Card }> = ({ chat, card }) => {
     <section className="card preview-request" aria-label={headings[card.kind]}>
       <p className="who">{headings[card.kind]}</p>
       <p>{card.title}</p>
-      {card.macOnly ? <p className="preview-response">Answer this on your Mac.</p> : null}
+      {card.macOnly ? (
+        <>
+          <p className="preview-response">Answer on your Mac or decline to continue.</p>
+          <Button className="reader-button quiet-button" disabled={locked} onClick={() => respond.mutate(false)}>
+            Decline request
+          </Button>
+        </>
+      ) : null}
       {!card.macOnly && card.kind === 'approval' ? (
         <>
           {card.chatPreview ? (

@@ -31,6 +31,8 @@ impl SqliteChatStore {
                     id: parse(&row.id)?,
                     title: row.title,
                     project: row.project_id.as_deref().map(parse).transpose()?,
+                    parent: row.parent_id.as_deref().map(parse).transpose()?,
+                    updated_at_ms: row.updated_at,
                     queued: row.queued.max(0) as u64,
                     paused: row.paused != 0,
                     last_reply: row.last_reply.as_deref().map(parse).transpose()?,

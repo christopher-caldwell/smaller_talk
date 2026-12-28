@@ -45,6 +45,73 @@ async fn paired(host: &Host, url: &str) -> Client {
 }
 
 #[tokio::test]
+async fn overview_orders_by_last_message_and_exposes_linked_parents() {
+    let (host, url) = started().await;
+    let parent = host.chat().await;
+    let child = Uuid::new_v4();
+    let created_at = chrono::Utc::now();
+    host.db
+        .start_linked_chat(
+            NewChat {
+                id: child,
+                title: "Linked child".into(),
+                created_at,
+                binding: None,
+            },
+            ChatPreferences::default(),
+            QueuedMessage {
+                id: Uuid::new_v4(),
+                chat_id: child,
+                draft: Draft {
+                    text: "Linked brief".into(),
+                    ..Default::default()
+                },
+                state: "pending".into(),
+                error: None,
+            },
+            parent,
+        )
+        .await
+        .unwrap();
+    let updated_at = created_at + chrono::Duration::seconds(1);
+    host.db
+        .append_message(NewMessage {
+            id: Uuid::new_v4(),
+            chat_id: parent,
+            role: MessageRole::User,
+            body:
+                "**Follow up**\nNext line\n| Test | Status |\n| --- | --- |\n| `example` | Pass |"
+                    .into(),
+            created_at: updated_at,
+        })
+        .await
+        .unwrap();
+
+    let client = paired(&host, &url).await;
+    let mut list = client.stream("/api/stream").await.unwrap();
+    let (_, overview) = list.next().await.unwrap();
+    let chats = &overview["list"]["chats"];
+    assert_eq!(chats[0]["id"], json!(parent));
+    assert_eq!(chats[0]["updatedAt"], updated_at.timestamp_millis());
+    assert_eq!(chats[1]["id"], json!(child));
+    assert_eq!(chats[1]["parent"], json!(parent));
+    assert_eq!(chats[1]["updatedAt"], created_at.timestamp_millis());
+
+    let mut conversation = client
+        .stream(&format!("/api/stream?chat={parent}"))
+        .await
+        .unwrap();
+    let (_, detail) = conversation.next().await.unwrap();
+    assert_eq!(detail["state"]["updatedAt"], chats[0]["updatedAt"]);
+    let message = &detail["history"]["messages"][0];
+    assert_eq!(message["role"], "user");
+    let html = message["html"].as_str().unwrap();
+    assert!(html.contains("<strong>Follow up</strong><br />"));
+    assert!(html.contains("<table>"));
+    assert!(html.contains("<code>example</code>"));
+}
+
+#[tokio::test]
 async fn remembered_stream_renews_the_cookie_and_the_saved_device_after_restart() {
     let (host, url) = started().await;
     let mut client = Client::new(&url, &host.certificate);
@@ -584,10 +651,11 @@ async fn long_history_pages_exactly_once_and_large_messages_arrive_in_parts() {
     let mut next = large["more"].as_u64();
     while let Some(offset) = next {
         let path = format!(
-            "/api/chats/{chat}/messages/{}?offset={offset}",
+            "/api/chats/{chat}/messages/{}?offset={offset}&markdown=true",
             large["id"].as_str().unwrap()
         );
         let part = client.get(&path).await.json();
+        assert!(part["html"].as_str().is_some_and(|html| !html.is_empty()));
         text.push_str(part["text"].as_str().unwrap());
         next = part["more"].as_u64();
     }

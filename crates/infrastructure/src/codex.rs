@@ -758,13 +758,19 @@ impl CodexAdapter {
                 }
                 Some("item/completed") => {
                     let item = &value["params"]["item"];
+                    let questions = if item["type"] == "agentMessage" && item["delivery"] == "async"
+                    {
+                        parse_questions(&item["questions"])
+                    } else {
+                        Vec::new()
+                    };
                     if item["type"] == "agentMessage"
                         && item["phase"].as_str().is_none_or(|p| p == "final_answer")
                     {
                         // After an async question Codex closes the turn with an empty final
                         // message; the question remains the answer.
                         if let Some(text) = item["text"].as_str().filter(|t| !t.trim().is_empty()) {
-                            final_text = Some(text.to_owned());
+                            final_text = Some(question_transcript(text, &questions).to_owned());
                         }
                     } else {
                         final_text = None;
@@ -773,6 +779,7 @@ impl CodexAdapter {
                         && let Some(text) = item["text"].as_str()
                     {
                         let id = item["id"].as_str().unwrap_or("answer").to_owned();
+                        let text = question_transcript(text, &questions);
                         let text = text
                             .get(offsets.get(&id).copied().unwrap_or(0)..)
                             .unwrap_or("");
@@ -791,19 +798,14 @@ impl CodexAdapter {
                             .join("\n\n");
                         let _ = events.send(ExecutionEvent::TextSnapshot(full));
                     }
-                    // Chat mode asks with an async question: its text is already in the
-                    // message, and Codex keeps working instead of waiting for a reply. Offer
-                    // the choices now; the answer becomes the next user message.
-                    if item["type"] == "agentMessage" && item["delivery"] == "async" {
-                        let questions = parse_questions(&item["questions"]);
-                        if !questions.is_empty() {
-                            let _ = events.send(ExecutionEvent::Interaction(Interaction {
-                                id: item["id"].as_str().unwrap_or("async-question").to_owned(),
-                                title: "A question from Codex".into(),
-                                kind: InteractionKind::Questions(questions),
-                                deferred: true,
-                            }));
-                        }
+                    // Codex can keep working while the user sees these choices.
+                    if !questions.is_empty() {
+                        let _ = events.send(ExecutionEvent::Interaction(Interaction {
+                            id: item["id"].as_str().unwrap_or("async-question").to_owned(),
+                            title: "A question from Codex".into(),
+                            kind: InteractionKind::Questions(questions),
+                            deferred: true,
+                        }));
                     }
                 }
                 Some("item/reasoning/summaryTextDelta" | "item/reasoning/textDelta") => {
@@ -1287,6 +1289,26 @@ async fn write_interaction_response(
     };
     write_message(stdin, &json!({ "id": request["id"], "result": result })).await?;
     Ok(transcript_answer)
+}
+
+fn question_transcript<'a>(text: &'a str, questions: &[Question]) -> &'a str {
+    // Codex appends the choices as Markdown. Remove only an exact generated footer
+    // when the same choices are rendered by the question card.
+    let [question] = questions else { return text };
+    let mut prompt = text.trim_end();
+    for option in question.options.iter().rev() {
+        let Some(prefix) = prompt
+            .strip_suffix(option)
+            .and_then(|prefix| prefix.strip_suffix("\n- "))
+        else {
+            return text;
+        };
+        prompt = prefix;
+    }
+    if question.options.is_empty() || prompt.trim().is_empty() {
+        return text;
+    }
+    prompt.trim_end()
 }
 
 pub(crate) fn parse_questions(value: &Value) -> Vec<Question> {

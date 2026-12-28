@@ -24,6 +24,7 @@ impl ChatsView {
         let held = pending.form_values(cx);
         let attempted = pending.attempted;
         let state = &self.states[&id];
+        let saving_answer = state.enqueue_pending;
         let interaction_scroll = state.interaction_scroll.clone();
         let submitted_user = state.submitted_user.unwrap_or_default();
         let start_chat = match &request.kind {
@@ -184,26 +185,33 @@ impl ChatsView {
                     );
                 }
                 if request.deferred {
-                    details = details.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
-                            .child("Your answer is sent as your next message."),
-                    );
                     actions = actions
                         .child(
-                            compact_button("submit-answers", "Send answer")
-                                .bg(rgb(PANEL_HOVER))
-                                .on_click(
+                            compact_button(
+                                "submit-answers",
+                                if saving_answer {
+                                    "Sending…"
+                                } else {
+                                    "Send answer"
+                                },
+                            )
+                            .bg(rgb(PANEL_HOVER))
+                            .tab_stop(!saving_answer)
+                            .when(!saving_answer, |button| {
+                                button.on_click(
                                     cx.listener(move |this, _, _, cx| this.respond(id, true, cx)),
-                                ),
+                                )
+                            }),
                         )
                         .child(
                             compact_button("dismiss-question", "Dismiss")
                                 .text_color(rgb(MUTED))
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.respond(id, false, cx)),
-                                ),
+                                .tab_stop(!saving_answer)
+                                .when(!saving_answer, |button| {
+                                    button.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.respond(id, false, cx)
+                                    }))
+                                }),
                         );
                 } else {
                     actions = actions.child(

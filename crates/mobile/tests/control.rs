@@ -451,6 +451,69 @@ async fn leaving_plan_and_deferred_questions_follow_the_desktop_rules() {
 }
 
 #[tokio::test]
+async fn deferred_replies_from_the_card_and_composer_reach_the_live_turn() {
+    let (mut host, mut client, _, _) = controlling().await;
+    let chat = host.chat().await;
+    let mut run = host.send(chat, "ask a question").await;
+    run.events
+        .send(ExecutionEvent::SteeringAvailable(true))
+        .unwrap();
+    for (question_id, text) in [("first", "Blue"), ("second", "Any dark color")] {
+        run.events
+            .send(ExecutionEvent::Interaction(question(
+                question_id,
+                false,
+                true,
+            )))
+            .unwrap();
+        let shown = until(&client, chat, |s| s["cards"][0]["deferred"] == true).await;
+        let reply = if question_id == "first" {
+            act(
+                &mut client,
+                chat,
+                json!({
+                    "action": "respond", "token": shown["cards"][0]["token"],
+                    "approved": true, "answers": {"q": [text]},
+                }),
+            )
+            .await
+        } else {
+            post(
+                &mut client,
+                &format!("/api/control/chats/{chat}/messages"),
+                json!({"operation": Uuid::new_v4(), "text": text}),
+            )
+            .await
+        };
+        assert_eq!(reply.status, 200);
+        let command = timeout(Duration::from_secs(5), run.controls.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(command.input.prompt, text);
+        run.events
+            .send(ExecutionEvent::InputAccepted(command.input))
+            .unwrap();
+        command.result.send(SteerOutcome::Accepted).unwrap();
+        until(&client, chat, |s| {
+            s["cards"].as_array().is_some_and(Vec::is_empty)
+        })
+        .await;
+    }
+    run.answer("ok");
+    host.finished(chat).await;
+    let history = messages(&host, chat).await;
+    assert_eq!(history.iter().filter(|text| *text == "Blue").count(), 1);
+    assert_eq!(
+        history
+            .iter()
+            .filter(|text| *text == "Any dark color")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn projects_chats_files_and_search_are_saved_on_the_host() {
     let (mut host, mut client, _, url) = controlling().await;
     let folder = host.temp.path().join("work");

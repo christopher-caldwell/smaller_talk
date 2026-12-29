@@ -333,7 +333,9 @@ impl ChatsView {
         let pending = self.states[&id].pending.is_some() || self.offers.contains_key(&id);
         let input = self.states[&id].composer.clone();
         if focused && self.focus_composer && self.states[&id].loaded && !self.settings_open {
-            if pending && height < px(600.) {
+            if let Some(edit) = self.panel.edit.as_ref().filter(|e| e.chat == id) {
+                edit.editor.focus_handle(cx).focus(window, cx);
+            } else if pending && height < px(600.) {
                 self.focus.focus(window, cx);
             } else {
                 input.focus_handle(cx).focus(window, cx);

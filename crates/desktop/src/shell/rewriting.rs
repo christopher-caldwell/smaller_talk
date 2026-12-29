@@ -132,7 +132,7 @@ impl ChatsView {
             }
             let (text, comments) = crate::browser::split_comments(&message.body);
             return (
-                text.to_owned(),
+                super::model_notes::display(text),
                 (comments > 0).then(|| crate::browser::annotation_count_label(comments)),
             );
         }

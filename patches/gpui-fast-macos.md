@@ -13,6 +13,10 @@ NSView. Otherwise AppKit can insert U+001C and U+001D into WebKit through
 GPUI’s input context before WebKit handles Left and Right. Keep ordinary
 GPUI key handling for the composer. See the [panel regression check](../docs/extensions.md).
 
+With a native child focused, plain Command-V, X, C and A go to the native
+responder for paste, cut, copy and select all. The chat composer keeps
+its normal key handling when it has focus.
+
 ## Divider drags across native views
 
 AppKit delivers left drags to the view that received the press. When GPUI

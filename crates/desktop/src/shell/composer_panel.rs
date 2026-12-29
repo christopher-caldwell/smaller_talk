@@ -171,47 +171,138 @@ impl ChatsView {
             composer = composer.child(annotations);
         }
         if !state.panel_context.is_empty() {
-            let mut chips = row()
+            let mut number = 0;
+            let mut chips = div()
+                .flex()
+                .flex_col()
                 .id("panel-context")
-                .overflow_x_scroll()
+                .max_h(px(145.))
+                .overflow_y_scroll()
                 .gap_2()
                 .flex_shrink_0();
             for item in &state.panel_context {
                 let key = item.id.clone();
                 let remove = key.clone();
-                let label = format!("{} · {}", item.source, item.title);
+                let model_note = model_notes::note(item);
+                let marker = model_note.as_ref().and_then(|n| n.marker()).map(|k| {
+                    number += 1;
+                    (k.to_owned(), number)
+                });
+                let label = model_note
+                    .as_ref()
+                    .map(|n| n.label())
+                    .unwrap_or_else(|| format!("{} · {}", item.source, item.title));
+                let edit_label = label.clone();
+                let is_note = marker.is_some();
+                let model_context = model_note.is_some() && !is_note;
+                let edit_key = key.clone();
                 let expanded = self.panel.expanded.as_ref() == Some(&key);
                 chips = chips.child(
                     row()
                         .flex_shrink_0()
-                        .max_w(px(320.))
+                        .w_full()
                         .rounded_md()
-                        .bg(rgb(PANEL_HOVER))
+                        .bg(rgb(if expanded { PANEL } else { PANEL_HOVER }))
                         .px_2()
                         .py_1()
                         .gap_1()
+                        .when_some(marker.as_ref(), |row, (snapshot, n)| {
+                            row.child(
+                                div()
+                                    .id(element_id("marker", &key))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener({
+                                        let snapshot = snapshot.clone();
+                                        let number = *n;
+                                        move |this, _, window, cx| {
+                                            this.review_model_note(
+                                                id,
+                                                snapshot.clone(),
+                                                number,
+                                                window,
+                                                cx,
+                                            )
+                                        }
+                                    }))
+                                    .flex_shrink_0()
+                                    .size(px(21.))
+                                    .rounded_full()
+                                    .bg(rgb(ACCENT))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .text_color(rgb(SELECTED_INK))
+                                    .child(n.to_string()),
+                            )
+                        })
                         .child(
                             div()
                                 .id(element_id("inspect-context", &key))
+                                .flex_1()
+                                .aria_label(format!("Review {label}"))
                                 .min_w(px(0.))
                                 .truncate()
                                 .cursor_pointer()
                                 .text_xs()
-                                .tooltip(hint(format!("{} · Click to inspect", label)))
+                                .tooltip(hint(if is_note {
+                                    "Show on model".to_string()
+                                } else {
+                                    format!("{} · Click to inspect", label)
+                                }))
                                 .child(label)
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if this.panel.edit.is_some() {
+                                        this.finish_model_note(true, cx);
+                                        if this.panel.edit.is_some() {
+                                            return;
+                                        }
+                                    }
+                                    if let Some((ref snapshot, n)) = marker {
+                                        this.review_model_note(id, snapshot.clone(), n, window, cx);
+                                    } else if model_context {
+                                        return;
+                                    }
                                     this.panel.expanded = (!expanded).then(|| key.clone());
                                     cx.notify();
                                 })),
                         )
+                        .when(is_note, |chip| {
+                            chip.child(
+                                icon_button(element_id("edit-context", &edit_key), "pencil")
+                                    .aria_label(format!("Edit {edit_label}"))
+                                    .tooltip(hint("Edit annotation"))
+                                    .size(px(22.))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if this.panel.edit.is_some() {
+                                            this.finish_model_note(true, cx);
+                                        }
+                                        this.edit_model_note(id, edit_key.clone(), window, cx);
+                                    })),
+                            )
+                        })
                         .child(
                             icon_button(element_id("remove-context", &remove), "close")
-                                .aria_label(format!("Remove {}", item.title))
+                                .aria_label(format!(
+                                    "Remove {}",
+                                    if is_note {
+                                        model_notes::note(item).unwrap().label()
+                                    } else {
+                                        item.title.clone()
+                                    }
+                                ))
                                 .tooltip(hint("Remove context"))
                                 .size(px(22.))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(state) = this.states.get_mut(&id) {
                                         state.panel_context.retain(|a| a.id != remove);
+                                        if this.panel.edit.as_ref().is_some_and(|e| e.key == remove)
+                                        {
+                                            this.panel.edit = None;
+                                        }
+                                        if this.panel.expanded.as_ref() == Some(&remove) {
+                                            this.panel.expanded = None;
+                                        }
                                     }
                                     this.draft_changed(id, cx);
                                 })),
@@ -224,17 +315,60 @@ impl ChatsView {
                 .iter()
                 .find(|item| Some(&item.id) == self.panel.expanded.as_ref())
             {
-                composer = composer.child(
-                    div()
-                        .id(element_id("context-preview", &item.id))
+                let mut card = div()
+                    .id(element_id("context-preview", &item.id))
+                    .p_2()
+                    .rounded_md()
+                    .bg(rgb(PANEL_HOVER));
+                if let Some(n) = model_notes::note(item) {
+                    let mut bar = row()
+                        .justify_between()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child(n.target());
+                    if let Some(edit) = self.panel.edit.as_ref().filter(|edit| edit.key == item.id)
+                    {
+                        bar = bar.child(
+                            row()
+                                .gap_1()
+                                .child(compact_button("cancel-model-note", "Cancel").on_click(
+                                    cx.listener(|this, _, _, cx| this.finish_model_note(false, cx)),
+                                ))
+                                .child(
+                                    compact_button("save-model-note", "Save")
+                                        .text_color(rgb(ACCENT))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.finish_model_note(true, cx)
+                                        })),
+                                ),
+                        );
+                        card = card.flex().flex_col().gap_1().child(bar).child(
+                            div()
+                                .rounded_md()
+                                .p_2()
+                                .bg(rgb(COMPOSER))
+                                .border_1()
+                                .border_color(rgb(FOCUS))
+                                .child(edit.editor.clone()),
+                        );
+                        if let Some(error) = &edit.error {
+                            card = card.child(div().text_xs().child(error.clone()));
+                        }
+                    } else {
+                        card = card
+                            .max_h(px(160.))
+                            .overflow_y_scroll()
+                            .child(bar)
+                            .child(div().text_size(px(14.)).child(n.comment.to_owned()));
+                    }
+                } else {
+                    card = card
                         .max_h(px(160.))
                         .overflow_y_scroll()
-                        .p_2()
-                        .rounded_md()
-                        .bg(rgb(PANEL_HOVER))
                         .text_xs()
-                        .child(item.text.clone()),
-                );
+                        .child(item.text.clone());
+                }
+                composer = composer.child(card);
             }
         }
         if !state.attachments.is_empty() {
@@ -635,6 +769,7 @@ impl ChatsView {
                 Some(label) => label,
                 None => crate::browser::split_comments(&entry.draft.text).0,
             };
+            let text = model_notes::display(text);
             let preview = if text.trim().is_empty() {
                 entry
                     .draft

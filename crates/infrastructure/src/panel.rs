@@ -348,6 +348,12 @@ impl PanelProcess {
         self.focus.send_replace(format!("{update}\n"));
     }
 
+    /// For a chat-bound Model View process only. Coalesce complete snapshots, never deltas.
+    pub fn model_marks(&self, keys: &[String], review: Option<(&str, usize)>, generation: u64) {
+        let update = json!({"type":"marks", "keys":keys, "review":review, "generation":generation});
+        self.focus.send_replace(format!("{update}\n"));
+    }
+
     /// Ask the program to finish. Returns at once.
     pub fn close(&self) {
         let _ = self.stop.send(true);

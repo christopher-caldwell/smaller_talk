@@ -15,7 +15,9 @@ gpui-base.workspace = true
 pulldown-cmark = "0.13"
 unicode-segmentation = "1"
 url = "2"
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+sha2 = "0.10"
+sqlx.workspace = true
 smaller-talk-application = { path = "../application" }
 smaller-talk-database = { path = "../database" }
 smaller-talk-infrastructure = { path = "../infrastructure" }
@@ -41,7 +43,6 @@ raw-window-handle = "0.6"
 gpui = { workspace = true, features = ["test-support"] }
 async-trait.workspace = true
 log = "0.4"
-sqlx.workspace = true
 tempfile = "3"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 taffy = { version = "=0.14.0", default-features = false, features = ["std", "taffy_tree", "flexbox"] }

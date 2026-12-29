@@ -14,6 +14,7 @@ mod manage_extensions;
 pub(crate) use manage_extensions::ExtensionAdmin;
 mod menus;
 mod mobile;
+pub(crate) mod model_notes;
 mod navigation;
 mod navigation_tools;
 mod remote;
@@ -2435,6 +2436,12 @@ impl ChatsView {
     }
 
     fn send(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if self.panel.edit.as_ref().is_some_and(|e| e.chat == id) {
+            self.finish_model_note(true, cx);
+            if self.panel.edit.is_some() {
+                return;
+            }
+        }
         if self.navigation_pending.contains(&id) {
             return;
         }
@@ -3083,6 +3090,7 @@ impl ChatsView {
 impl Render for ChatsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.benchmark_frame(window, cx);
+        self.sync_model_marks();
         if self.model_cancelled {
             self.model_cancelled = false;
             if self.settings_open {

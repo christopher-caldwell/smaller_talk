@@ -14,7 +14,8 @@ pub use packages::{
 };
 mod panel;
 pub use panel::{
-    PanelConversation, PanelEvent, PanelManifest, PanelProcess, discover_panels, loopback_url,
+    PanelConversation, PanelEvent, PanelIcon, PanelManifest, PanelProcess, discover_panels,
+    loopback_url,
 };
 mod live_processes;
 mod opencode;

@@ -15,6 +15,7 @@ Write `panels/<id>.json` in the [data folder](chat-workspace.md#local-data) (`SM
 - `id`: 1 to 64 letters, digits, `.`, `_` or `-`. The file must be named `<id>.json`.
 - `name`: up to 80 characters on one line. It labels the menu entry, the pane and quoted text.
 - `command`: an absolute path to an executable file. `args`: strings.
+- `icon` (optional): the menu icon. `"cube"` draws a cube. Leave it out for the generic panel icon; a name this version does not know also gets the generic icon. It is a name, never a file path or image. Versions before 0.9.6 reject a manifest that has this field.
 - Unknown fields, relative paths and bad names are reported on stderr and that panel is left out. At most 32 are read.
 
 Manifests are read at startup. Add, change or remove one and restart the app. Removing the file removes the menu entry; a panel already open keeps running until you close it.

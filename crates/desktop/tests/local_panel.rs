@@ -36,6 +36,7 @@ impl Fixture {
             name: "Fixture".into(),
             command: command.into(),
             include_chat_id: false,
+            icon: Default::default(),
             args: vec![self.dir.path().display().to_string()],
         }
     }

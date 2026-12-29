@@ -701,6 +701,7 @@ mod tests {
                 name: "Fixture $name".into(),
                 command: FIXTURE.into(),
                 include_chat_id: false,
+                icon: Default::default(),
                 args: vec![self.state.display().to_string()],
             }
         }
@@ -797,7 +798,8 @@ mod tests {
             });
             v.panel = PanelUi::new(vec![PanelManifest {
                 id:"model-view".into(), name:"Model View".into(), command:"/usr/bin/python3".into(),
-                args:vec!["/app/panel.py".into(),"--store".into(),store.display().to_string()],include_chat_id:true
+                args:vec!["/app/panel.py".into(),"--store".into(),store.display().to_string()],include_chat_id:true,
+                icon: Default::default(),
             }]);
             let text = format!("Bearing mount · v2 · bushing · bore. Read the local model context at \"{}\" and follow its guide.\nComment: Original",original.display());
             for title in ["One", "Two"] {
@@ -1657,6 +1659,7 @@ mod tests {
             name: "Notes".into(),
             command: "/x".into(),
             include_chat_id: false,
+            icon: Default::default(),
             args: vec![],
         };
         let ui = PanelUi::new(vec![manifest.clone()]);

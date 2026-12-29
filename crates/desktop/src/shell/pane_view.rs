@@ -718,7 +718,10 @@ impl ChatsView {
                         menu = menu.child(
                             menu_item(
                                 element_id("open-panel", &manifest.id),
-                                "panes",
+                                match manifest.icon {
+                                    smaller_talk_infrastructure::PanelIcon::Generic => "panes",
+                                    smaller_talk_infrastructure::PanelIcon::Cube => "cube",
+                                },
                                 &self.panel.menu_label(manifest),
                             )
                             .on_click(cx.listener(

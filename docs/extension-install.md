@@ -40,6 +40,7 @@ Uninstalling remembers the id, source, chat and signing key, so a different sour
 }
 ```
 
+- A `panel` may set `"icon": "cube"`, as in [local panels](local-panel.md#install-a-panel). Versions before 0.9.6 reject a package that does.
 - `panel`, `chat` or both, each with its protocol listed. `paired` needs a panel.
 - `files`: everything the programs need. Only these and `extension.json` are copied. No links.
 - An optional `description` explains the extension in one line of up to 180 characters.

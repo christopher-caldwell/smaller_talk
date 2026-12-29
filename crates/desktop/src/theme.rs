@@ -244,6 +244,7 @@ impl gpui::AssetSource for Icons {
             "chevron-down" => include_bytes!("../assets/icons/chevron-down.svg"),
             "arrow-up" => include_bytes!("../assets/icons/arrow-up.svg"),
             "panes" => include_bytes!("../assets/icons/panes.svg"),
+            "cube" => include_bytes!("../assets/icons/cube.svg"),
             "split-right" => include_bytes!("../assets/icons/split-right.svg"),
             "split-down" => include_bytes!("../assets/icons/split-down.svg"),
             "play" => include_bytes!("../assets/icons/play.svg"),

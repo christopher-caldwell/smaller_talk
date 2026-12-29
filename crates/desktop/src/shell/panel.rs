@@ -668,7 +668,7 @@ impl ChatsView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::run_blocks::tests::{Harness, wait};
+    use crate::shell::run_blocks::tests::{Harness, click, wait};
     use gpui::TestAppContext;
     use std::path::Path;
 
@@ -1379,6 +1379,60 @@ mod tests {
         harness.chat = chat;
         assert_eq!(harness.sent().len(), 1);
         toggle(&view, cx);
+    }
+
+    #[gpui::test]
+    fn draft_context_pills_wrap_at_their_own_width_and_remove_one(cx: &mut TestAppContext) {
+        let installed = Installed::new("normal");
+        let mut harness = Harness::new();
+        let chat = harness.chat;
+        let (view, cx) = open(&mut harness, &installed, cx);
+        view.update(cx, |v, cx| {
+            for n in 0..10 {
+                let text = format!(
+                    "Mount · v2 · bushing · face-{n}. Read the local model context at \"History/Selections/{n:024x}.json\" and follow its guide.\nComment: A long comment that the pill leaves for hovering, number {n}."
+                );
+                assert!(v.attach_draft_context(chat, "Model View".into(), format!("{n}"), text, cx));
+            }
+        });
+        for width in [900., 420.] {
+            cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(800.)));
+            cx.run_until_parked();
+            let ids: Vec<String> = view.read_with(cx, |v, _| {
+                v.states[&chat]
+                    .panel_context
+                    .iter()
+                    .map(|i| i.id.clone())
+                    .collect()
+            });
+            let area = cx.debug_bounds("context-pills").unwrap();
+            let bounds: Vec<_> = ids
+                .iter()
+                .map(|id| {
+                    let selector: &'static str = format!("context-pill-{id}").leak();
+                    cx.debug_bounds(selector).unwrap()
+                })
+                .collect();
+            assert!(area.size.height <= gpui::px(118.), "{width}: {area:?}");
+            assert!(
+                bounds.iter().all(|b| b.size.width < gpui::px(290.)
+                    && b.left() >= area.left()
+                    && b.right() <= area.right()),
+                "{width}: {area:?} {bounds:?}"
+            );
+            // With room, neighbours share a row. Either way the rest wrap below.
+            if width > 600. {
+                assert_eq!(bounds[0].top(), bounds[1].top(), "{width}");
+            }
+            assert!(bounds[9].top() > bounds[0].top(), "{width}");
+        }
+        let first = view.read_with(cx, |v, _| v.states[&chat].panel_context[0].id.clone());
+        click(format!("remove-context-{first}").leak(), cx);
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.states[&chat].panel_context.len(), 9);
+            assert!(v.states[&chat].panel_context.iter().all(|i| i.id != first));
+        });
+        assert!(harness.sent().is_empty());
     }
 
     #[gpui::test]

@@ -73,7 +73,7 @@ To close, the host closes stdin. The program should exit promptly; after 2 secon
 
 ## What a panel can and cannot do
 
-- An optional single-line `title` (1–160 characters) attaches the text as a snapshot in the saved draft. Select the chip to inspect the text or × to remove it. Identical snapshots appear once. On send the host quotes the text with its source. Older hosts ignore the title and insert text directly.
+- An optional single-line `title` (1–160 characters) attaches the text as a snapshot in the saved draft. Each attachment is a small pill above the composer. Pills size to their text, wrap, and scroll after a few rows. Select one to inspect the text or × to remove it. A numbered Model View annotation shows its comment on hover, and has edit and remove buttons. Identical snapshots appear once. On send the host quotes the text with its source. Older hosts ignore the title and insert text directly.
 - Untitled drafts are appended to the focused chat's composer in one undoable edit, after any existing draft, headed `Text from name (local panel):` with every line prefixed `> `. Each `$` is escaped so the text cannot create a skill mention or start a command. Your draft, attachments, mentions and annotations are kept, and the composer is focused so you can edit it.
 - Nothing is sent, queued or answered. Sending stays your action.
 - The page can run its own scripts but has no way to call the app: the only input the app trusts is the program's stdout. Page scripts cannot insert drafts. Like any browser page it can follow links, and the host does not restrict where.

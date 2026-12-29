@@ -6042,6 +6042,7 @@ dependencies = [
  "raw-window-handle",
  "rcgen",
  "serde_json",
+ "sha2",
  "smaller-talk-application",
  "smaller-talk-database",
  "smaller-talk-domain",

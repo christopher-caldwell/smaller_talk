@@ -92,3 +92,14 @@ Only a new `generation` requests a review. Repeated snapshots with the same
 generation update numbering without reopening a dismissed selection.
 The panel checks the model, edit, mesh and geometry against its own history.
 This channel carries no chat transcript and does not submit a message.
+
+Model View's standard chat registration passes the panel script, `--store`
+and an absolute directory. The host formats complete Model View quotes for
+display and passes only selection IDs to the panel for review. The original
+quote, including the path and guide instruction, stays in the message.
+Draft edits require that registration and a matching snapshot path. The
+editor derives the file from the registered store, verifies its content ID
+and checks the chat binding and edit mesh in the store's read-only SQLite
+connection. It saves a new content-addressed packet with only the comment
+changed. Missing, stale and older random-ID preview selections must be
+reattached to edit them. The project picker does not enable chat-bound edits.

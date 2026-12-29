@@ -723,29 +723,44 @@ mod tests {
         let mut harness = Harness::new();
         let chat = harness.chat;
         let (view, cx) = open(&mut harness, &installed, cx);
-        let dir = installed.project.join("History/Selections");
+        let store = installed
+            .state
+            .canonicalize()
+            .unwrap()
+            .join("ModelView/ChatHistory");
+        let dir = store.join("Selections");
         std::fs::create_dir_all(&dir).unwrap();
-        let original = dir.join("0123456789abcdef01234567.json");
+        use sha2::{Digest, Sha256};
         let packet = serde_json::json!({
-            "version": 2, "model": "mount",
+            "version": 2, "edit":2, "mesh":"mesh", "model": "mount",
             "picks": [{"ref": "mount/2/bushing/bore"}], "comment": "Original"
         });
+        let key = format!("{:x}", Sha256::digest(packet.to_string()));
+        let original = dir.join(format!("{}.json", &key[..24]));
         std::fs::write(&original, packet.to_string()).unwrap();
         view.update_in(cx, |v, window, cx| {
             v.states[&chat]
                 .composer
                 .update(cx, |c, cx| c.set_content("Overall".into(), window, cx));
-            let text = concat!(
-                "Bearing mount · v2 · bushing · bore. Read the local model context at ",
-                "\"History/Selections/0123456789abcdef01234567.json\" and follow its guide.",
-                "\nComment: Original"
-            );
+            use sqlx::ConnectOptions;
+            v.services.runtime.block_on(async {
+                let mut db = sqlx::sqlite::SqliteConnectOptions::new().filename(store.join("models.sqlite3")).create_if_missing(true).connect().await.unwrap();
+                sqlx::raw_sql("CREATE TABLE bindings(chat TEXT,model TEXT);
+                    CREATE TABLE versions(model TEXT,v INTEGER,mesh TEXT);
+                    INSERT INTO versions VALUES ('mount',2,'mesh');").execute(&mut db).await.unwrap();
+                sqlx::query("INSERT INTO bindings VALUES (?, 'mount')").bind(chat.to_string()).execute(&mut db).await.unwrap();
+            });
+            v.panel = PanelUi::new(vec![PanelManifest {
+                id:"model-view".into(), name:"Model View".into(), command:"/usr/bin/python3".into(),
+                args:vec!["/app/panel.py".into(),"--store".into(),store.display().to_string()],include_chat_id:true
+            }]);
+            let text = format!("Bearing mount · v2 · bushing · bore. Read the local model context at \"{}\" and follow its guide.\nComment: Original",original.display());
             for title in ["One", "Two"] {
                 assert!(v.attach_draft_context(
                     chat,
                     "Model View".into(),
                     title.into(),
-                    text.into(),
+                    text.clone(),
                     cx
                 ));
             }

@@ -6,7 +6,9 @@
 //! knows nothing about what a panel does. It trusts only the program's validated stdout: the page
 //! has no way to reach the host. An explicitly paired program may also open a known thread.
 //!
-//! One panel instance at a time. Paired panels can opt into project scope.
+//! One panel instance at a time, owned by the chat it was opened for. It stays open while that chat
+//! is visible in any pane, and what it sends goes only to that chat. Paired panels can opt into
+//! project scope, which rebinds them once their chat is off screen.
 //! Drafts and thread navigation must match both the instance and current focus.
 use super::*;
 use smaller_talk_infrastructure::{PanelConversation, PanelEvent, PanelManifest, PanelProcess};
@@ -79,13 +81,18 @@ impl ChatsView {
         self.panel.session.is_some()
     }
 
+    /// Whether `chat` is in any pane, focused or not.
+    fn chat_visible(&self, chat: Uuid) -> bool {
+        self.panes.pane_of(chat).is_some()
+    }
+
     pub(super) fn sync_model_marks(&mut self) {
-        let active = self.active();
+        let panes = &self.panes;
         let Some(session) = self
             .panel
             .session
             .as_mut()
-            .filter(|s| s.model_view && s.ready && Some(s.chat) == active)
+            .filter(|s| s.model_view && s.ready && panes.pane_of(s.chat).is_some())
         else {
             return;
         };
@@ -139,24 +146,49 @@ impl ChatsView {
         cx.notify();
     }
 
-    /// The name shown in the pane while a panel is in it.
+    /// The name shown in the pane while a panel is in it. When another pane has focus it also
+    /// says which chat the panel belongs to.
     pub(super) fn panel_name(&self) -> Option<String> {
-        self.panel.session.as_ref().map(|s| s.name.clone())
+        let session = self.panel.session.as_ref()?;
+        if self.active() == Some(session.chat) {
+            return Some(session.name.clone());
+        }
+        let title = self
+            .chats
+            .iter()
+            .find(|c| c.id == session.chat)
+            .map_or_else(|| "New chat".into(), |c| self.display_title(c));
+        Some(format!("{} · for {title}", session.name))
     }
 
-    /// Rebind an opted-in panel only within its original paired project. Invalidate
-    /// queued commands before exposing the new conversation to the helper.
+    /// True if the panel should close because its chat left the screen. Focusing another
+    /// visible pane changes nothing.
     pub(super) fn panel_chat_changed(&mut self) -> bool {
         let Some(s) = self.panel.session.as_ref() else {
             return false;
         };
-        if self.active() == Some(s.chat) {
+        if self.chat_visible(s.chat) {
             return false;
         }
-        let Some(focus) = s.focus else { return true };
-        let Ok((chat, _)) = self.panel_target(&s.id) else {
-            return true;
+        match self.active() {
+            Some(chat) => !self.rebind_panel(chat),
+            None => true,
+        }
+    }
+
+    /// Move an opted-in panel to `chat`, only within its original paired project. Queued
+    /// commands are invalidated before the new conversation is exposed to the helper.
+    fn rebind_panel(&mut self, chat: Uuid) -> bool {
+        let Some(s) = self.panel.session.as_ref() else {
+            return false;
         };
+        if s.chat == chat {
+            return true;
+        }
+        let Some(focus) = s.focus else { return false };
+        if self.panel_target_for(Some(chat), &s.id).is_err() {
+            return false;
+        }
         let context = self.panel_chat(chat);
         let s = self.panel.session.as_mut().unwrap();
         s.chat = chat;
@@ -164,12 +196,12 @@ impl ChatsView {
         s.focus = Some(focus + 1);
         s.process.focus_changed(focus + 1, context);
         self.browser.clear_error();
-        false
+        true
     }
 
     pub(super) fn open_waiting_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = &self.panel.session else { return };
-        if self.active() != Some(s.chat) {
+        if !self.chat_visible(s.chat) {
             return;
         }
         let Some(thread) = s.waiting.clone() else {
@@ -234,7 +266,10 @@ impl ChatsView {
             });
             self.draft_changed(chat, cx);
         }
-        self.focus_composer = self.panel.edit.is_none();
+        // Never move the keys away from another pane the user has focused.
+        if self.active() == Some(chat) {
+            self.focus_composer = self.panel.edit.is_none();
+        }
         cx.notify();
         true
     }
@@ -282,8 +317,11 @@ impl ChatsView {
 
     /// The focused chat and its project folder, if a panel may open for it.
     pub(super) fn panel_target(&self, panel: &str) -> Result<(Uuid, PathBuf), String> {
-        let chat = self
-            .active()
+        self.panel_target_for(self.active(), panel)
+    }
+
+    fn panel_target_for(&self, chat: Option<Uuid>, panel: &str) -> Result<(Uuid, PathBuf), String> {
+        let chat = chat
             .filter(|chat| self.states.contains_key(chat))
             .ok_or("Open a project chat to use a panel.")?;
         let state = &self.states[&chat];
@@ -402,7 +440,7 @@ impl ChatsView {
     }
 
     /// Apply what panel `instance` reported, unless it is not the current panel or its chat is
-    /// no longer the focused one.
+    /// no longer on screen. Everything is applied to that chat, whichever pane has focus.
     pub(super) fn panel_event(
         &mut self,
         instance: u64,
@@ -423,10 +461,6 @@ impl ChatsView {
             return;
         };
         let (chat, name, ready) = (session.chat, session.name.clone(), session.ready);
-        if self.active() != Some(chat) {
-            self.close_panel(window, cx, None);
-            return;
-        }
         let workspace =
             matches!(event, PanelEvent::WorkspaceReady(_)) && self.paired_panel(&session.id);
         match event {
@@ -531,8 +565,9 @@ impl ChatsView {
                 .ok_or(waiting)?
                 .chat
         };
+        let owner = self.panel.session.as_ref().ok_or(waiting)?.chat;
         let (_, project) = self
-            .panel_target(panel)
+            .panel_target_for(Some(owner), panel)
             .map_err(|_| "Open this panel in its connected project.")?;
         let bound = ext.service.binding().chat;
         let target_project = self
@@ -556,16 +591,16 @@ impl ChatsView {
         {
             return Err(waiting);
         }
-        if self.active() != Some(target)
-            && self
+        if target == owner {
+            if self.active() != Some(target) {
+                self.open_chat(target, None, cx);
+            }
+        } else {
+            let rebind = self
                 .panel
                 .session
                 .as_ref()
-                .is_some_and(|s| s.focus.is_some())
-        {
-            self.open_chat(target, None, cx);
-            self.panel_chat_changed();
-        } else if self.active() != Some(target) {
+                .is_some_and(|s| s.focus.is_some());
             let manifest = self
                 .panel
                 .installed
@@ -573,9 +608,19 @@ impl ChatsView {
                 .find(|m| m.id == panel)
                 .cloned()
                 .ok_or(waiting)?;
-            self.close_panel(window, cx, None);
+            if !rebind {
+                self.close_panel(window, cx, None);
+            }
+            // The panel navigates its own pane, not whichever one has focus.
+            if let Some(pane) = self.panes.pane_of(owner) {
+                self.panes.focus(pane);
+            }
             self.open_chat(target, None, cx);
-            self.start_panel(manifest, target, project, Some(thread), window, cx);
+            if !rebind {
+                self.start_panel(manifest, target, project, Some(thread), window, cx);
+            } else if !self.rebind_panel(target) {
+                self.close_panel(window, cx, None);
+            }
         }
         if let Some(id) = request {
             self.open_extension_reply(id, window, cx);
@@ -907,7 +952,12 @@ mod tests {
         });
         view.update(cx, |v, cx| {
             v.panel.session.as_mut().unwrap().focus = Some(0);
+            v.split_pane(panes::Axis::Row, cx);
             v.open_chat(bound, None, cx);
+            // Its chat is still in the other pane, so focus alone rebinds nothing.
+            assert!(!v.panel_chat_changed());
+            assert_eq!(v.panel.session.as_ref().unwrap().chat, target);
+            v.close_pane(v.panes.pane_of(target).unwrap(), cx);
             assert!(!v.panel_chat_changed());
             let session = v.panel.session.as_ref().unwrap();
             assert_eq!(session.chat, bound);
@@ -1139,6 +1189,196 @@ mod tests {
         assert!(draft(&view, cx, chat).contains("> fresh"));
         view.update_in(cx, |v, window, cx| v.close_panel(window, cx, None));
         assert!(harness.sent().is_empty());
+    }
+
+    fn another_chat(harness: &Harness) -> Uuid {
+        harness
+            .runtime
+            .block_on(harness.services.chats.create_empty_chat())
+            .unwrap()
+            .id
+    }
+
+    /// Split the window, show `chat` in the new pane and leave that pane focused.
+    fn split_with(view: &Entity<ChatsView>, cx: &mut gpui::VisualTestContext, chat: Uuid) {
+        view.update_in(cx, |v, window, cx| {
+            v.split_pane(panes::Axis::Row, cx);
+            v.sync_browser(false, window, cx);
+            // An empty pane has focus, and the panel's chat is still on screen.
+            assert!(v.panel_is_open());
+            v.open_chat(chat, None, cx);
+        });
+        wait(view, cx, |v| v.states.get(&chat).is_some_and(|s| s.loaded));
+    }
+
+    fn attach(
+        view: &Entity<ChatsView>,
+        cx: &mut gpui::VisualTestContext,
+        instance: u64,
+        title: &str,
+    ) {
+        view.update_in(cx, |v, window, cx| {
+            v.panel_event(
+                instance,
+                PanelEvent::Context {
+                    focus: None,
+                    prompt: Some("Explain this".into()),
+                    title: title.into(),
+                    text: "Reference".into(),
+                },
+                window,
+                cx,
+            )
+        });
+    }
+
+    #[gpui::test]
+    fn focusing_another_visible_pane_keeps_the_panel_and_its_owner(cx: &mut TestAppContext) {
+        let installed = Installed::new("normal");
+        let mut harness = Harness::new();
+        let owner = harness.chat;
+        let other = another_chat(&harness);
+        let (view, cx) = open(&mut harness, &installed, cx);
+        toggle(&view, cx);
+        ready(&view, cx);
+        let instance = view.read_with(cx, |v, _| v.panel.session.as_ref().unwrap().instance);
+        view.update(cx, |v, _| {
+            v.browser.width = 444.;
+            v.panel.session.as_mut().unwrap().model_view = true;
+        });
+        split_with(&view, cx, other);
+
+        // Keys stay in the focused composer while the panel adds things to its own chat.
+        view.update_in(cx, |v, window, cx| {
+            v.states[&other].composer.focus_handle(cx).focus(window, cx);
+        });
+        attach(&view, cx, instance, "Part");
+        view.update_in(cx, |v, window, cx| {
+            v.panel_event(instance, PanelEvent::Draft("note".into()), window, cx);
+            v.sync_browser(false, window, cx);
+            v.sync_model_marks();
+            let session = v.panel.session.as_ref().unwrap();
+            assert_eq!((session.instance, session.chat), (instance, owner));
+            assert_eq!(session.marks.as_deref(), Some(&[][..]));
+            assert_eq!(v.browser.width, 444.);
+            assert_eq!(v.active(), Some(other));
+            assert_eq!(v.states[&owner].panel_context.len(), 1);
+            assert!(v.states[&other].panel_context.is_empty());
+            let owned = v.states[&owner].composer.read(cx).content();
+            assert!(
+                owned.contains("Explain this") && owned.contains("> note"),
+                "{owned}"
+            );
+            assert_eq!(v.states[&other].composer.read(cx).content(), "");
+            assert!(
+                v.states[&other]
+                    .composer
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+            assert!(v.panel_name().unwrap().starts_with("Fixture $name · for "));
+        });
+        assert!(!installed.state.join("closed").exists());
+
+        // Closing it from the other pane's menu is still an explicit close.
+        toggle(&view, cx);
+        view.read_with(cx, |v, _| assert!(!v.panel_is_open()));
+        eventually("stdin to close", || installed.state.join("closed").exists());
+        assert!(harness.sent().is_empty());
+    }
+
+    #[gpui::test]
+    fn removing_the_panels_chat_from_the_screen_closes_it(cx: &mut TestAppContext) {
+        let installed = Installed::new("normal");
+        let mut harness = Harness::new();
+        let owner = harness.chat;
+        let other = another_chat(&harness);
+        let (view, cx) = open(&mut harness, &installed, cx);
+        for how in ["tab", "pane", "replaced", "deleted"] {
+            let chat = if how == "deleted" { other } else { owner };
+            let kept = if how == "deleted" { owner } else { other };
+            view.update(cx, |v, cx| {
+                v.panes = panes::Panes::new(None);
+                v.open_chat(chat, None, cx);
+            });
+            wait(&view, cx, |v| v.states.get(&chat).is_some_and(|s| s.loaded));
+            view.update(cx, |v, _| {
+                let project = v.projects[0].id.to_string();
+                v.states.get_mut(&chat).unwrap().preferences.project_id = Some(project);
+            });
+            toggle(&view, cx);
+            ready(&view, cx);
+            let instance = view.read_with(cx, |v, _| v.panel.session.as_ref().unwrap().instance);
+            split_with(&view, cx, kept);
+            view.update_in(cx, |v, window, cx| {
+                let pane = v.panes.pane_of(chat).unwrap();
+                match how {
+                    "tab" => v.close_tab(chat, cx),
+                    "pane" => v.close_pane(pane, cx),
+                    "replaced" => {
+                        v.panes.focus(pane);
+                        v.new_chat(cx);
+                    }
+                    _ => v.apply_event(UiEvent::Deleted(chat), cx),
+                }
+                v.sync_browser(false, window, cx);
+                assert!(!v.panel_is_open(), "{how}");
+            });
+            // A late event reaches neither the chat that left nor the one that stayed.
+            attach(&view, cx, instance, "Late");
+            view.read_with(cx, |v, _| {
+                assert!(
+                    v.states.values().all(|s| s.panel_context.is_empty()),
+                    "{how}"
+                );
+            });
+        }
+        assert!(harness.sent().is_empty());
+    }
+
+    #[gpui::test]
+    fn a_draft_keeps_its_panel_through_first_send_in_a_split(cx: &mut TestAppContext) {
+        use smaller_talk_application::WorkspaceWrites;
+        let installed = Installed::new("normal");
+        let mut harness = Harness::new();
+        let other = harness.chat;
+        let (view, cx) = open(&mut harness, &installed, cx);
+        let project = view.read_with(cx, |v, _| v.projects[0].clone());
+        harness
+            .runtime
+            .block_on(harness.store.save_project(&project))
+            .unwrap();
+        let chat = view.update(cx, |v, cx| {
+            v.new_chat_in_project(project.id, cx);
+            v.active().unwrap()
+        });
+        toggle(&view, cx);
+        ready(&view, cx);
+        let instance = view.read_with(cx, |v, _| v.panel.session.as_ref().unwrap().instance);
+        split_with(&view, cx, other);
+        attach(&view, cx, instance, "Part");
+        view.update(cx, |v, cx| {
+            let settings = &mut v.states.get_mut(&chat).unwrap().preferences.execution;
+            settings.model = Some("fixture".into());
+            v.provider_status
+                .insert(settings.provider, ProviderReadiness::Ready);
+            v.send(chat, cx);
+        });
+        wait(&view, cx, |v| !v.states[&chat].enqueue_pending);
+        view.read_with(cx, |v, _| {
+            assert!(!v.is_new_chat(chat), "{:?}", v.states[&chat].error);
+            assert_eq!(v.active(), Some(other));
+            let session = v.panel.session.as_ref().unwrap();
+            assert_eq!((session.instance, session.chat), (instance, chat));
+        });
+        attach(&view, cx, instance, "After send");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.states[&chat].panel_context.len(), 1);
+            assert!(v.states[&other].panel_context.is_empty());
+        });
+        harness.chat = chat;
+        assert_eq!(harness.sent().len(), 1);
+        toggle(&view, cx);
     }
 
     #[gpui::test]

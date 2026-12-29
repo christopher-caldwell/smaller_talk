@@ -63,7 +63,7 @@ pub(crate) struct BrowserUi {
     annotating: bool,
     error: Option<String>,
     /// Width of the pane; zero until first shown.
-    width: f32,
+    pub(super) width: f32,
     resize: Option<DividerDrag>,
     /// Marks whose screenshot is still being written.
     saving: std::collections::HashSet<String>,
@@ -407,6 +407,10 @@ impl ChatsView {
 
     /// Make the page's pins match the focused chat's annotations.
     fn sync_pins(&mut self) {
+        // A panel's page is not a browser page: no chat's comments are drawn on it.
+        if self.panel_is_open() {
+            return;
+        }
         let Some(host) = &self.browser.host else {
             return;
         };
@@ -560,7 +564,7 @@ impl ChatsView {
 
     /// Show or hide the web view for this frame and keep its pins in step with the chat.
     pub(super) fn sync_browser(&mut self, overlays: bool, window: &Window, cx: &mut Context<Self>) {
-        // A panel belongs to the chat it was opened for.
+        // A panel closes once the chat it belongs to is off screen.
         if self.panel_chat_changed() {
             self.close_panel(window, cx, None);
             return;

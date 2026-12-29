@@ -28,7 +28,8 @@ Open the **Pane layout** menu (the panes button at the top of a chat). Each inst
 - One panel at a time. If the ordinary browser is open, or another panel is, you are told to close it first; nothing is replaced.
 - The pane appears when the program reports its page. If it has not within 10 seconds, it is closed with a message.
 - The pane has back, forward, reload and close. It has no address bar and no annotation button, and you can close it from the Pane layout menu.
-- It is closed, and its program told to exit, when you close the pane, change the focused chat or pane, the program ends, or the app quits. Paired programs can opt into the same-project exception below.
+- The panel belongs to the chat it was opened for. It stays open, with its page and width, while that chat is visible in any split pane. Focusing or typing in another pane does not move it: attachments, inserted text, marks and reviews still go only to its own chat, and the panel's toolbar names that chat.
+- It is closed, and its program told to exit, when you close it, its chat leaves the screen (another chat takes its pane, or its tab or pane is closed, or the chat is deleted), the program ends, or the app quits. Paired programs can opt into the same-project exception below.
 
 ## Program interface
 
@@ -48,7 +49,7 @@ After a user asks to visit a conversation, the paired program can emit `{"type":
 
 ### Keep a paired panel open across chats
 
-When a paired open includes `"focus":0`, the program may include `"scope":"project"` in its ready message. The webview stays mounted as the user changes conversations within the bound project. Leaving the project closes it. For each change the host sends a newer focus number on stdin, for example `{"type":"focus","focus":1,"chat":"…","chat_title":"…"}`. Unsaved chats omit both chat fields. Only the latest focus matters and intermediate updates may be skipped.
+When a paired open includes `"focus":0`, the program may include `"scope":"project"` in its ready message. The webview stays mounted as the user changes conversations within the bound project. Leaving the project closes it. In a split window it stays with its chat while that chat is visible, and follows the focused chat only once it is not. For each change the host sends a newer focus number on stdin, for example `{"type":"focus","focus":1,"chat":"…","chat_title":"…"}`. Unsaved chats omit both chat fields. Only the latest focus matters and intermediate updates may be skipped.
 
 Echo the focus captured at the user's click on every titled draft and open_thread message. The host ignores stale destinations. For a newly created thread, an open_thread without a request can wait for the first matching extension event. Changing chat cancels that pending navigation. An extension cannot open arbitrary chat IDs.
 
@@ -76,7 +77,7 @@ To close, the host closes stdin. The program should exit promptly; after 2 secon
 - Untitled drafts are appended to the focused chat's composer in one undoable edit, after any existing draft, headed `Text from name (local panel):` with every line prefixed `> `. Each `$` is escaped so the text cannot create a skill mention or start a command. Your draft, attachments, mentions and annotations are kept, and the composer is focused so you can edit it.
 - Nothing is sent, queued or answered. Sending stays your action.
 - The page can run its own scripts but has no way to call the app: the only input the app trusts is the program's stdout. Page scripts cannot insert drafts. Like any browser page it can follow links, and the host does not restrict where.
-- Events from a closed panel, an older panel or another chat are ignored. If the draft cannot take the text right now, a message says so and nothing is lost silently.
+- Events from a closed panel, an older panel or a chat that is no longer on screen are ignored. If the draft cannot take the text right now, a message says so and nothing is lost silently.
 
 ## Try it with the test fixture
 

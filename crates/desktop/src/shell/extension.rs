@@ -367,7 +367,7 @@ impl ChatsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.active() != Some(chat) {
+        if self.panes.pane_of(chat).is_none() {
             return false;
         }
         let Some(state) = self.states.get(&chat) else {
@@ -389,7 +389,9 @@ impl ChatsView {
         if composer.read(cx).text().len() == existing.len() {
             return false;
         }
-        composer.focus_handle(cx).focus(window, cx);
+        if self.active() == Some(chat) {
+            composer.focus_handle(cx).focus(window, cx);
+        }
         self.draft_changed(chat, cx);
         true
     }

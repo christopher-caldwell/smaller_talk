@@ -1158,8 +1158,7 @@ impl<U: UnitOfWork + 'static> Coordinator<U> {
                 }
                 if self.follow_ups.get(&chat) == Some(&id) {
                     return Err(
-                        "Claude's reply to finished background work shows once this turn ends."
-                            .into(),
+                        "The reply to finished background work appears when this turn ends.".into(),
                     );
                 }
                 if self

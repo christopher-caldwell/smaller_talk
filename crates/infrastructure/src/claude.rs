@@ -25,7 +25,9 @@ use tokio::{
 mod delegation;
 mod inputs;
 mod plan;
+mod provider;
 mod session;
+pub(crate) use provider::ClaudeCli;
 pub(crate) use session::ClaudeSessions;
 use session::{ClaudeProcess, ProcessWatch, Startup};
 

@@ -20,6 +20,8 @@ const CLIENT_TITLE: &str = "Smaller Talk";
 const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 mod delegation;
+mod provider;
+pub(crate) use provider::{CodexCli, installed_executable};
 mod session;
 
 pub(crate) use session::CodexSessions;

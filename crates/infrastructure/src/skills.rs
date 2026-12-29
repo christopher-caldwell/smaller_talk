@@ -25,21 +25,8 @@ impl SkillCatalog for AgentRouter {
         provider: Provider,
         workspace: &Path,
     ) -> Result<Vec<SkillDescriptor>, ExecutionError> {
-        let executable = self.executable_for(provider)?;
-        match provider {
-            Provider::Codex => {
-                crate::CodexAdapter::new(executable)
-                    .discover_skills(workspace)
-                    .await
-            }
-            Provider::Claude => {
-                let locations = self.skill_locations();
-                let workspace = workspace.to_owned();
-                tokio::task::spawn_blocking(move || claude_skills(&locations, &workspace))
-                    .await
-                    .map_err(|e| ExecutionError::with_source("Skill discovery stopped", e))?
-            }
-        }
+        let launch = self.launch(provider)?;
+        self.cli(provider).discover_skills(launch, workspace).await
     }
     async fn inspect(&self, reference: &SkillReference) -> Result<String, ExecutionError> {
         let metadata = tokio::fs::metadata(&reference.path)
@@ -370,10 +357,11 @@ pub(crate) fn validate_selected(
         }
         selected.insert(&r.path);
     }
-    if provider == Provider::Claude && selected.len() > 1 {
-        return Err(ExecutionError::new(
-            "Claude supports one explicit skill per message",
-        ));
+    if let Some(limit) = provider.explicit_skill_limit()
+        && selected.len() > limit
+        && let Some(message) = provider.skill_limit_message()
+    {
+        return Err(ExecutionError::new(message));
     }
     Ok(())
 }

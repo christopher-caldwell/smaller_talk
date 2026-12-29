@@ -64,10 +64,9 @@ export const Dock: FC<Props> = ({ chat, unsent, onUnsent, onStarted, control }) 
     onSuccess: () => setPicking(false),
   })
 
-  const model = catalog.data?.providers
-    .find(({ provider }) => provider === choice?.provider)
-    ?.models.find(({ id }) => id === choice?.model)
-  const label = model?.label ?? (choice?.model || (choice?.provider === 'claude' ? 'Claude' : 'Model'))
+  const provider = catalog.data?.providers.find((p) => p.provider === choice?.provider)
+  const model = provider?.models.find(({ id }) => id === choice?.model)
+  const label = model?.label ?? (choice?.model || provider?.label || 'Model')
   const effort = [choice?.effort, choice?.plan ? 'Plan' : null].filter(Boolean).join(' · ') || 'Default'
   const attempt = control?.attempt
   const unconfirmed = send.error instanceof RequestError && send.error.status === 0

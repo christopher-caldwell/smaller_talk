@@ -1,5 +1,42 @@
 use super::*;
 
+const PROVIDER_HEADING_HEIGHT: gpui::Pixels = px(26.);
+
+// Lay out the headings after the scroll view has positioned the rows for this frame.
+fn model_headings(scroll: ScrollHandle, groups: Vec<(Provider, usize)>) -> impl IntoElement {
+    gpui::container_query(move |_, _, _| {
+        let offset = scroll.offset().y - scroll.bounds().top();
+        let mut layer = div().size_full();
+        let mut next = gpui::Pixels::MAX;
+        for (provider, index) in groups.into_iter().rev() {
+            let Some(bounds) = scroll.bounds_for_item(index) else {
+                continue;
+            };
+            let start = bounds.top() + offset;
+            let top = start.max(px(0.)).min(next - PROVIDER_HEADING_HEIGHT);
+            next = start;
+            layer = layer.child(
+                row()
+                    .debug_selector(move || format!("model-group-{}", provider.key()))
+                    .absolute()
+                    .top(top)
+                    .w_full()
+                    .h(PROVIDER_HEADING_HEIGHT)
+                    .bg(rgb(MENU))
+                    .block_mouse_except_scroll()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(MUTED))
+                    .child(provider.label())
+                    .child(div().flex_1().h(px(1.)).bg(rgb(BORDER))),
+            );
+        }
+        layer
+    })
+    .absolute()
+    .inset_0()
+}
+
 /// Puts chat `id` on the clipboard in the same text form as its `chats.id` row.
 pub(super) fn copy_chat_id(id: Uuid, cx: &mut gpui::App) {
     cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.to_string()));
@@ -132,8 +169,13 @@ impl ChatsView {
                     .flex()
                     .flex_col()
                     .gap_1();
+                let mut groups = Vec::new();
                 for (index, choice) in choices.into_iter().enumerate() {
                     let action = choice.action;
+                    let provider = match &action {
+                        PickerAction::Model(provider, _) => Some(*provider),
+                        _ => None,
+                    };
                     let description = match &action {
                         PickerAction::Permission(mode)
                         | PickerAction::SettingsPermission(_, mode)
@@ -142,42 +184,65 @@ impl ChatsView {
                         }
                         _ => None,
                     };
-                    items = items.child(
-                        compact_button(element_id("picker-choice", index), "")
-                            .aria_label(choice.label.clone())
-                            .w_full()
-                            .py_1()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().w(px(12.)).flex_shrink_0().child(if choice.selected {
-                                "✓"
-                            } else {
-                                ""
-                            }))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .child(div().truncate().child(choice.label))
-                                    .when_some(description, |item, description| {
-                                        item.child(
-                                            div()
-                                                .text_size(px(11.))
-                                                .text_color(rgb(MUTED))
-                                                .child(description),
-                                        )
-                                    }),
-                            )
-                            .bg(rgb(if index == self.popup_index {
-                                PANEL_HOVER
-                            } else {
-                                MENU
-                            }))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.choose_picker(action.clone(), window, cx)
-                            })),
-                    );
+                    let button = compact_button(element_id("picker-choice", index), "")
+                        .map(|button| match provider {
+                            Some(p) => {
+                                let full_name = format!("{} · {}", p.label(), choice.label);
+                                button
+                                    .aria_label(full_name.clone())
+                                    .tooltip(hint(full_name))
+                            }
+                            None => button.aria_label(choice.label.clone()),
+                        })
+                        .w_full()
+                        .py_1()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().w(px(12.)).flex_shrink_0().child(if choice.selected {
+                            "✓"
+                        } else {
+                            ""
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .child(div().truncate().child(choice.label))
+                                .when_some(description, |item, description| {
+                                    item.child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(rgb(MUTED))
+                                            .child(description),
+                                    )
+                                }),
+                        )
+                        .bg(rgb(if index == self.popup_index {
+                            PANEL_HOVER
+                        } else {
+                            MENU
+                        }))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.choose_picker(action.clone(), window, cx)
+                        }));
+                    if let Some(p) = provider {
+                        let first = groups.last().is_none_or(|&(previous, _)| previous != p);
+                        if first {
+                            groups.push((p, index));
+                        }
+                        // Include the heading in scroll_to_item's reveal area, but only
+                        // add visible space for it before the first model in a group.
+                        items = items.child(
+                            div()
+                                .flex_shrink_0()
+                                .pt(PROVIDER_HEADING_HEIGHT)
+                                .when(!first, |r| r.mt(-PROVIDER_HEADING_HEIGHT))
+                                .child(button),
+                        );
+                    } else {
+                        items = items.child(button);
+                    }
                 }
                 if no_choices && matches!(popup, Popup::Settings(_)) {
                     items = items.child(div().p_2().child(muted(
@@ -188,7 +253,7 @@ impl ChatsView {
                     if no_choices {
                         items = items.child(div().p_2().child(muted("No matching models")));
                     }
-                    for provider in [Provider::Codex, Provider::Claude] {
+                    for provider in PROVIDERS {
                         if !self.app_settings.provider(provider).enabled {
                             continue;
                         }
@@ -197,8 +262,8 @@ impl ChatsView {
                                 let status = self
                                     .provider_status
                                     .get(&provider)
-                                    .map(|s| s.label())
-                                    .unwrap_or("Checking sign-in…");
+                                    .map(|s| provider.readiness_label(s))
+                                    .unwrap_or("Checking status…");
                                 items =
                                     items.child(muted(format!("{}: {status}", provider.label())));
                             }
@@ -215,15 +280,14 @@ impl ChatsView {
                         }
                     }
                 }
-                content = content
-                    .child(
+                if !matches!(popup, Popup::Models) {
+                    content = content.child(
                         div()
                             .px_2()
                             .py_1()
                             .text_size(px(11.))
                             .text_color(rgb(MUTED))
                             .child(match popup {
-                                Popup::Models => "Select model".to_owned(),
                                 Popup::Settings(picker) => picker.title().to_owned(),
                                 Popup::Permissions => format!(
                                     "{} permissions · This conversation",
@@ -234,8 +298,23 @@ impl ChatsView {
                                 ),
                                 _ => "Reasoning effort".to_owned(),
                             }),
-                    )
-                    .child(items);
+                    );
+                }
+                if groups.is_empty() {
+                    content = content.child(items);
+                } else {
+                    content = content.child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .overflow_hidden()
+                            .child(items)
+                            .child(model_headings(self.popup_scroll.clone(), groups)),
+                    );
+                }
                 if matches!(popup, Popup::Models) {
                     content = content.child(
                         compact_button("manage-models", "Manage models…")
@@ -823,6 +902,104 @@ impl ChatsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn open_groups(view: &Entity<ChatsView>, cx: &mut gpui::VisualTestContext, count: usize) {
+        view.update_in(cx, |v, window, cx| {
+            for provider in [Provider::Codex, Provider::Claude] {
+                let models = (0..count)
+                    .map(|index| ModelCapability {
+                        id: format!("shared-{index}"),
+                        label: "Shared".into(),
+                        efforts: vec![],
+                        default_effort: None,
+                        images: false,
+                        is_default: index == 0,
+                    })
+                    .collect();
+                v.catalogs
+                    .insert(provider, Ok(ProviderCapabilities { provider, models }));
+            }
+            v.open_picker(Popup::Models, window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn model_heading_pins_until_the_next_provider_pushes_it_out(cx: &mut gpui::TestAppContext) {
+        let mut harness = crate::shell::run_blocks::tests::Harness::new();
+        let (view, cx) = harness.open("Answer", cx);
+        open_groups(&view, cx, 20);
+        let scroll = view.read_with(cx, |v, _| v.popup_scroll.clone());
+        let top = scroll.bounds().top();
+        let boundary = scroll.bounds_for_item(20).unwrap().top() - top;
+        let scroll_to = |distance: gpui::Pixels, cx: &mut gpui::VisualTestContext| {
+            scroll.set_offset(gpui::point(px(0.), -distance));
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        };
+        scroll_to(boundary / 2., cx);
+        assert_eq!(cx.debug_bounds("model-group-codex").unwrap().top(), top);
+        scroll_to(boundary - PROVIDER_HEADING_HEIGHT / 2., cx);
+        let old = cx.debug_bounds("model-group-codex").unwrap();
+        let new = cx.debug_bounds("model-group-claude").unwrap();
+        assert!(old.top() < top && new.top() > top);
+        assert_eq!(old.bottom(), new.top());
+        scroll_to(boundary + PROVIDER_HEADING_HEIGHT, cx);
+        let pinned = cx.debug_bounds("model-group-claude").unwrap();
+        assert_eq!(pinned.top(), top);
+
+        let before = scroll.offset().y;
+        cx.simulate_event(gpui::MouseMoveEvent {
+            position: pinned.center(),
+            pressed_button: None,
+            modifiers: Default::default(),
+        });
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: pinned.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-60.))),
+            modifiers: Default::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+        });
+        cx.run_until_parked();
+        assert!(scroll.offset().y < before);
+        assert_eq!(cx.debug_bounds("model-group-claude").unwrap(), pinned);
+
+        // Keyboard selection scrolls back to the second model under the first heading.
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("model-group-codex").unwrap().top(), top);
+        assert_eq!(
+            scroll.bounds_for_item(1).unwrap().top() + scroll.offset().y,
+            top
+        );
+    }
+
+    #[gpui::test]
+    fn model_groups_follow_search_and_skip_headings_during_navigation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut harness = crate::shell::run_blocks::tests::Harness::new();
+        let (view, cx) = harness.open("Answer", cx);
+        open_groups(&view, cx, 1);
+        let first = cx.debug_bounds("model-group-codex").unwrap();
+        let second = cx.debug_bounds("model-group-claude").unwrap();
+        assert!(first.bottom() < second.top());
+        cx.simulate_keystrokes("down");
+        view.read_with(cx, |v, _| {
+            let choices = v.picker_choices();
+            assert_eq!(choices.len(), 2);
+            let selected = &choices[v.popup_index];
+            assert_eq!(selected.label, "Shared");
+            assert!(matches!(
+                selected.action,
+                PickerAction::Model(Provider::Claude, _)
+            ));
+        });
+        cx.simulate_input("claude");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("model-group-codex").is_none());
+        assert!(cx.debug_bounds("model-group-claude").is_some());
+    }
 
     #[gpui::test]
     fn copied_chat_id_is_the_stored_identifier(cx: &mut gpui::TestAppContext) {

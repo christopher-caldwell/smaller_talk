@@ -29,6 +29,7 @@ export const ModelPicker: FC<Props> = ({ choice, accessLabel, error, onClose, on
   const selection = picked ?? choice ?? catalog.data?.default ?? null
   const options = catalog.data?.providers.flatMap((p) => p.models.map((m) => ({ ...m, provider: p.provider }))) ?? []
   const current = options.find((m) => m.provider === selection?.provider && m.id === selection.model)
+  const provider = catalog.data?.providers.find((p) => p.provider === selection?.provider)
   const access = catalog.data?.access?.find(({ provider }) => provider === selection?.provider)
   const currentAccess = selection?.provider === choice?.provider ? accessLabel : undefined
   const accessName =
@@ -101,7 +102,7 @@ export const ModelPicker: FC<Props> = ({ choice, accessLabel, error, onClose, on
       ) : null}
       {page === 'model' ? (
         <>
-          {selection ? (
+          {selection && provider?.planMode !== false ? (
             <div className="model-mode">
               <p id="chat-mode-label">Mode</p>
               <div className="mode-choice" role="group" aria-labelledby="chat-mode-label">
@@ -138,7 +139,9 @@ export const ModelPicker: FC<Props> = ({ choice, accessLabel, error, onClose, on
                     provider: model.provider,
                     model: model.id,
                     effort: model.defaultEffort,
-                    plan: selection?.plan ?? false,
+                    plan:
+                      (selection?.plan ?? false) &&
+                      catalog.data?.providers.find((p) => p.provider === model.provider)?.planMode !== false,
                     permission: model.provider === selection?.provider ? selection.permission : undefined,
                   })
                 }

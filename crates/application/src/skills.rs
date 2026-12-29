@@ -169,10 +169,11 @@ impl SkillService {
                 selected.push(entry.clone());
             }
         }
-        if provider == Provider::Claude && selected.len() > 1 {
-            return Err(SkillError::Unresolved(
-                "Claude supports one explicit skill per message".into(),
-            ));
+        if let Some(limit) = provider.explicit_skill_limit()
+            && selected.len() > limit
+            && let Some(message) = provider.skill_limit_message()
+        {
+            return Err(SkillError::Unresolved(message));
         }
         Ok(selected)
     }
@@ -323,6 +324,38 @@ mod tests {
         }
         async fn inspect(&self, _: &SkillReference) -> Result<String, ExecutionError> {
             Ok("instructions".into())
+        }
+    }
+    #[tokio::test]
+    async fn a_provider_without_a_skill_limit_accepts_two_and_a_limited_one_refuses() {
+        let service = SkillService::new(Arc::new(Catalog {
+            revision: AtomicU64::new(0),
+            calls: AtomicUsize::new(0),
+        }));
+        let workspace = Path::new("/work");
+        for provider in PROVIDERS {
+            let entries = service.list(provider, workspace, false).await.unwrap();
+            let mentions: Vec<_> = entries
+                .iter()
+                .zip([0..7, 8..15])
+                .map(|(entry, range)| SkillMention {
+                    range,
+                    reference: entry.reference.clone(),
+                })
+                .collect();
+            let result = service
+                .validate(provider, workspace, "$review $review", &mentions, false)
+                .await;
+            match provider.explicit_skill_limit() {
+                Some(1) => assert_eq!(
+                    result.unwrap_err().to_string(),
+                    format!(
+                        "{} supports one explicit skill per message. Replace or remove the skill, or refresh Skills.",
+                        provider.label()
+                    )
+                ),
+                _ => assert_eq!(result.unwrap().len(), 2),
+            }
         }
     }
     #[tokio::test]

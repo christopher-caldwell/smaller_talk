@@ -209,6 +209,7 @@ async fn models(State(app): State<App>, headers: HeaderMap) -> Reply {
         "providers": models.providers.iter().map(|p| json!({
             "provider": p.provider.key(),
             "label": p.provider.label(),
+            "planMode": p.provider.supports_plan_mode(),
             "models": p.models.iter().map(|m| json!({
                 "id": m.id, "label": m.label, "efforts": m.efforts,
                 "defaultEffort": m.default_effort, "images": m.images,
@@ -218,7 +219,7 @@ async fn models(State(app): State<App>, headers: HeaderMap) -> Reply {
         "access": models.access_defaults.iter().map(|&(provider, configured)| json!({
             "provider": provider.key(),
             "defaultLabel": configured.label(),
-            "options": PermissionMode::ALL.iter().copied()
+            "options": provider.supported_permissions().iter().copied()
                 .filter(|&mode| phone_permission_allowed(configured, mode))
                 .map(|mode| json!({"id": mode, "label": mode.label(), "description": mode.description()}))
                 .collect::<Vec<_>>(),

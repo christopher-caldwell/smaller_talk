@@ -118,15 +118,9 @@ impl DisplayQueries for SqliteChatStore {
                 Ok(ResponseVariant {
                     message_id: Uuid::parse_str(&r.message_id).map_err(PersistenceError::new)?,
                     source_hash: r.source_hash,
-                    provider: match r.provider.as_str() {
-                        "codex" => Provider::Codex,
-                        "claude" => Provider::Claude,
-                        _ => {
-                            return Err(PersistenceError::new(std::io::Error::other(
-                                "Unknown rewrite provider",
-                            )));
-                        }
-                    },
+                    provider: Provider::from_key(&r.provider).ok_or_else(|| {
+                        PersistenceError::new(std::io::Error::other("Unknown rewrite provider"))
+                    })?,
                     model: r.model,
                     prompt_version: r.prompt_version,
                     text: r.text,

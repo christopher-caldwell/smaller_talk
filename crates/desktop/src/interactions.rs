@@ -737,10 +737,9 @@ fn summary_line(title: String, caption: Option<String>) -> gpui::Div {
 /// that, as the agent asked for them.
 pub(crate) fn start_chat_caption(preview: &LinkedChatPreview) -> Option<String> {
     let provider = preview.provider_label.clone().or_else(|| {
-        preview.requested_provider.as_deref().map(|key| match key {
-            "claude" => "Claude".to_owned(),
-            "codex" => "Codex".to_owned(),
-            other => other.to_owned(),
+        preview.requested_provider.as_deref().map(|key| {
+            smaller_talk_domain::Provider::from_key(key)
+                .map_or_else(|| key.to_owned(), |p| p.label().to_owned())
         })
     });
     let model = preview

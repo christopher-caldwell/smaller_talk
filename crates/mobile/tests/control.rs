@@ -272,6 +272,21 @@ async fn a_first_send_creates_one_chat_and_follow_ups_queue_once() {
 }
 
 #[tokio::test]
+async fn an_unsupported_plan_request_cannot_silently_select_chat_mode() {
+    let (host, mut client, _, _) = controlling().await;
+    let mut settings = host.settings.load().await.unwrap();
+    settings.provider_mut(Provider::OpenCode).enabled = true;
+    host.settings.save(&settings).await.unwrap();
+    let chat = host.chat().await;
+    let mut body = json!({"action": "model", "choice": choice()});
+    body["choice"]["provider"] = "opencode".into();
+    body["choice"]["plan"] = true.into();
+    assert_eq!(act(&mut client, chat, body.clone()).await.status, 400);
+    body["choice"]["plan"] = false.into();
+    assert_eq!(act(&mut client, chat, body).await.status, 200);
+}
+
+#[tokio::test]
 async fn compact_from_phone_uses_the_chat_coordinator_once() {
     let (mut host, mut client, _, _) = controlling().await;
     let chat = host.chat().await;

@@ -24,7 +24,8 @@ export type Segment = { id: string; generation: number; from: number; text: stri
 
 export type Access = 'supervised' | 'accept_edits' | 'auto' | 'full_access'
 export type Choice = {
-  provider: 'codex' | 'claude'
+  /** A provider key from the Mac's model list. */
+  provider: string
   model: string
   effort: string | null
   plan: boolean
@@ -34,6 +35,7 @@ export type Models = {
   providers: {
     provider: Choice['provider']
     label: string
+    planMode: boolean
     models: { id: string; label: string; efforts: string[]; defaultEffort: string | null; images: boolean }[]
   }[]
   default: Choice | null

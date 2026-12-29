@@ -227,6 +227,7 @@ async fn verify_live_skill(provider: Provider) {
     let base = match provider {
         Provider::Codex => ".agents/skills",
         Provider::Claude => ".claude/skills",
+        Provider::OpenCode => ".opencode/skills",
     };
     let skill = root.join(base).join("st-native-proof");
     std::fs::create_dir_all(&skill).unwrap();

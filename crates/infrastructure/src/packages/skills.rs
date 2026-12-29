@@ -45,6 +45,7 @@ impl Packages {
                 .claude_config
                 .clone()
                 .or_else(|| Some(locations.home.as_ref()?.join(".claude")))?,
+            Provider::OpenCode => crate::opencode::config_dir(locations.home.as_ref()?),
         };
         root.is_absolute().then(|| root.join("skills").join(id))
     }
@@ -78,7 +79,7 @@ impl Packages {
         if !manifest.has_skill() {
             return BTreeMap::new();
         }
-        [Provider::Codex, Provider::Claude]
+        smaller_talk_domain::PROVIDERS
             .into_iter()
             .map(|provider| {
                 let available = self.link_path(provider, &manifest.id).and_then(|path| {

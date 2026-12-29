@@ -86,15 +86,18 @@ impl ChatsView {
         };
         let settings = &self.states[&id].preferences.execution;
         match self.popup {
-            Some(Popup::Permissions) => PermissionMode::ALL
-                .into_iter()
+            Some(Popup::Permissions) => settings
+                .provider
+                .supported_permissions()
+                .iter()
+                .copied()
                 .map(|mode| PickerChoice {
                     label: mode.label().into(),
                     selected: settings.permission_mode() == mode,
                     action: PickerAction::Permission(mode),
                 })
                 .collect(),
-            Some(Popup::Models) => [Provider::Codex, Provider::Claude]
+            Some(Popup::Models) => PROVIDERS
                 .into_iter()
                 .filter(|provider| self.app_settings.provider(*provider).enabled)
                 .flat_map(|provider| match self.catalogs.get(&provider) {
@@ -111,7 +114,7 @@ impl ChatsView {
                                 )
                         })
                         .map(|model| PickerChoice {
-                            label: format!("{} · {}", provider.label(), model.label),
+                            label: model.label.clone(),
                             selected: settings.provider == provider
                                 && settings
                                     .model
@@ -279,6 +282,7 @@ impl ChatsView {
                 prefs.execution.provider = provider;
                 prefs.execution.model = Some(model);
                 prefs.execution.effort = None;
+                prefs.execution.plan_mode &= provider.supports_plan_mode();
             }
             PickerAction::Effort(effort) => prefs.execution.effort = effort,
             PickerAction::Permission(mode) => {

@@ -554,8 +554,11 @@ impl ChatsView {
                     })
                     .collect()
             }
-            ScheduleField::Permissions => PermissionMode::ALL
-                .into_iter()
+            ScheduleField::Permissions => execution
+                .provider
+                .supported_permissions()
+                .iter()
+                .copied()
                 .map(|mode| {
                     choice(
                         mode.label().into(),
@@ -594,7 +597,7 @@ impl ChatsView {
             ScheduleChoice::Day(day) => form.weekday = day,
             ScheduleChoice::Folder(project) => form.project = project,
             ScheduleChoice::Model(provider, model) => {
-                let mode = form.execution.permission_mode();
+                let mode = provider.nearest_permission(form.execution.permission_mode());
                 form.execution = ExecutionSettings {
                     provider,
                     model: Some(model),

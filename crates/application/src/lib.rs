@@ -1652,6 +1652,20 @@ fn validate_selection(
     files: &[Attachment],
     caps: &ProviderCapabilities,
 ) -> Result<(), ExecutionError> {
+    if settings.plan_mode && !settings.provider.supports_plan_mode() {
+        return Err(ExecutionError::new(
+            "Plan mode is unavailable with this provider. Switch to Chat.",
+        ));
+    }
+    if !settings
+        .provider
+        .supported_permissions()
+        .contains(&settings.permission_mode())
+    {
+        return Err(ExecutionError::new(
+            "The selected permissions are unavailable. Choose a supported access level.",
+        ));
+    }
     let model = match &settings.model {
         Some(id) => caps.models.iter().find(|m| m.id == *id),
         None => caps

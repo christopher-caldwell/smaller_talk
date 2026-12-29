@@ -77,7 +77,7 @@ The composer has a permission menu beside the model and effort controls. It iden
 | Auto | Use the provider's automatic action review. |
 | Full access | Allow commands and edits without routine approvals. |
 
-The adapters enforce these choices through native permission controls. Codex receives explicit approval, reviewer, and sandbox policies on thread start/resume and on each turn; Claude receives its permission-mode flag. Returning from an explicit mode to Provider default starts a [fresh native session](#context-and-storage) so a resumed Codex thread cannot retain its earlier elevated policy. Native account, organization, and explicit ask/deny policies still apply. Unsupported controls surface provider errors; when Claude reports a different effective mode, the composer shows the requested and effective selections.
+The adapters enforce these choices through native permission controls. Codex receives explicit approval, reviewer, and sandbox policies on thread start/resume and on each turn; Claude receives its permission-mode flag. Returning from an explicit mode to Provider default starts a [fresh native session](#context-and-storage) so a resumed Codex thread cannot retain its earlier elevated policy. [OpenCode](opencode.md#what-differs) offers a smaller set. Native account, organization, and explicit ask/deny policies still apply. Unsupported controls surface provider errors; when Claude reports a different effective mode, the composer shows the requested and effective selections.
 
 Chat/Plan remains a separate control. Permission changes are locked while an operation is running, and the selected choice is saved before another message can be sent. Response shortening keeps its separate isolated configuration.
 

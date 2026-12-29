@@ -24,14 +24,25 @@ pub(crate) enum SettingsPicker {
     Schedule(schedules::ScheduleField),
 }
 
+/// Picker anchors are static strings, so each registered provider's is built once.
+fn provider_anchor(provider: Provider) -> &'static str {
+    static ANCHORS: std::sync::LazyLock<[(Provider, String); PROVIDERS.len()]> =
+        std::sync::LazyLock::new(|| {
+            PROVIDERS.map(|p| (p, format!("settings-{}-permissions", p.key())))
+        });
+    ANCHORS
+        .iter()
+        .find(|(p, _)| *p == provider)
+        .map_or("settings-permissions", |(_, anchor)| anchor.as_str())
+}
+
 impl SettingsPicker {
     pub(super) fn anchor(self) -> &'static str {
         match self {
             Self::DefaultModel => "settings-default-model",
             Self::DefaultEffort => "settings-default-effort",
             Self::RewriteModel => "settings-rewrite-model",
-            Self::Permissions(Provider::Codex) => "settings-codex-permissions",
-            Self::Permissions(Provider::Claude) => "settings-claude-permissions",
+            Self::Permissions(provider) => provider_anchor(provider),
             Self::Schedule(field) => field.anchor(),
         }
     }
@@ -257,10 +268,7 @@ impl ChatsView {
                     ..Default::default()
                 })
             })?;
-        execution.permissions = PROVIDERS
-            .into_iter()
-            .map(|provider| (provider, settings.provider(provider).default_permissions))
-            .collect();
+        execution.permissions = settings.new_permissions();
         Some(execution)
     }
     pub(super) fn select_settings_section(&mut self, section: SettingsSection) {
@@ -339,8 +347,10 @@ impl ChatsView {
         }
         let settings = self.settings_for_edit();
         if let SettingsPicker::Permissions(provider) = picker {
-            return PermissionMode::ALL
-                .into_iter()
+            return provider
+                .supported_permissions()
+                .iter()
+                .copied()
                 .map(|mode| PickerChoice {
                     label: mode.label().into(),
                     selected: settings.provider(provider).default_permissions == mode,
@@ -407,10 +417,7 @@ impl ChatsView {
         let mut next = self.settings_for_edit();
         match action {
             PickerAction::SettingsPermission(provider, mode) => {
-                next.providers
-                    .entry(provider)
-                    .or_default()
-                    .default_permissions = mode;
+                next.provider_mut(provider).default_permissions = mode;
             }
             PickerAction::SettingsModel(picker, provider, model) => {
                 if !next.visible(provider, &model) {
@@ -502,8 +509,8 @@ impl ChatsView {
         let status = self
             .provider_status
             .get(&provider)
-            .map(|s| s.label())
-            .unwrap_or("Checking sign-in…");
+            .map(|s| provider.readiness_label(s))
+            .unwrap_or("Checking status…");
         let expanded = self.expanded_providers.contains(&provider);
         let mut section = div().flex().flex_col().gap_2().child(
             row()
@@ -571,7 +578,7 @@ impl ChatsView {
                     move |this, _, cx| {
                         let mut next = this.settings_for_edit();
                         let enabled = next.provider(provider).enabled;
-                        next.providers.entry(provider).or_default().enabled = !enabled;
+                        next.provider_mut(provider).enabled = !enabled;
                         this.save_global(next, cx);
                     },
                 )),
@@ -593,10 +600,7 @@ impl ChatsView {
             self.provider_status.get(&provider),
             Some(ProviderReadiness::Missing | ProviderReadiness::SignedOut)
         ) {
-            let command = match provider {
-                Provider::Codex => "codex login",
-                Provider::Claude => "claude auth login",
-            };
+            let command = provider.sign_in_command();
             section = section.child(
                 row()
                     .flex_wrap()
@@ -613,10 +617,7 @@ impl ChatsView {
             );
         }
         if expanded {
-            let env_key = match provider {
-                Provider::Codex => "SMALLER_TALK_CODEX_BIN",
-                Provider::Claude => "SMALLER_TALK_CLAUDE_BIN",
-            };
+            let env_key = provider.executable_variable();
             section = section.child(
                 surface()
                     .p_3()
@@ -644,7 +645,7 @@ impl ChatsView {
                                     move |this, _, cx| {
                                         let value = this.path_editors[&provider].read(cx).content();
                                         let mut next = this.settings_for_edit();
-                                        next.providers.entry(provider).or_default().executable =
+                                        next.provider_mut(provider).executable =
                                             if value.trim().is_empty() {
                                                 None
                                             } else {
@@ -706,11 +707,7 @@ impl ChatsView {
                                 cx,
                                 move |this, _, cx| {
                                     let mut next = this.settings_for_edit();
-                                    let hidden = &mut next
-                                        .providers
-                                        .entry(provider)
-                                        .or_default()
-                                        .hidden_models;
+                                    let hidden = &mut next.provider_mut(provider).hidden_models;
                                     if !hidden.remove(&id) {
                                         hidden.insert(id.clone());
                                     }
@@ -879,7 +876,9 @@ impl ChatsView {
                 },
             ));
         for provider in PROVIDERS {
-            if let Some(Err(reason)) = self.rewriting.support.get(&provider) {
+            if (provider.enabled_by_default() || settings.provider(provider).enabled)
+                && let Some(Err(reason)) = self.rewriting.support.get(&provider)
+            {
                 choices = choices.child(div().px_3().pb_3().child(caption(reason.clone())));
             }
         }

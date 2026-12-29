@@ -224,7 +224,7 @@ fn definitions(child: bool) -> Vec<Value> {
                     "properties": {
                         "brief": { "type": "string", "description": "The new chat's first message: the task, its context and what done looks like." },
                         "title": { "type": "string", "description": "A short title for the new chat." },
-                        "provider": { "type": "string", "enum": ["claude", "codex"], "description": "Optional. Defaults to this chat's provider." },
+                        "provider": { "type": "string", "enum": provider_keys(), "description": "Optional. Defaults to this chat's provider." },
                         "model": { "type": "string", "description": "Optional model id. Defaults to this chat's model for the same provider." },
                         "effort": { "type": "string", "description": "Optional reasoning effort the model supports." }
                     },
@@ -325,7 +325,7 @@ fn schedule_definitions(changes: bool) -> Vec<Value> {
                 "title": { "type": "string", "description": "A short name. Each run's chat is titled with it and the date and time." },
                 "prompt": { "type": "string", "description": "The first message of every run. Its agent cannot see this conversation, so say everything it needs." },
                 "repeat": repeat,
-                "provider": { "type": "string", "enum": ["claude", "codex"] },
+                "provider": { "type": "string", "enum": provider_keys() },
                 "model": { "type": "string", "description": "A model id the provider offers." },
                 "effort": { "type": "string", "description": "A reasoning effort the model supports." },
                 "keep_runs": { "type": "integer", "minimum": 1, "description": "How many of the latest run chats to keep. Older ones are deleted unless the user wrote in them." },
@@ -417,10 +417,20 @@ fn number(arguments: &Value, key: &str) -> Result<Option<u32>, String> {
 fn provider(arguments: &Value) -> Result<Option<Provider>, String> {
     match string(arguments, "provider")?.as_deref() {
         None => Ok(None),
-        Some("claude") => Ok(Some(Provider::Claude)),
-        Some("codex") => Ok(Some(Provider::Codex)),
-        Some(other) => Err(format!("Unknown provider {other:?}: use claude or codex.")),
+        Some(key) => Provider::from_key(key).map(Some).ok_or_else(|| {
+            format!(
+                "Unknown provider {key:?}: use {}.",
+                provider_keys().join(" or ")
+            )
+        }),
     }
+}
+
+/// Sorted, so the tool schemas do not depend on the order providers are listed in the app.
+fn provider_keys() -> Vec<&'static str> {
+    let mut keys = smaller_talk_domain::PROVIDERS.map(Provider::key).to_vec();
+    keys.sort_unstable();
+    keys
 }
 
 fn schedule_id(arguments: &Value) -> Result<Uuid, String> {
@@ -754,6 +764,22 @@ mod tests {
             .filter(|t| t["_meta"]["anthropic/alwaysLoad"] == true)
             .filter_map(|t| t["name"].as_str())
             .collect()
+    }
+
+    #[test]
+    fn provider_arguments_follow_the_registered_keys() {
+        assert_eq!(provider_keys(), ["claude", "codex", "opencode"]);
+        for registered in smaller_talk_domain::PROVIDERS {
+            assert_eq!(
+                provider(&json!({ "provider": registered.key() })),
+                Ok(Some(registered))
+            );
+        }
+        assert_eq!(provider(&json!({})), Ok(None));
+        assert_eq!(
+            provider(&json!({ "provider": "other" })),
+            Err("Unknown provider \"other\": use claude or codex or opencode.".into())
+        );
     }
 
     #[test]

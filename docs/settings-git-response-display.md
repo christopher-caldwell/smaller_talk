@@ -10,7 +10,7 @@ See [Custom instructions](custom-instructions.md) for global and project prefere
 
 - Enable/disable controls and separate installation/sign-in status. Status checks do not open an agent session or start a login flow.
 - Explicit model refresh, with a five-minute execution-side cache. Superseded refresh/configuration results are discarded.
-- An Advanced executable override. Resolution order is `SMALLER_TALK_CODEX_BIN` or `SMALLER_TALK_CLAUDE_BIN`, the saved path, then normal executable discovery.
+- An Advanced executable override. Smaller Talk checks the provider's environment variable (`SMALLER_TALK_CODEX_BIN`, `SMALLER_TALK_CLAUDE_BIN` or `SMALLER_TALK_OPENCODE_BIN`), then the saved path, then normal executable discovery.
 - Search by provider, display name, or model identifier, visibility toggles, and a default model and effort for new chats.
 
 Authentication remains owned by the CLI. Smaller Talk stores no passwords, API keys, or subscription claims. Successful sign-in and advertised models do not guarantee account access to every model.

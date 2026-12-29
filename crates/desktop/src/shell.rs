@@ -362,6 +362,7 @@ pub(crate) enum Popup {
     Assign(Uuid),
     Rename(Uuid),
     Delete(Uuid),
+    DiscardNewChat(Uuid),
     Project(Option<Uuid>),
     ProjectMenu(Uuid),
     Panes,
@@ -1251,6 +1252,7 @@ impl ChatsView {
             let state = self.states.get_mut(&id).expect("draft view exists");
             state.preferences = draft.preferences.clone();
             state.attachments = draft.draft.attachments.clone();
+            state.panel_context.clone_from(&draft.draft.panel_context);
             state
                 .composer
                 .update(cx, |editor, cx| editor.load_draft(&draft.draft, cx));
@@ -2546,14 +2548,32 @@ impl ChatsView {
             .as_mut()
             .filter(|new_chat| new_chat.id == id.to_string())
         {
-            new_chat.submitted = Some(draft.clone());
+            // Recovery compares the editable draft, before panel text is quoted for the provider.
+            let mut submitted = draft.clone();
+            if let Some((typed, marks)) = &state.annotations_sent {
+                submitted.text.clone_from(typed);
+                submitted.panel_context = state
+                    .panel_context
+                    .iter()
+                    .filter(|item| marks.contains(&item.id))
+                    .cloned()
+                    .collect();
+            }
+            let title = if submitted.panel_context.is_empty() {
+                crate::browser::title_hint(&draft.text)
+            } else if submitted.text.trim().is_empty() {
+                Some(submitted.panel_context[0].title.clone())
+            } else {
+                Some(submitted.text.clone())
+            };
+            new_chat.submitted = Some(submitted);
             let preferences = state.preferences.clone();
             self.save_new_chat_draft(cx);
             self.save_session();
             Persist::StartChat(StartChatInput {
                 chat_id: id,
                 preferences,
-                title: crate::browser::title_hint(&draft.text),
+                title,
                 draft,
             })
         } else {
@@ -3223,18 +3243,9 @@ impl Render for ChatsView {
                     this.toggle_browser(window, cx)
                 }))
             })
-            .on_mouse_move(
-                cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
-                    this.browser_drag(event, window, cx)
-                }),
-            )
             .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
                 this.browser_pointer_down(Some(event.position))
             }))
-            .on_mouse_up(
-                gpui::MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.browser_drag_end(cx)),
-            )
             .on_action(cx.listener(|this, _: &crate::CloseTab, window, cx| {
                 if this.management.is_some() {
                     this.set_management(None, cx);

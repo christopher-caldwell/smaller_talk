@@ -12,3 +12,9 @@ When a child view owns keyboard focus, GPUI delegates function-key events to
 NSView. Otherwise AppKit can insert U+001C and U+001D into WebKit through
 GPUI’s input context before WebKit handles Left and Right. Keep ordinary
 GPUI key handling for the composer. See the [panel regression check](../docs/extensions.md).
+
+## Divider drags across native views
+
+AppKit delivers left drags to the view that received the press. When GPUI
+owns the press, crossing a native view must not mark that drag as already
+delivered. Preserve native tracking for presses that started inside WebKit.

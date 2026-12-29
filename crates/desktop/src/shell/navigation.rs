@@ -266,7 +266,17 @@ impl ChatsView {
                     groups.entry(project).or_default().push(index);
                 }
             }
-            let empty = groups.is_empty();
+            let draft = self.session.new_chat.as_ref().and_then(|draft| {
+                let id = Uuid::parse_str(&draft.id).ok()?;
+                let project = draft
+                    .preferences
+                    .project_id
+                    .as_deref()
+                    .and_then(|project| Uuid::parse_str(project).ok())
+                    .filter(|project| self.projects.iter().any(|p| p.id == *project));
+                Some((id, project))
+            });
+            let empty = groups.is_empty() && draft.is_none();
             for project in self
                 .session
                 .navigation
@@ -369,28 +379,10 @@ impl ChatsView {
                 if collapsed {
                     continue;
                 }
-                let draft_id = self
-                    .session
-                    .new_chat
-                    .as_ref()
-                    .filter(|draft| draft.preferences.project_id == key)
-                    .and_then(|draft| Uuid::parse_str(&draft.id).ok());
-                if let Some(draft_id) = draft_id {
-                    let selected = self.active() == Some(draft_id);
-                    list = list.child(
-                        compact_button_with_hover(
-                            element_id("project-chat-draft", draft_id),
-                            "New chat",
-                            if selected { NAV_SELECTED } else { NAV_HOVER },
-                        )
-                        .w_full()
-                        .when(selected, |button| {
-                            button.bg(rgb(NAV_SELECTED)).text_color(rgb(SELECTED_INK))
-                        })
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.open_chat(draft_id, None, cx)),
-                        ),
-                    );
+                if let Some((draft_id, Some(project))) = draft
+                    && project == id
+                {
+                    list = list.child(self.render_new_chat_row(draft_id, cx));
                 } else if chats.is_empty() {
                     list = list.child(
                         compact_button_with_hover(
@@ -428,6 +420,9 @@ impl ChatsView {
                         .text_color(rgb(MUTED))
                         .child("Chats"),
                 );
+            }
+            if let Some((draft_id, None)) = draft {
+                list = list.child(self.render_new_chat_row(draft_id, cx));
             }
             let unassigned = groups.remove(&None).unwrap_or_default();
             for (index, nested) in super::linked::nest(unassigned, &self.chats, &self.parents) {
@@ -481,6 +476,51 @@ impl ChatsView {
                 ),
         );
         sidebar.into_any_element()
+    }
+
+    fn render_new_chat_row(&self, id: Uuid, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = self.active() == Some(id);
+        let hover = if selected { NAV_SELECTED } else { NAV_HOVER };
+        let color = if selected { SELECTED_INK } else { TEXT };
+        row()
+            .w_full()
+            .gap_0()
+            .rounded_md()
+            .bg(rgb(if selected { NAV_SELECTED } else { NAVIGATION }))
+            .hover(move |row| row.bg(rgb(hover)))
+            .child(
+                compact_button_with_hover(element_id("open-chat-draft", id), "New chat", hover)
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_color(rgb(color))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_chat(id, None, cx))),
+            )
+            .when(self.can_discard_new_chat(id), |row| {
+                row.child(
+                    compact_button_with_hover(element_id("discard-chat-draft", id), "", hover)
+                        .debug_selector(|| "discard-chat-draft".into())
+                        .size(px(24.))
+                        .mr_1()
+                        .flex_shrink_0()
+                        .px_0()
+                        .py_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .aria_label("Discard draft")
+                        .tooltip(hint("Discard draft"))
+                        .child(icon("close").size(px(14.)).text_color(rgb(if selected {
+                            SELECTED_INK
+                        } else {
+                            MUTED
+                        })))
+                        .on_click(cx.listener(
+                            move |this, event: &gpui::ClickEvent, window, cx| {
+                                this.request_discard_new_chat(id, event.position(), window, cx);
+                            },
+                        )),
+                )
+            })
     }
 
     fn render_chat_row(

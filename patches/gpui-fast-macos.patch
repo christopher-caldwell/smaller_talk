@@ -44,7 +44,21 @@
      /// Prepared GPUI hitboxes, shared with the overlay view on the UI thread.
      input_regions: Rc<RefCell<Vec<gpui::Hitbox>>>,
  }
-@@ -503,6 +515,34 @@
+@@ -280,7 +292,12 @@
+             state.fast_composition.native_owner = None;
+         }
+     }
+-    let native = if captured.is_some() && (dragged || up) {
++    // AppKit tracks a left drag in the view that received the press. When
++    // GPUI started it (e.g. a divider), crossing WebKit must not mark the
++    // drag as already delivered to a native child and suppress GPUI input.
++    let native = if kind == NSEventType::NSLeftMouseDragged && captured.is_none() {
++        None
++    } else if captured.is_some() && (dragged || up) {
+         captured
+     } else {
+         unsafe {
+@@ -503,6 +520,34 @@
          state.renderer.draw(scene.scene());
          return;
      };
@@ -79,7 +93,7 @@
      for layer in scene.layers() {
          let surface_scene = match scene.layer_scene(layer) {
              Ok(surface_scene) => surface_scene,
-@@ -519,7 +559,36 @@
+@@ -519,7 +564,36 @@
                  regions.clear();
                  regions.extend(scene.layer_hitboxes(layer).iter().cloned());
              }
@@ -117,7 +131,7 @@
          } else {
              log::error!(
                  "missing AppKit GPUI composition surface {:?}",
-@@ -576,7 +645,26 @@
+@@ -576,7 +650,26 @@
          | PlatformCompositionSurfaceContent::ExternalGpu(_) => None,
      });
      let base_surface = base_surface.context("composition has no GPUI base surface")?;
@@ -145,7 +159,7 @@
  
      let active_gpui_surfaces = surfaces
          .iter()
-@@ -612,7 +700,7 @@
+@@ -612,7 +705,7 @@
          {
              continue;
          }
@@ -154,7 +168,7 @@
          lock.fast_composition
              .gpui_surfaces
              .insert(surface.id, created_surface);
-@@ -740,11 +828,10 @@
+@@ -740,11 +833,10 @@
      Ok(())
  }
  
@@ -168,7 +182,7 @@
  ) -> Result<MacGpuiSurface> {
      let input_regions = Rc::new(RefCell::new(Vec::<gpui::Hitbox>::new()));
      let native_view = state.native_view.as_ptr() as id;
-@@ -764,17 +851,9 @@
+@@ -764,17 +856,9 @@
          );
      }
  
@@ -186,7 +200,7 @@
          let _: () = msg_send![
              view,
              setLayerContentsRedrawPolicy: NSViewLayerContentsRedrawDuringViewResize
-@@ -783,7 +862,8 @@
+@@ -783,7 +867,8 @@
      }
      Ok(MacGpuiSurface {
          view: NonNull::new(view).context("GPUI composition view is null")?,
@@ -196,7 +210,7 @@
          input_regions,
      })
  }
-@@ -793,8 +873,11 @@
+@@ -793,8 +878,11 @@
  /// for the window to draw.
  pub(crate) fn set_presents_with_transaction(state: &mut MacWindowState, enabled: bool) {
      state.renderer.set_presents_with_transaction(enabled);
@@ -209,7 +223,7 @@
      }
  }
  
-@@ -806,15 +889,23 @@
+@@ -806,15 +894,23 @@
      drawable_size: Size<DevicePixels>,
  ) {
      for surface in state.fast_composition.gpui_surfaces.values_mut() {

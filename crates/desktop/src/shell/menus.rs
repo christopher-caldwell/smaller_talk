@@ -423,6 +423,29 @@ impl ChatsView {
                             })),
                     );
             }
+            Popup::DiscardNewChat(id) => {
+                content = content
+                    .child(div().p_2().child("Discard this unsent draft?"))
+                    .child(
+                        row()
+                            .justify_end()
+                            .child(
+                                button("keep-chat-draft", "Cancel")
+                                    .debug_selector(|| "keep-chat-draft".into())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.dismiss_popup(window, cx);
+                                    })),
+                            )
+                            .child(
+                                button("confirm-discard-chat-draft", "Discard draft")
+                                    .debug_selector(|| "confirm-discard-chat-draft".into())
+                                    .text_color(rgb(DANGER))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.discard_new_chat(id, cx);
+                                    })),
+                            ),
+                    );
+            }
             Popup::Project(id) => {
                 let can_save = !self.name_editor.read(cx).content().trim().is_empty();
                 content = content
@@ -659,7 +682,10 @@ impl ChatsView {
                 | Popup::Panes
                 | Popup::ProjectSort
         );
-        if !anchored && !context_menu && !matches!(popup, Popup::Project(_)) {
+        if !anchored
+            && !context_menu
+            && !matches!(popup, Popup::Project(_) | Popup::DiscardNewChat(_))
+        {
             content = content.child(
                 button("close-popup", "Cancel")
                     .text_color(rgb(MUTED))

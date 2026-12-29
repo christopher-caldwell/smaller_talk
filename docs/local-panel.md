@@ -23,7 +23,7 @@ To install a packaged panel from the composer instead, see [installing extension
 
 ## Open and close
 
-Open the **Pane layout** menu (the panes button at the top of a chat). Each installed panel is listed as **Open name**. By default the focused chat must be saved and in a project whose folder exists; otherwise the menu explains why opening a panel is unavailable. A new chat is saved after the first message. Select an existing project chat to use a panel without sending a message. The panel does not need the browser setting, but it needs a macOS version the browser supports.
+Open the **Pane layout** menu (the panes button at the top of a chat). Each installed panel is listed as **Open name**. The focused chat needs a project with an existing folder. You can open a panel before sending the first message. Attached context stays with the draft until sent or discarded. The panel does not need the browser setting, but it needs a macOS version the browser supports.
 
 - One panel at a time. If the ordinary browser is open, or another panel is, you are told to close it first; nothing is replaced.
 - The pane appears when the program reports its page. If it has not within 10 seconds, it is closed with a message.
@@ -40,7 +40,9 @@ Host to program, once, then stdin stays open:
 {"type":"open","protocol":1,"project":"/absolute/path/to/project"}
 ```
 
-An unpaired program receives only the object above. With [explicit pairing](chat-extension.md#optional-panel-pairing), a panel can also open from an unsaved chat in the connected project. The host adds `threads` (up to 128 recent thread keys in this chat, newest first). For a saved chat it also sends `chat` (ID) and `chat_title` (first 160 characters). No protocol exposes the chat transcript or draft.
+An unpaired program receives only the object above by default. Set `"include_chat_id": true` in its manifest to receive a `chat` UUID on open. A new draft reserves that UUID through its first send. Discarding the draft retires it. This option supplies no title or thread metadata.
+
+With [explicit pairing](chat-extension.md#optional-panel-pairing), a panel uses the connected project’s conversation protocol instead. The host adds `threads` (up to 128 recent thread keys in this chat, newest first). For a saved chat it also sends `chat` (ID) and `chat_title` (first 160 characters). No protocol exposes the chat transcript or draft.
 
 After a user asks to visit a conversation, the paired program can emit `{"type":"open_thread","thread":"task-41","request":"q-1"}` after ready. The optional request opens the reply field for one unanswered question. Without it the host navigates to the chat without opening a reply. The assistant composer keeps its destination. Use `inbox` to access legacy requests. An unknown mapping or stale question cannot redirect input to another chat. By default, on a chat change the host closes this instance and starts a fresh one, adding `selected_thread` to its open message. Reconstruct the selected view from saved state. Opening a conversation never submits a reply.
 

@@ -16,8 +16,8 @@ jobs:
           persist-credentials: false
       - run: brew install just
       - run: just dmg
-      - name: Measure offline app memory
-        timeout-minutes: 12
+      - name: Run the full offline memory suite
+        timeout-minutes: 20
         run: |
           just benchmark --binary target/release/smaller-talk-desktop \
             --output .dev/memory-bench/ci --context unknown --label "$GITHUB_REF_NAME macOS runner"

@@ -471,6 +471,26 @@ def paired_comparison(trials: list[dict], seed: int) -> dict:
             "verdict": "not_assessed", "note": "All attempts retained. Incomplete pairs excluded explicitly; fewer than five pairs have no interval. Bootstrap intervals are exploratory, not release gates."}
 
 
+def verify_feature_capture(result, args):
+    """Reject absent measurements or a failed shutdown, regardless of memory size."""
+    if result["outcome"] != "completed":
+        return result
+    cleanup_info = result.get("cleanup", {})
+    if (cleanup_info.get("app_exit_code") != 0 or cleanup_info.get("forced_app_shutdown")
+            or cleanup_info.get("terminated_residual_children") or cleanup_info.get("remaining_owned_processes")):
+        result.update(outcome="product_failure", reason="Feature app did not shut down cleanly")
+    else:
+        phases = (("idle", "browser-annotated", f"browser-after-exit-{args.browser_cycles}", "post")
+                  if result["kind"] == "browser" else
+                  ("idle", "running-with-child", f"large-settled-{args.command_cycles}", "closed"))
+        missing = [p for p in phases if result["metrics"].get(p, {}).get("app_footprint_median_mib") is None]
+        if missing:
+            result.update(outcome="harness_invalid", reason=f"Missing footprint samples for {missing}")
+    if result["outcome"] != "completed":
+        write_json(Path(result["directory"]) / "trial.json", result)
+    return result
+
+
 def selected_scenarios(args):
     for name in ("browser", "commands"):
         if getattr(args, name, False):
@@ -543,10 +563,19 @@ def suite_report(base: Path, trials: list[dict], args, metadata: dict):
              "| --- | ---: | ---: | ---: | ---: | ---: |"]
     for name, attempts in groups.items():
         valid = [t for t in attempts if t["outcome"] == "completed"]
-        keys = set.union(*(set(t.get("metrics", {})) for t in valid)) if valid else set()
-        aggregated = {key: {"median_across_runs": statistics.median([t["metrics"][key] for t in valid if key in t["metrics"]]),
-                            "individual_runs": [t["metrics"].get(key) for t in valid]} for key in sorted(keys)}
+        # Browser and command trials retain nested phase dictionaries for their
+        # detailed tables. Aggregate numeric observations only, never dictionaries.
+        feature = attempts[0]["kind"] in ("browser", "commands")
+        samples = [t["metrics"] for t in valid]
+        if feature:
+            samples = [{f"{phase}.{key}": value for phase, row in sample.items()
+                        for key, value in row.items()} for sample in samples]
+        keys = set().union(*samples)
+        aggregated = {key: {"median_across_runs": statistics.median(s[key] for s in samples if key in s),
+                            "individual_runs": [s.get(key) for s in samples]} for key in sorted(keys)}
         summary["groups"][name] = {"attempted": len(attempts), "completed": len(valid), "metrics": aggregated}
+        if feature:
+            continue  # Separate tables below use these scenarios’ actual phases.
         def number(key):
             value = aggregated.get(key)
             return f"{value['median_across_runs']:.2f}" if value else "unavailable"
@@ -677,10 +706,10 @@ def run(args) -> int:
         try:
             if kind == "browser":
                 from .browser import trial as browser_trial
-                return browser_trial(directory, binary, args, prompt, response, build)
+                return verify_feature_capture(browser_trial(directory, binary, args, prompt, response, build), args)
             if kind == "commands":
                 from .commands import trial as commands_trial
-                return commands_trial(directory, binary, args, build)
+                return verify_feature_capture(commands_trial(directory, binary, args, build), args)
             return trial(directory, binary, kind, args, prompt, response, build, pair)
         except KeyboardInterrupt:
             metadata["interrupted"] = True

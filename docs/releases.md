@@ -25,7 +25,7 @@ Use the version from the merged PR, without a `v` prefix. The recipe checks upst
 
 The recipe verifies both signatures, pushes the version tag, publishes all four files and checks the downloaded files, signed versions, latest release and updater discovery from the previous stable version. It never dispatches an Actions workflow.
 
-Keep the desktop visible during the benchmark. Review idle, sampled peaks and post-history footprint in the terminal or `.dev/memory-bench/release-<version>-<timestamp>/report.md`. Three verified playback launches are required. No numeric memory limit is enforced. A matching preparation record lets publication reuse the measured build.
+Keep the desktop visible during the benchmark. Review idle, sampled peaks and post-history footprint in the terminal or `.dev/memory-bench/release-<version>-<timestamp>/report.md`. The complete offline suite must pass before signing. It runs three playback launches and one launch each for scrolling, navigation, split and WebKit resizing, browser annotations and commands. Filtered development runs cannot substitute for this check. No numeric memory limit is enforced. A matching preparation record lets publication reuse the measured build.
 
 If interrupted, rerun the same command. Keep the original files in `target/` and the benchmark directory until verification finishes. Matching signed files are reused. Existing draft uploads are compared before missing files are added. A public release is only verified. If a tag or asset conflicts, investigate before proceeding. Never move a published tag.
 

@@ -70,7 +70,7 @@ def parser() -> argparse.ArgumentParser:
     bench.add_argument("--effort", help="Real Codex reasoning effort; otherwise use the provider default")
     bench.add_argument("--duration", type=float, help="Timed collector check; does not submit the prompt")
     bench.add_argument("--manual", action="store_true", help="Original interactive phase-marker workflow")
-    bench.add_argument("--offline", action="store_true", help="Playback only; explicitly excludes real Codex costs")
+    bench.add_argument("--offline", action="store_true", help="Use only local fixtures and skip live Codex")
     bench.add_argument("--repeats", type=int, default=3, help="Independent playback launches per build (default 3; exploratory)")
     bench.add_argument("--cycles", type=int, default=3, help="Fixed-history open/close cycles per playback run")
     bench.add_argument("--settle-seconds", type=float, default=3, help="Fixed settling window; at least three sample intervals")
@@ -274,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "bench":
             if args.manual or args.duration is not None:
                 if args.local_results or args.suite or args.only:
-                    raise ValueError("--local-results requires an automated scenario")
+                    raise ValueError("Use automated scenarios with --suite, --only or --local-results")
                 from .launcher import run
             else:
                 from .scenarios import run

@@ -85,7 +85,7 @@ clean:
 memory-bench *args: deps
     PYTHONDONTWRITEBYTECODE=1 python3 scripts/benchmark_memory.py "$@"
 
-# Measure native app memory with offline playback and local reports.
+# Run all offline memory scenarios, or select a subset with --only scroll resize.
 [positional-arguments]
 benchmark *args: deps
     PYTHONDONTWRITEBYTECODE=1 python3 scripts/benchmark_memory.py bench --suite --offline --local-results --interval 0.5 "$@"

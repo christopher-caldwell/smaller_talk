@@ -58,7 +58,7 @@ def scroll(action):
 def navigate(action, routes, settle):
     for chat, project, count in routes * 8:
         frame = action("open", chat_id=chat)
-        check((frame["active_chat_id"], frame["project_id"], frame["message_count"]) ==
+        check((frame.get("active_chat_id"), frame.get("project_id"), frame.get("message_count")) ==
               (chat, project, count), "Navigation displayed the wrong chat, project or transcript")
         settle(0.12)
     for _ in routes:
@@ -70,7 +70,7 @@ def navigate(action, routes, settle):
 def drag(action):
     def move(phase, delta=0):
         frame = action("divider", phase=phase, delta=delta)
-        check(frame["dragging"] == (phase in ("down", "drag")), f"Divider failed during {phase}")
+        check(frame.get("dragging") == (phase in ("down", "drag")), f"Divider failed during {phase}")
         return frame["divider"]
 
     position = move("down")
@@ -90,7 +90,9 @@ def drag(action):
 
 def exercise(kind, base, events, args, history, routes):
     def action(command, **kwargs):
-        return events.action(command, args.timeout, **kwargs)["data"]
+        data = events.action(command, args.timeout, **kwargs)["data"]
+        check("panes" in data, "This binary lacks interaction controls. Compare older builds with --only playback.")
+        return data
 
     if kind == "navigation":
         return navigate(action, routes, events.settle)

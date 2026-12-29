@@ -15,29 +15,43 @@ Reports are descriptive; busy-system runs do not establish performance regressio
 just benchmark
 ```
 
-On macOS this builds the optimized desktop app once and runs three fresh launches
-with the offline playback fixture. Each launch sends one message and opens,
-scrolls and closes a 200-message chat three times. The sampler reads memory
-every half second. Stay on a visible desktop so the app can render. No signed-in
-provider or live model request is needed.
+On macOS this builds the optimized app once, pins the executable, then runs
+the entire offline suite sequentially in **eight fresh app launches**. Keep a
+desktop space visible while the benchmark windows run. No signed-in provider
+or live model request is needed. Each scenario gets an isolated profile.
 
-Each history cycle opens the same chat, jumps to its first and last messages
-and closes the tab. This measures rendering and memory retention. It does not
-measure continuous scroll smoothness, project switching or divider dragging.
-Use `just benchmark --browser` for the separate browser annotation scenario.
+| Filter | What runs |
+| --- | --- |
+| `playback` | Three launches. Each sends a prompt, renders the streamed fixture, then opens, jumps to both ends of and closes a 200-message history three times. |
+| `scroll` | Four passes of 40 incremental 96-pixel scrolls through a long transcript. Each waits for a rendered frame and checks progress in both directions. |
+| `navigation` | 24 visits across three chats in two projects, checking the active chat, project and message count before closing the tabs. |
+| `resize` | Open side-by-side and stacked chat splits, then a real WebKit pane. Drag each divider back and forth, check movement across frames, release and confirm the divider stays put. |
+| `browser` | Ten local page open/close cycles with screenshots, annotations, focus, WebKit exit and send checks. |
+| `commands` | Run short and large commands, stop a process group and verify the results sent to chat. |
 
-The terminal shows **app-only physical footprint in MiB**. Idle is measured
-after startup settles, before sending. Compare the closed tab before and after
-the history cycles to assess retention. Peaks are sample maxima. Each column
-is the median of the independent launch summaries. Process totals include
-helpers and appear separately in the report. Memory values are informational.
-A missing measurement or failed scenario should be investigated before release.
+Use one or more space-separated names to select a subset. These examples use
+the same runner and do not change the mandatory release suite.
 
 ```sh
-# Quick check, or compare to an installed benchmark-capable version
-just benchmark --repeats 1 --cycles 1
-just benchmark --baseline-binary "/Applications/Smaller Talk.app/Contents/MacOS/Smaller Talk"
+just benchmark --only resize
+just benchmark --only scroll navigation resize
+just benchmark --only playback --repeats 1 --cycles 1
+just benchmark --only browser commands --browser-cycles 2 --command-cycles 1
+just benchmark --only playback --baseline-binary "/Applications/Smaller Talk.app/Contents/MacOS/Smaller Talk"
 ```
+
+The interaction scenarios use the app's benchmark protocol. Scrolling advances
+the GPUI list directly. Navigation uses the app's chat-opening handler. Resizing
+dispatches GPUI mouse events to the benchmark window. These exercises measure
+memory during rendering, not trackpad inertia, frame rate or AppKit event routing.
+For comparisons with older binaries, select only the scenarios both support.
+
+The sampler reads memory every half second. The report separates the app's
+physical footprint in MiB from process totals that include helpers. Idle is
+measured after startup settles. Compare closed tabs before and after the history
+cycles to assess retention. Peaks are sampled maxima. Only playback repeats by
+default, reporting the median of three independent launch summaries. Incomplete
+or failed scenarios stop release preparation. Memory values are informational.
 
 Reports go to `.dev/memory-bench/<run>/`. The wrapper passes `--local-results`
 so compact JSON stays in the run’s `results/` directory and the source checkout
@@ -123,7 +137,7 @@ just bench --help
 `--offline` deliberately omits real CLI costs. `--repeats` controls independent
 playback launches; live remains one descriptive job per build. With a baseline
 binary, each playback pair contains both builds in a recorded randomized order,
-each with fresh data. Both binaries must implement benchmark protocol 1; old
+each with fresh data. Both binaries must implement the selected benchmark commands; old
 releases without the driver are reported as failed attempts. Binaries are copied
 before capture. The comparison records paired deltas and exploratory bootstrap
 intervals with at least five complete pairs. It never declares a release gate,
@@ -160,12 +174,11 @@ Instruments installation.
 
 ## Browser pane
 
-Every benchmark database turns on the browser setting, so the normal suite measures
-the app with the feature enabled but the pane never opened. Run the browser scenario
-on its own with:
+Every benchmark database turns on the browser setting. The playback scenario leaves
+the pane closed. Run the annotation scenario on its own with:
 
 ```sh
-just bench --browser
+just benchmark --only browser
 ```
 
 It runs one playback-backed launch per build and skips the history trials. The app
@@ -194,7 +207,7 @@ the sent message contains its text or an extra comment.
 Run the Run button scenario on its own with:
 
 ```sh
-just bench --commands
+just benchmark --only commands
 ```
 
 It runs one playback-backed launch per build and skips the history trials. The app

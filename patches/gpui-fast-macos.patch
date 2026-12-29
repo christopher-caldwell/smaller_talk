@@ -252,15 +252,27 @@
  
 --- a/src/window.rs
 +++ b/src/window.rs
-@@ -2600,2 +2600,23 @@
+@@ -2600,2 +2600,42 @@
  extern "C" fn handle_key_equivalent(this: &Object, _: Sel, native_event: id) -> BOOL {
 +    // AppKit offers function keys to ancestor views before keyDown. Running
 +    // GPUI's input context here inserts control characters into a focused
 +    // native child before that child gets its normal cursor movement.
-+    // Keep command shortcuts on the normal menu dispatch path.
++    // Native child editors also own clipboard shortcuts. Let AppKit dispatch
++    // those through the first responder before GPUI's underlying text input.
 +    unsafe {
 +        let flags: NSEventModifierFlags = msg_send![native_event, modifierFlags];
-+        if !flags.contains(NSEventModifierFlags::NSFunctionKeyMask) {
++        let action = if flags.contains(NSEventModifierFlags::NSCommandKeyMask)
++            && !flags.intersects(NSEventModifierFlags::NSControlKeyMask | NSEventModifierFlags::NSAlternateKeyMask | NSEventModifierFlags::NSShiftKeyMask)
++        {
++            match native_event.charactersIgnoringModifiers().to_str() {
++                "v" => Some(sel!(paste:)),
++                "x" => Some(sel!(cut:)),
++                "c" => Some(sel!(copy:)),
++                "a" => Some(sel!(selectAll:)),
++                _ => None,
++            }
++        } else { None };
++        if action.is_none() && !flags.contains(NSEventModifierFlags::NSFunctionKeyMask) {
 +            return handle_key_event(this, native_event, true);
 +        }
 +        let window: id = msg_send![this, window];
@@ -270,6 +282,13 @@
 +            if is_view == YES {
 +                let child: BOOL = msg_send![responder, isDescendantOf: this];
 +                if child == YES {
++                    if let Some(action) = action {
++                        let app: id = msg_send![class!(NSApplication), sharedApplication];
++                        let handled: BOOL = msg_send![app, sendAction: action to: responder from: this];
++                        if handled == YES {
++                            return YES;
++                        }
++                    }
 +                    return msg_send![super(this, class!(NSView)), performKeyEquivalent: native_event];
 +                }
 +            }

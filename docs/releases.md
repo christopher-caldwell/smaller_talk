@@ -6,7 +6,7 @@ Build and sign on an Apple Silicon Mac, then upload directly to [GitHub Releases
 
 1. Follow the [local build setup](development.md). Install Python 3.11 or newer, Minisign and the GitHub CLI. Authenticate with write access to this repository. For 1Password, install the `op` CLI and enable desktop app integration.
 2. Set `[workspace.package].version` in `Cargo.toml`. Run `just deps` and `cargo metadata --format-version 1 > /dev/null` to refresh `Cargo.lock`. Commit both in the release PR.
-3. In a clean worktree, run `just release-prepare 0.9.5`, substituting the intended version. This runs lint, tests and packaging locally, checks the DMG, arm64 app, signature and version, and launches a copy with a temporary database. It records the Git tree and file hashes in `target/` without reading the signing key or publishing.
+3. In a clean worktree, run `just release-prepare 0.9.5`, substituting the intended version. This runs lint, tests and packaging locally, checks the DMG, arm64 app, signature and version, and launches a copy with a temporary database. It runs the [offline memory benchmark](memory-benchmark.md#run-the-release-memory-check) on that copy and records the report location, Git tree and file hashes in `target/` without reading the signing key or publishing.
 4. Merge the reviewed PR and check out the exact merged commit in the same worktree. Keep the default Cargo target directory.
 
 For a release that changes the phone UI, [rebuild the embedded assets](mobile-development.md#build-and-serve) before the release build and check that the generated files match the commit. Keep Mobile Access off in a fresh install. Each Mac creates its own HTTPS keys on first enable. Never package a test data folder or use a mobile signing key for release signatures.
@@ -25,10 +25,14 @@ Use the version from the merged PR, without a `v` prefix. The recipe checks upst
 
 The recipe verifies both signatures, pushes the version tag, publishes all four files and checks the downloaded files, signed versions, latest release and updater discovery from the previous stable version. It never dispatches an Actions workflow.
 
-If interrupted, rerun the same command. Keep the original files in `target/` until verification finishes. Matching signed files are reused. Existing draft uploads are compared before missing files are added. A public release is only verified. If a tag or asset conflicts, investigate before proceeding. Never move a published tag.
+Keep the desktop visible during the benchmark. Review idle, sampled peaks and post-history footprint in the terminal or `.dev/memory-bench/release-<version>-<timestamp>/report.md`. Three verified playback launches are required. No numeric memory limit is enforced. A matching preparation record lets publication reuse the measured build.
+
+If interrupted, rerun the same command. Keep the original files in `target/` and the benchmark directory until verification finishes. Matching signed files are reused. Existing draft uploads are compared before missing files are added. A public release is only verified. If a tag or asset conflicts, investigate before proceeding. Never move a published tag.
 
 Run `python3 -m unittest discover -s scripts -p 'test_release.py'` to exercise the release flow offline.
 
 ## Manual GitHub Actions fallback
+
+The manual workflow runs the same offline benchmark on the release executable before signing. It shows the measurements in the build summary and retains the Markdown report and compact JSON as a separate artifact for 30 days. Compare runs on similar hardware.
 
 If local publishing is unavailable, push the tested tag and run the [release workflow](../.github/workflows/release.yml) on that tag **instead of publishing locally**. For example, run `gh workflow run release.yml --ref v0.2.1`. The workflow requires a tag containing the manual workflow and the existing `SMALLER_TALK_SIGNING_KEY` Actions secret. It builds on GitHub’s macOS runners and uses the same signing and publishing scripts. Check the workflow result and verify the public downloads as above.

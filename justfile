@@ -85,6 +85,11 @@ clean:
 memory-bench *args: deps
     PYTHONDONTWRITEBYTECODE=1 python3 scripts/benchmark_memory.py "$@"
 
+# Measure native app memory with offline playback and local reports.
+[positional-arguments]
+benchmark *args: deps
+    PYTHONDONTWRITEBYTECODE=1 python3 scripts/benchmark_memory.py bench --offline --local-results --interval 0.5 "$@"
+
 # Run automated Smaller Talk scenarios, including the real Codex CLI and helpers.
 [positional-arguments]
 bench *args: deps

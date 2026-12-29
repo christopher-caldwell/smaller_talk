@@ -466,6 +466,34 @@ def single_scenario(args) -> str | None:
     return next((name for name in ("browser", "commands") if getattr(args, name, False)), None)
 
 
+def playback_table(summary: dict) -> list[str]:
+    """Keep app-only measurements separate from totals that include helpers."""
+    cycles = summary.get("retention_cycles", 0)
+    columns = [
+        ("Idle", "idle.app_footprint_median_mib"),
+        ("Send peak", "work.app_footprint_sampled_max_mib"),
+        ("After send", "post.app_footprint_median_mib"),
+    ]
+    if cycles:
+        columns.extend([
+            ("Before history", "closed-baseline.app_footprint_median_mib"),
+            ("History peak", "history.app_footprint_sampled_max_mib"),
+            ("After history", f"retained-{cycles}.app_footprint_median_mib"),
+        ])
+    lines = ["App footprint in MiB, median across launches (sampled peaks)", "",
+             "| Build | Completed | " + " | ".join(title for title, _ in columns) + " |",
+             "| --- | ---: |" + " ---: |" * len(columns)]
+    for name, group in sorted(summary["groups"].items()):
+        if not name.startswith("playback/"):
+            continue
+        metrics = group["metrics"]
+        values = [format(metrics[key]["median_across_runs"], ".2f") if key in metrics else "unavailable"
+                  for _, key in columns]
+        lines.append(f"| {name.split('/')[1]} | {group['completed']}/{group['attempted']} | "
+                     + " | ".join(values) + " |")
+    return lines if len(lines) > 4 else []
+
+
 def suite_report(base: Path, trials: list[dict], args, metadata: dict):
     groups = {}
     for trial_result in trials:
@@ -493,6 +521,8 @@ def suite_report(base: Path, trials: list[dict], args, metadata: dict):
             return f"{value['median_across_runs']:.2f}" if value else "unavailable"
         lines.append(f"| {name} | {len(valid)}/{len(attempts)} | {number('idle.total_footprint_median_mib')} | "
                      f"{number('work.total_footprint_sampled_max_mib')} | {number('work.total_rss_sampled_max_mib')} | {number('post.total_footprint_median_mib')} |")
+    if table := playback_table(summary):
+        lines.extend(["", *table])
     if any(t.get("kind") == "browser" for t in trials):
         from .browser import report_lines
         lines.extend(report_lines(trials))
@@ -585,17 +615,18 @@ def run(args) -> int:
                     for path in [*sorted((repo / "scripts/memory_bench").glob("*.py")),
                                  repo / "crates/desktop/src/benchmark.rs", repo / "crates/desktop/src/shell/benchmark.rs"]}}
     write_json(base / "suite.json", {**metadata, "outcome": "preparing"})
+    results_dir = base / "results" if args.local_results else None
     print(f"Benchmark results: {base}", flush=True)
     try:
         binaries, originals = prepare_binaries(base, repo, args)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         write_json(base / "suite.json", {**metadata, "outcome": "harness_invalid", "reason": str(error), "trials": []})
         (base / "report.md").write_text(f"# Smaller Talk memory benchmark\n\nPreparation failed: {error}\n\nSee build.log if a build was attempted. No performance result.\n")
-        save_results(base)
+        save_results(base, results_dir)
         raise
     except KeyboardInterrupt:
         write_json(base / "suite.json", {**metadata, "outcome": "incomplete", "reason": "Interrupted during preparation", "trials": []})
-        save_results(base)
+        save_results(base, results_dir)
         raise
     metadata["binaries"] = {name: {"source": str(originals[name]), "sha256": file_sha256(path)} for name, path in binaries.items()}
     prompt = (repo / "benchmarks/reference/v3/smaller_talk_workload_prompt.txt").read_text()
@@ -666,7 +697,9 @@ def run(args) -> int:
                 suite_report(base, trials, args, metadata)
     finally:
         summary = suite_report(base, trials, args, metadata)
-        print(f"Git results: {save_results(base)}", flush=True)
+        print(f"Compact results: {save_results(base, results_dir)}", flush=True)
+        if table := playback_table(summary):
+            print("\n".join(table), flush=True)
     print(f"Report: {base / 'report.md'}", flush=True)
     print("All scenarios completed; measurements remain observational." if summary["outcome"] == "completed" else "Some attempts failed; evidence retained in the report.", flush=True)
     return 0 if summary["outcome"] == "completed" else 1

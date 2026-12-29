@@ -84,6 +84,7 @@ def smoke(image, version, folder):
                     app_process.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     app_process.kill()
+    return binary
 
 
 class Release:
@@ -100,10 +101,29 @@ class Release:
     def prepared(self, tree):
         if not all(p.is_file() for p in (self.record, self.image, HELPER)):
             return False
-        return json.loads(self.record.read_text()) == self.fingerprints(tree)
+        record = json.loads(self.record.read_text())
+        benchmark = record.pop("benchmark", {})
+        suite = Path(benchmark.get("suite", ""))
+        return (record == self.fingerprints(tree) and suite.is_file()
+                and digest(suite) == benchmark.get("sha256"))
 
     def fingerprints(self, tree):
         return dict(tree=tree, dmg=digest(self.image), helper=digest(HELPER))
+
+    def benchmark(self, binary):
+        directory = Path(".dev/memory-bench") / f"release-{self.version}-{time.time_ns()}"
+        run("just", "benchmark", "--binary", binary, "--output", directory,
+            "--label", f"Smaller Talk {self.version} DMG")
+        suite = directory / "suite.json"
+        summary = json.loads(suite.read_text())
+        playback = summary.get("groups", {}).get("playback/candidate", {})
+        idle = playback.get("metrics", {}).get("idle.app_footprint_median_mib", {}).get("individual_runs", [])
+        require(summary["offline"] and summary["outcome"] == "completed"
+                and summary["binaries"]["candidate"]["sha256"] == digest(binary)
+                and playback.get("completed") == summary["expected_attempts"] == len(idle) == 3
+                and all(isinstance(value, (int, float)) for value in idle),
+                f"Missing or mismatched memory measurements in {suite}.")
+        return {"suite": str(suite), "sha256": digest(suite)}
 
     def build(self, tree):
         require(shutil.disk_usage(TARGET).free >= 40_000_000_000,
@@ -115,9 +135,11 @@ class Release:
         for recipe in ("lint", "test", "dmg"):
             run("just", recipe)
         with tempfile.TemporaryDirectory() as folder:
-            smoke(self.image, self.version, Path(folder))
+            binary = smoke(self.image, self.version, Path(folder))
+            benchmark = self.benchmark(binary)
         require(clean_tree() == tree, "Source changed during the build.")
-        self.record.write_text(json.dumps(self.fingerprints(tree)) + "\n")
+        record = dict(self.fingerprints(tree), benchmark=benchmark)
+        self.record.write_text(json.dumps(record) + "\n")
 
     def sign(self):
         key = Path.home() / ".config/smaller-talk/release.key"
@@ -214,7 +236,10 @@ class Release:
         ready = self.prepared(tree)
         if state == "draft" or signed:
             require(ready and signed, "Restore the original tested and signed files before resuming.")
-        if not ready:
+        if ready:
+            suite = Path(json.loads(self.record.read_text())["benchmark"]["suite"])
+            print(f"Reusing memory benchmark: {suite}", flush=True)
+        else:
             self.build(tree)
         if not signed:
             # A build can take several minutes. Recheck before asking for the key.

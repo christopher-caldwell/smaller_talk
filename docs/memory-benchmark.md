@@ -9,11 +9,47 @@ fresh databases, pinned release binaries, full process accounting, and persisted
 output checks. It keeps deterministic playback separate from a real Codex job.
 Reports are descriptive; busy-system runs do not establish performance regressions.
 
-## Run the automated suite
+## Run the release memory check
+
+```sh
+just benchmark
+```
+
+On macOS this builds the optimized desktop app once and runs three fresh launches
+with the offline playback fixture. Each launch sends one message and opens,
+scrolls and closes a 200-message chat three times. The sampler reads memory
+every half second. Stay on a visible desktop so the app can render. No signed-in
+provider or live model request is needed.
+
+Each history cycle opens the same chat, jumps to its first and last messages
+and closes the tab. This measures rendering and memory retention. It does not
+measure continuous scroll smoothness, project switching or divider dragging.
+Use `just benchmark --browser` for the separate browser annotation scenario.
+
+The terminal shows **app-only physical footprint in MiB**. Idle is measured
+after startup settles, before sending. Compare the closed tab before and after
+the history cycles to assess retention. Peaks are sample maxima. Each column
+is the median of the independent launch summaries. Process totals include
+helpers and appear separately in the report. Memory values are informational.
+A missing measurement or failed scenario should be investigated before release.
+
+```sh
+# Quick check, or compare to an installed benchmark-capable version
+just benchmark --repeats 1 --cycles 1
+just benchmark --baseline-binary "/Applications/Smaller Talk.app/Contents/MacOS/Smaller Talk"
+```
+
+Reports go to `.dev/memory-bench/<run>/`. The wrapper passes `--local-results`
+so compact JSON stays in the run’s `results/` directory and the source checkout
+stays clean. Use `just memory-bench save-results <run-directory>` to export a
+selected result into version control. A small number of trials on a busy Mac
+can reveal a change worth investigating, but cannot establish a regression.
+
+## Run the suite with a live Codex request
 
 Python 3.10+ on macOS is sufficient; there are no package dependencies.
 
-For the usual Smaller Talk benchmark, run:
+For playback followed by a real Codex job, run:
 
 ```sh
 just bench

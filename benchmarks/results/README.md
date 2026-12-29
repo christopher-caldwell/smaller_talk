@@ -5,6 +5,12 @@ automatically when a suite finishes, fails, or is interrupted. `just bench
 --manual` exports its capture after sampling stops. New records are ordinary Git
 changes to include in a commit; the benchmark does not create commits itself.
 
+The [0.9.4 release comparison](20261229T061017.595660Z-026ac5ffc82e.json)
+paired the installed 0.9.3 app (baseline) with the 0.9.4 DMG (candidate).
+Across three offline launches per build on the same busy Mac, median app
+footprint at idle was 70.05 and 69.83 MiB respectively. After three history
+cycles it was 100.28 and 100.19 MiB. These are observations, not budgets.
+
 Full reports, samples, databases, responses, and copied binaries stay local under
 `.dev/memory-bench/`. The earlier narrative reports in `docs/benchmarks/` are also
 ignored. This directory contains results and comparison metadata only.

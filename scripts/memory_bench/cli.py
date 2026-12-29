@@ -61,6 +61,8 @@ def parser() -> argparse.ArgumentParser:
     history.add_argument("--results-dir", type=Path, help="Default: benchmarks/results")
     bench = commands.add_parser("bench", help="Build and run unattended Smaller Talk playback and real-Codex memory scenarios")
     bench.add_argument("--output", type=Path, help="New run directory; default is timestamped under .dev/memory-bench")
+    bench.add_argument("--local-results", action="store_true",
+                       help="Keep compact results inside the automated run directory")
     bench.add_argument("--label", default="Smaller Talk release benchmark")
     bench.add_argument("--context", choices=["busy", "controlled", "unknown"], default="busy")
     bench.add_argument("--interval", type=float, default=1.0)
@@ -268,6 +270,8 @@ def main(argv: list[str] | None = None) -> int:
             print(save_results(args.directory, args.results_dir))
         elif args.command == "bench":
             if args.manual or args.duration is not None:
+                if args.local_results:
+                    raise ValueError("--local-results requires an automated scenario")
                 from .launcher import run
             else:
                 from .scenarios import run

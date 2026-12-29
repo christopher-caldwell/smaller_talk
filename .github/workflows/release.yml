@@ -16,6 +16,27 @@ jobs:
           persist-credentials: false
       - run: brew install just
       - run: just dmg
+      - name: Measure offline app memory
+        timeout-minutes: 12
+        run: |
+          just benchmark --binary target/release/smaller-talk-desktop \
+            --output .dev/memory-bench/ci --context unknown --label "$GITHUB_REF_NAME macOS runner"
+      - name: Show memory report
+        if: always()
+        run: |
+          report=.dev/memory-bench/ci/report.md
+          if test -f "$report"; then
+            sed '/^## Attempts/,$d' "$report" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: memory-report
+          path: |
+            .dev/memory-bench/ci/report.md
+            .dev/memory-bench/ci/results/*.json
+          include-hidden-files: true
+          retention-days: 30
       - uses: actions/upload-artifact@v4
         with:
           name: macos-arm64

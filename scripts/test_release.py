@@ -23,7 +23,11 @@ class ReleaseTests(unittest.TestCase):
         release.HELPER.write_bytes(b"helper")
         self.r.image.write_bytes(b"image")
         Path("release.pub").write_text("test")
-        self.r.record.write_text(json.dumps(self.r.fingerprints("tree")))
+        self.suite = Path("suite.json")
+        self.suite.write_text("{}")
+        receipt = self.r.fingerprints("tree")
+        receipt["benchmark"] = {"suite": str(self.suite), "sha256": release.digest(self.suite)}
+        self.r.record.write_text(json.dumps(receipt))
 
     def patch(self, name):
         mock = patch.object(release, name)
@@ -38,11 +42,50 @@ class ReleaseTests(unittest.TestCase):
     def test_receipt_requires_tree_and_both_files(self):
         self.assertTrue(self.r.prepared("tree"))
         self.assertFalse(self.r.prepared("changed"))
-        for path in (self.r.image, release.HELPER):
+        for path in (self.r.image, release.HELPER, self.suite):
             data = path.read_bytes()
             path.write_bytes(b"changed")
             self.assertFalse(self.r.prepared("tree"))
             path.write_bytes(data)
+
+    def test_benchmark_checks_the_measured_build_but_sets_no_memory_budget(self):
+        binary = Path("app from disk image")
+        binary.write_bytes(b"desktop")
+        values = [70, 1024, 2048]
+        summary = {
+            "outcome": "completed", "offline": True, "expected_attempts": 3,
+            "binaries": {"candidate": {"sha256": release.digest(binary)}},
+            "groups": {"playback/candidate": {"completed": 3, "metrics": {
+                "idle.app_footprint_median_mib": {"individual_runs": values}}}},
+        }
+
+        def measure(*args):
+            self.assertEqual(args[:4], ("just", "benchmark", "--binary", binary))
+            directory = args[args.index("--output") + 1]
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "suite.json").write_text(json.dumps(summary))
+
+        self.run.side_effect = measure
+        result = self.r.benchmark(binary)
+        self.assertEqual(result["sha256"], release.digest(Path(result["suite"])))
+        values[0] = None
+        with self.assertRaises(SystemExit):
+            self.r.benchmark(binary)
+        values[0] = 70
+        binary.write_bytes(b"changed")
+        with self.assertRaises(SystemExit):
+            self.r.benchmark(binary)
+
+    def test_failed_benchmark_leaves_no_new_preparation_record(self):
+        self.r.record.unlink()
+        with patch.object(release, "smoke", return_value=Path("desktop")), \
+                patch.object(self.r, "benchmark", side_effect=SystemExit()) as benchmark, \
+                patch.object(release.shutil, "disk_usage", return_value=Mock(free=50_000_000_000)), \
+                patch.object(release.resource, "setrlimit"):
+            with self.assertRaises(SystemExit):
+                self.r.build("tree")
+        benchmark.assert_called_once_with(Path("desktop"))
+        self.assertFalse(self.r.record.exists())
 
     def test_tag_conflicts(self):
         for replies in (["v1.2.3", "other"], ["", "other\trefs/tags/v1.2.3"]):

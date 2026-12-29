@@ -9,9 +9,9 @@ Use the [just recipes](../../../justfile) from the repository root on the local 
 
 ## Choose the command
 
-- **Prepare a release PR.** Update the workspace version and lockfile, commit the intended changes and run `just release-prepare <version>` in a clean worktree. This runs the build checks and isolated smoke test without signing or publishing. Stop before publication for a preparation or merge-only request.
+- **Prepare a release PR.** Update the workspace version and lockfile, commit the intended changes and run `just release-prepare <version>` in a clean worktree. This runs the build checks, isolated smoke test and offline memory benchmark without signing or publishing. Stop before publication for a preparation or merge-only request.
 - **Publish an authorized release.** From the clean merged commit on upstream main, run `just release <version>` in the same worktree. It publishes immediately after signing. The recipe checks whether the prepared build can be reused and rebuilds when needed. Skip a separate preparation run if the version is already merged.
-- **Resume an authorized release.** Keep the release record and artifacts in `target/`. Resolve the reported issue and rerun `just release <version>` in that worktree.
+- **Resume an authorized release.** Keep the release record and artifacts in `target/` and the recorded suite under `.dev/memory-bench/`. Resolve the reported issue and rerun `just release <version>` in that worktree.
 - **Verify only.** Confirm the requested version is already public with a read-only release lookup before running `just release <version>` at its tagged commit. If it is missing, a draft, or its status is uncertain, stop and report that status. The recipe can publish an unpublished release.
 
 ## Let the recipe own the release
@@ -20,4 +20,4 @@ Leave key retrieval, signing, tagging, draft uploads, publication and public ver
 
 If 1Password approval times out, preserve the build and give the maintainer the exact command and working directory to resume when present. Never ask them to paste a key. Leave conflicting tags and assets untouched.
 
-Report the command outcome and any remaining gap. Include the tagged commit and release link when verified. If verification fails after publication, distinguish a public release awaiting verification from an unpublished build.
+Report the command outcome and any remaining gap. Include the app-only idle, sampled peak and post-history footprint in MiB from the recorded suite. Memory is informational until a budget is agreed. Do not rerun a completed benchmark just to report its results. Include the tagged commit and release link when verified. If verification fails after publication, distinguish a public release awaiting verification from an unpublished build.

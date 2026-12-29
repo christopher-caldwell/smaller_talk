@@ -31,7 +31,7 @@ class ScenarioTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.base = Path(directory.name)
         history = patch("memory_bench.scenarios.save_results", return_value=self.base / "results.json")
-        history.start()
+        self.save_results = history.start()
         self.addCleanup(history.stop)
 
     def database(self, name="database.sqlite3"):
@@ -152,6 +152,26 @@ class ScenarioTests(unittest.TestCase):
                              "metrics": trial_metrics({"phases": phases}), "reason": "ok", "directory": str(self.base / str(pair))})
         suite_report(self.base, attempts, parser().parse_args(["bench", "--offline", "--cycles", "2"]), {})
         self.assertIn("| candidate | unavailable | 80.00 |", (self.base / "report.md").read_text())
+
+    def test_app_table_distinguishes_idle_from_totals_and_post_history(self):
+        metrics = {"idle.app_footprint_median_mib": 70, "idle.total_footprint_median_mib": 150,
+                   "work.app_footprint_sampled_max_mib": 90, "post.app_footprint_median_mib": 75,
+                   "closed-baseline.app_footprint_median_mib": 80,
+                   "history.app_footprint_sampled_max_mib": 110,
+                   "retained-2.app_footprint_median_mib": 84}
+        trial = dict(kind="playback", pair=1, build="candidate", outcome="completed",
+                     metrics=metrics, directory=str(self.base / "trial"), reason="ok")
+        args = parser().parse_args(["bench", "--offline", "--cycles", "2"])
+        result = suite_report(self.base, [trial], args, {"retention_cycles": 2})
+        self.assertEqual(result["performance_verdict"], "not_assessed")
+        self.assertIn("| candidate | 1/1 | 70.00 | 90.00 | 75.00 | 80.00 | 110.00 | 84.00 |",
+                      (self.base / "report.md").read_text())
+
+    def test_local_results_stay_out_of_source_even_when_preparation_fails(self):
+        dest = self.base / "local"
+        with patch("memory_bench.scenarios.prepare_binaries", side_effect=OSError("fixture")):
+            self.assertEqual(main(["bench", "--offline", "--local-results", "--output", str(dest)]), 2)
+        self.save_results.assert_called_once_with(dest.resolve(), dest.resolve() / "results")
 
     def test_empty_and_interrupted_suites_cannot_report_completion(self):
         args = parser().parse_args(["bench", "--offline"])

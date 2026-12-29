@@ -114,7 +114,7 @@ impl ChatsView {
                                 )
                         })
                         .map(|model| PickerChoice {
-                            label: format!("{} · {}", provider.label(), model.label),
+                            label: model.label.clone(),
                             selected: settings.provider == provider
                                 && settings
                                     .model

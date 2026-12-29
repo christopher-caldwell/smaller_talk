@@ -35,6 +35,7 @@ impl Fixture {
             id: "fixture".into(),
             name: "Fixture".into(),
             command: command.into(),
+            include_chat_id: false,
             args: vec![self.dir.path().display().to_string()],
         }
     }
@@ -369,4 +370,41 @@ fn quit_can_poll_panel_shutdown_outside_tokio() {
     );
     runtime.block_on(quit);
     assert!(!alive(&fixture.pid()));
+}
+
+#[tokio::test]
+async fn saved_chat_identity_is_opt_in_without_pairing_metadata() {
+    for enabled in [false, true] {
+        let fixture = Fixture::new("normal");
+        let mut manifest = fixture.manifest(FIXTURE);
+        manifest.include_chat_id = enabled;
+        let chat = uuid::Uuid::new_v4();
+        let (sender, mut events) = mpsc::unbounded_channel();
+        let process = PanelProcess::start_for_chat(
+            &tokio::runtime::Handle::current(),
+            manifest,
+            fixture.project.clone(),
+            Some(chat),
+            None,
+            move |event| {
+                let _ = sender.send(event);
+            },
+        );
+        assert!(matches!(events.recv().await, Some(PanelEvent::Ready(_))));
+        let mut expected =
+            serde_json::json!({"type":"open","protocol":1,"project":fixture.project});
+        if enabled {
+            expected["chat"] = serde_json::json!(chat);
+        }
+        eventually("fixture open message", || {
+            std::fs::read_to_string(fixture.path("received.jsonl"))
+                .is_ok_and(|line| line.ends_with('\n'))
+        })
+        .await;
+        let actual: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(fixture.path("received.jsonl")).unwrap())
+                .unwrap();
+        assert_eq!(actual, expected);
+        process.stop().await;
+    }
 }

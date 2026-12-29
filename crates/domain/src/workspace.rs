@@ -208,6 +208,9 @@ impl NewChatDraft {
                 remaining.selection_end = 0;
             }
             remaining
+                .panel_context
+                .retain(|item| !submitted.panel_context.contains(item));
+            remaining
                 .attachments
                 .retain(|file| !submitted.attachments.iter().any(|sent| sent.id == file.id));
         }

@@ -218,8 +218,8 @@ impl ChatsView {
     pub(super) fn panel_target(&self, panel: &str) -> Result<(Uuid, PathBuf), String> {
         let chat = self
             .active()
-            .filter(|chat| (!self.is_new_chat(*chat) || self.paired_panel(panel)) && self.states.contains_key(chat))
-            .ok_or("Open an existing project chat to use a panel. A new chat is saved after its first message.")?;
+            .filter(|chat| self.states.contains_key(chat))
+            .ok_or("Open a project chat to use a panel.")?;
         let state = &self.states[&chat];
         let project_id = if state.loaded || self.is_new_chat(chat) {
             state.preferences.project_id.as_deref()
@@ -297,6 +297,8 @@ impl ChatsView {
             &self.services.runtime,
             manifest.clone(),
             project,
+            // Paired panels already use the conversation protocol for saved chats.
+            (!self.paired_panel(&manifest.id)).then_some(chat),
             self.panel_conversation(&manifest.id, chat, selected),
             move |event| {
                 let _ = sender.send(event);
@@ -581,6 +583,7 @@ mod tests {
                 id: "fixture".into(),
                 name: "Fixture $name".into(),
                 command: FIXTURE.into(),
+                include_chat_id: false,
                 args: vec![self.state.display().to_string()],
             }
         }
@@ -778,7 +781,7 @@ mod tests {
                     .chat
                     .is_none()
             );
-            assert!(v.panel_target("unpaired").is_err());
+            assert_eq!(v.panel_target("unpaired").unwrap().0, chat);
         });
         assert!(harness.sent().is_empty());
     }
@@ -1004,24 +1007,122 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_new_chat_explains_how_to_open_panels_without_starting_one(cx: &mut TestAppContext) {
+    fn project_only_panel_opens_before_send_and_discards_safely(cx: &mut TestAppContext) {
         let installed = Installed::new("normal");
         let mut harness = Harness::new();
+        let saved = harness.chat;
         let (view, cx) = open(&mut harness, &installed, cx);
-        view.update(cx, |v, cx| v.new_chat_in_project(v.projects[0].id, cx));
-        view.read_with(cx, |v, _| {
-            assert!(
-                v.panel_target("fixture")
-                    .unwrap_err()
-                    .contains("first message")
-            );
-            assert!(!v.panel_is_open());
-            assert!(v.banner.is_none());
+        let chat = view.update(cx, |v, cx| {
+            v.new_chat_in_project(v.projects[0].id, cx);
+            v.active().unwrap()
         });
+        toggle(&view, cx);
+        ready(&view, cx);
+        let received = installed.state.join("received.jsonl");
+        eventually("project open", || {
+            std::fs::read_to_string(&received).is_ok_and(|s| s.contains('\n'))
+        });
+        let line = std::fs::read_to_string(received).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(line.lines().next().unwrap()).unwrap(),
+            serde_json::json!({"type":"open","protocol":1,"project":installed.project})
+        );
+        view.update_in(cx, |v, window, cx| {
+            let instance = v.panel.session.as_ref().unwrap().instance;
+            let context = || PanelEvent::Context {
+                focus: None,
+                prompt: None,
+                title: "Part".into(),
+                text: "Reference".into(),
+            };
+            v.panel_event(instance, context(), window, cx);
+            assert_eq!(
+                v.session
+                    .new_chat
+                    .as_ref()
+                    .unwrap()
+                    .draft
+                    .panel_context
+                    .len(),
+                1
+            );
+            v.open_chat(saved, None, cx);
+            v.panel_event(instance, context(), window, cx);
+            assert!(v.states[&saved].panel_context.is_empty());
+            v.discard_new_chat(chat, cx);
+            v.new_chat_in_project(v.projects[0].id, cx);
+            let next = v.active().unwrap();
+            assert_ne!(next, chat);
+            v.panel_event(instance, context(), window, cx);
+            assert!(v.states[&next].panel_context.is_empty());
+        });
+        assert!(harness.sent().is_empty());
     }
 
     #[gpui::test]
-    fn a_panel_needs_a_saved_chat_in_a_project_and_only_one_opens(cx: &mut TestAppContext) {
+    fn opted_in_panel_keeps_identity_and_sends_context_once(cx: &mut TestAppContext) {
+        use smaller_talk_application::WorkspaceWrites;
+        let installed = Installed::new("normal");
+        let mut harness = Harness::new();
+        let (view, cx) = open(&mut harness, &installed, cx);
+        let project = view.read_with(cx, |v, _| v.projects[0].clone());
+        harness
+            .runtime
+            .block_on(harness.store.save_project(&project))
+            .unwrap();
+        let chat = view.update(cx, |v, cx| {
+            v.panel.installed[0].include_chat_id = true;
+            v.new_chat_in_project(project.id, cx);
+            v.active().unwrap()
+        });
+        toggle(&view, cx);
+        ready(&view, cx);
+        let received = installed.state.join("received.jsonl");
+        eventually("draft open", || {
+            std::fs::read_to_string(&received).is_ok_and(|s| s.contains('\n'))
+        });
+        let line = std::fs::read_to_string(received).unwrap();
+        let open: serde_json::Value = serde_json::from_str(line.lines().next().unwrap()).unwrap();
+        assert_eq!(open["chat"], chat.to_string());
+        assert!(open.get("threads").is_none());
+        view.update_in(cx, |v, window, cx| {
+            let instance = v.panel.session.as_ref().unwrap().instance;
+            v.panel_event(
+                instance,
+                PanelEvent::Context {
+                    focus: None,
+                    prompt: None,
+                    title: "Part".into(),
+                    text: "Reference".into(),
+                },
+                window,
+                cx,
+            );
+            let settings = &mut v.states.get_mut(&chat).unwrap().preferences.execution;
+            settings.model = Some("fixture".into());
+            v.provider_status
+                .insert(settings.provider, ProviderReadiness::Ready);
+            v.send(chat, cx);
+            let pending = v.session.new_chat.as_ref().unwrap();
+            assert!(pending.submitted.is_some());
+            assert_eq!(pending.remaining_draft(), Draft::default());
+        });
+        wait(&view, cx, |v| !v.states[&chat].enqueue_pending);
+        view.read_with(cx, |v, _| {
+            assert!(!v.is_new_chat(chat), "{:?}", v.states[&chat].error);
+            assert_eq!(v.panel.session.as_ref().unwrap().chat, chat);
+            assert!(v.states[&chat].panel_context.is_empty());
+        });
+        harness.chat = chat;
+        assert_eq!(
+            harness.sent(),
+            ["Text from Fixture \\$name (local panel):\n> Reference"]
+        );
+        toggle(&view, cx);
+    }
+
+    #[gpui::test]
+    fn a_panel_needs_a_chat_in_a_project_and_only_one_opens(cx: &mut TestAppContext) {
         let installed = Installed::new("normal");
         let mut harness = Harness::new();
         let chat = harness.chat;
@@ -1102,6 +1203,7 @@ mod tests {
             id: "p".into(),
             name: "Notes".into(),
             command: "/x".into(),
+            include_chat_id: false,
             args: vec![],
         };
         let ui = PanelUi::new(vec![manifest.clone()]);

@@ -11,7 +11,7 @@
     "package": "gpui-fast-macos",
     "version": "0.1.10",
     "sha256": "0c9656cc924a624ebbc44bb9f8149f5206fe6e94b262349f662efe692e03d900",
-    "tree_sha256": "b464ce01da401ba250cd229d85ae59419cb7208845231d377685eb98c752bfce"
+    "tree_sha256": "1bf2381635f8a95f3f12b7aa146c805f5636894e9961d325bfe9e8098aed94e1"
   },
   {
     "directory": "gpui-fast-apple",

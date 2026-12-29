@@ -17,6 +17,36 @@ const MIN_WIDTH: f32 = 320.;
 const MIN_CHAT_WIDTH: f32 = 360.;
 const THUMBNAIL: (usize, usize) = (160, 120);
 
+const DIVIDER_WIDTH: f32 = 8.;
+
+#[derive(Clone, Copy)]
+struct DividerDrag {
+    start_x: f32,
+    displayed_width: f32,
+}
+
+impl DividerDrag {
+    fn width(self, x: f32, maximum: f32) -> f32 {
+        (self.displayed_width + (self.start_x - x)).clamp(MIN_WIDTH, maximum)
+    }
+}
+
+#[test]
+fn browser_divider_tracks_both_directions_without_a_grab_offset() {
+    for x in [600., 604., 607.] {
+        let drag = DividerDrag {
+            start_x: x,
+            displayed_width: 800.,
+        };
+        assert_eq!(drag.width(x, 900.), 800.);
+        assert_eq!(drag.width(x + 1., 900.), 799.);
+        assert_eq!(drag.width(x - 1., 900.), 801.);
+        assert_eq!(drag.width(x + 600., 900.), MIN_WIDTH);
+        assert_eq!(drag.width(x - 600., 900.), 900.);
+        assert_eq!(drag.width(x + 100., 900.), 700.);
+    }
+}
+
 fn discard_screenshot(path: PathBuf, preview: Option<PathBuf>) {
     let _ = std::fs::remove_file(path);
     if let Some(preview) = preview {
@@ -34,7 +64,7 @@ pub(crate) struct BrowserUi {
     error: Option<String>,
     /// Width of the pane; zero until first shown.
     width: f32,
-    resizing: bool,
+    resize: Option<DividerDrag>,
     /// Marks whose screenshot is still being written.
     saving: std::collections::HashSet<String>,
     /// The chat whose annotation list is expanded in its composer.
@@ -209,7 +239,7 @@ impl ChatsView {
         }
         self.browser._events = None;
         self.browser.annotating = false;
-        self.browser.resizing = false;
+        self.browser.resize = None;
         self.browser.pins_for = None;
         // Close discards the page but remembers its address (in memory only), so the next
         // open reloads it.
@@ -594,7 +624,7 @@ impl ChatsView {
         } else {
             SIDEBAR_WIDTH
         };
-        (window_width - MIN_CHAT_WIDTH - sidebar).max(MIN_WIDTH)
+        (window_width - MIN_CHAT_WIDTH - sidebar - DIVIDER_WIDTH).max(MIN_WIDTH)
     }
 
     pub(super) fn render_browser(
@@ -774,9 +804,37 @@ impl ChatsView {
                 .absolute()
                 .size_full(),
             );
+        // Use capture during a drag. A pointer over the embedded surface may
+        // no longer hit the root div during the bubble phase.
+        let owner = cx.entity().downgrade();
+        let tracker = gpui::canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let moving = owner.clone();
+                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                    if phase == gpui::DispatchPhase::Capture {
+                        let _ = moving.update(cx, |this, cx| this.browser_drag(event, window, cx));
+                    }
+                });
+                window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
+                    if phase == gpui::DispatchPhase::Capture
+                        && event.button == gpui::MouseButton::Left
+                    {
+                        let _ = owner.update(cx, |this, cx| {
+                            this.move_divider(f32::from(event.position.x), window, cx);
+                            this.browser_drag_end(cx);
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size(px(1.));
         let divider = div()
             .id("browser-divider")
-            .w(px(5.))
+            .w(px(DIVIDER_WIDTH))
+            .aria_label(format!("Resize panel, {width:.0} pixels wide"))
+            .child(tracker)
             .h_full()
             .flex_shrink_0()
             .cursor_col_resize()
@@ -785,8 +843,11 @@ impl ChatsView {
             .hover(|s| s.bg(rgb(PANEL_HOVER)))
             .on_mouse_down(
                 gpui::MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.browser.resizing = true;
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.browser.resize = Some(DividerDrag {
+                        start_x: f32::from(event.position.x),
+                        displayed_width: width,
+                    });
                     cx.stop_propagation();
                     cx.notify();
                 }),
@@ -819,24 +880,34 @@ impl ChatsView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.browser.resizing {
+        if self.browser.resize.is_none() {
             return;
         }
         if event.pressed_button != Some(gpui::MouseButton::Left) {
-            self.browser.resizing = false;
+            self.browser.resize = None;
             cx.notify();
             return;
         }
-        let window_width = f32::from(window.viewport_size().width);
-        let width = window_width - f32::from(event.position.x);
-        let max = self.browser_max_width(window_width);
-        self.browser.width = width.clamp(MIN_WIDTH, max);
-        cx.notify();
+        self.move_divider(f32::from(event.position.x), window, cx);
+    }
+
+    fn move_divider(&mut self, x: f32, window: &Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.browser.resize else {
+            return;
+        };
+        let width = drag.width(
+            x,
+            self.browser_max_width(f32::from(window.viewport_size().width)),
+        );
+        if self.browser.width != width {
+            self.browser.width = width;
+            cx.notify();
+        }
     }
 
     pub(super) fn browser_drag_end(&mut self, cx: &mut Context<Self>) {
-        if self.browser.resizing {
-            self.browser.resizing = false;
+        if self.browser.resize.is_some() {
+            self.browser.resize = None;
             cx.notify();
         }
     }

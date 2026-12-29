@@ -537,7 +537,9 @@ impl ChatsView {
                     .flex_wrap()
                     .gap_1()
                     .child(attach)
-                    .child(mode)
+                    .when(settings.provider.supports_plan_mode(), |row| {
+                        row.child(mode)
+                    })
                     .child(selection)
                     .child(permissions),
             )

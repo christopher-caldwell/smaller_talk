@@ -328,7 +328,8 @@ impl RemoteControl {
                         .and_then(|d| d.effort.clone())
                         .filter(|e| model.efforts.contains(e))
                         .or_else(|| model.default_effort.clone()),
-                    plan: preferred.is_some_and(|d| d.plan_mode),
+                    plan: caps.provider.supports_plan_mode()
+                        && preferred.is_some_and(|d| d.plan_mode),
                     permission: None,
                 })
             });
@@ -368,6 +369,11 @@ impl RemoteControl {
             && !model.efforts.contains(effort)
         {
             return Err(invalid("That effort is not available for this model."));
+        }
+        if choice.plan && !choice.provider.supports_plan_mode() {
+            return Err(invalid(
+                "Plan mode is unavailable with this provider. Switch to Chat.",
+            ));
         }
         base.provider = choice.provider;
         base.model = Some(choice.model.clone());
@@ -626,10 +632,7 @@ impl RemoteControl {
             self.project(project).await?;
         }
         let settings = self.app_settings().await?;
-        let permissions = PROVIDERS
-            .into_iter()
-            .map(|p| (p, settings.provider(p).default_permissions))
-            .collect();
+        let permissions = settings.new_permissions();
         let execution = self
             .execution(
                 &input.choice,

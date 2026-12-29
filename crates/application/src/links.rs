@@ -792,6 +792,10 @@ pub(crate) async fn derived_settings(
         effort,
         plan_mode: false,
         // The parent's own mode, never the user's default for new chats.
-        permissions: [(provider, parent.permission_mode())].into(),
+        permissions: [(
+            provider,
+            provider.nearest_permission(parent.permission_mode()),
+        )]
+        .into(),
     })
 }

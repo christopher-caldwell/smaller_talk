@@ -268,10 +268,7 @@ impl ChatsView {
                     ..Default::default()
                 })
             })?;
-        execution.permissions = PROVIDERS
-            .into_iter()
-            .map(|provider| (provider, settings.provider(provider).default_permissions))
-            .collect();
+        execution.permissions = settings.new_permissions();
         Some(execution)
     }
     pub(super) fn select_settings_section(&mut self, section: SettingsSection) {
@@ -420,10 +417,7 @@ impl ChatsView {
         let mut next = self.settings_for_edit();
         match action {
             PickerAction::SettingsPermission(provider, mode) => {
-                next.providers
-                    .entry(provider)
-                    .or_default()
-                    .default_permissions = mode;
+                next.provider_mut(provider).default_permissions = mode;
             }
             PickerAction::SettingsModel(picker, provider, model) => {
                 if !next.visible(provider, &model) {
@@ -515,8 +509,8 @@ impl ChatsView {
         let status = self
             .provider_status
             .get(&provider)
-            .map(|s| s.label())
-            .unwrap_or("Checking sign-in…");
+            .map(|s| provider.readiness_label(s))
+            .unwrap_or("Checking status…");
         let expanded = self.expanded_providers.contains(&provider);
         let mut section = div().flex().flex_col().gap_2().child(
             row()
@@ -584,7 +578,7 @@ impl ChatsView {
                     move |this, _, cx| {
                         let mut next = this.settings_for_edit();
                         let enabled = next.provider(provider).enabled;
-                        next.providers.entry(provider).or_default().enabled = !enabled;
+                        next.provider_mut(provider).enabled = !enabled;
                         this.save_global(next, cx);
                     },
                 )),
@@ -651,7 +645,7 @@ impl ChatsView {
                                     move |this, _, cx| {
                                         let value = this.path_editors[&provider].read(cx).content();
                                         let mut next = this.settings_for_edit();
-                                        next.providers.entry(provider).or_default().executable =
+                                        next.provider_mut(provider).executable =
                                             if value.trim().is_empty() {
                                                 None
                                             } else {
@@ -713,11 +707,7 @@ impl ChatsView {
                                 cx,
                                 move |this, _, cx| {
                                     let mut next = this.settings_for_edit();
-                                    let hidden = &mut next
-                                        .providers
-                                        .entry(provider)
-                                        .or_default()
-                                        .hidden_models;
+                                    let hidden = &mut next.provider_mut(provider).hidden_models;
                                     if !hidden.remove(&id) {
                                         hidden.insert(id.clone());
                                     }
@@ -886,7 +876,9 @@ impl ChatsView {
                 },
             ));
         for provider in PROVIDERS {
-            if let Some(Err(reason)) = self.rewriting.support.get(&provider) {
+            if (provider.enabled_by_default() || settings.provider(provider).enabled)
+                && let Some(Err(reason)) = self.rewriting.support.get(&provider)
+            {
                 choices = choices.child(div().px_3().pb_3().child(caption(reason.clone())));
             }
         }

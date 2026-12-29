@@ -6,7 +6,7 @@ use std::{
     sync::LazyLock,
 };
 
-pub const PROVIDERS: [Provider; 2] = [Provider::Codex, Provider::Claude];
+pub const PROVIDERS: [Provider; 3] = [Provider::Codex, Provider::Claude, Provider::OpenCode];
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -65,8 +65,32 @@ impl AppSettings {
     }
 
     pub fn provider(&self, provider: Provider) -> &ProviderPreferences {
-        static DEFAULT: LazyLock<ProviderPreferences> = LazyLock::new(ProviderPreferences::default);
-        self.providers.get(&provider).unwrap_or(&DEFAULT)
+        static ENABLED: LazyLock<ProviderPreferences> = LazyLock::new(ProviderPreferences::default);
+        static DISABLED: LazyLock<ProviderPreferences> = LazyLock::new(|| ProviderPreferences {
+            enabled: false,
+            ..Default::default()
+        });
+        self.providers
+            .get(&provider)
+            .unwrap_or(if provider.enabled_by_default() {
+                &ENABLED
+            } else {
+                &DISABLED
+            })
+    }
+    /// A provider's preferences for editing, starting from what they are now.
+    pub fn provider_mut(&mut self, provider: Provider) -> &mut ProviderPreferences {
+        let current = self.provider(provider).clone();
+        self.providers.entry(provider).or_insert(current)
+    }
+    /// The permissions a new conversation starts with. A provider that is off by default has
+    /// none until it is turned on.
+    pub fn new_permissions(&self) -> BTreeMap<Provider, crate::PermissionMode> {
+        PROVIDERS
+            .into_iter()
+            .filter(|p| p.enabled_by_default() || self.provider(*p).enabled)
+            .map(|p| (p, self.provider(p).default_permissions))
+            .collect()
     }
     pub fn visible(&self, provider: Provider, model: &str) -> bool {
         let p = self.provider(provider);
@@ -181,6 +205,21 @@ mod tests {
         }
         assert_eq!(Provider::from_key("Claude"), None);
         assert_eq!(Provider::from_key(""), None);
+    }
+    #[test]
+    fn opencode_is_off_until_chosen_and_leaves_other_settings_alone() {
+        let mut settings: AppSettings = serde_json::from_str("{}").unwrap();
+        assert!(!settings.provider(Provider::OpenCode).enabled);
+        assert!(!settings.new_permissions().contains_key(&Provider::OpenCode));
+        settings.provider_mut(Provider::OpenCode).executable = Some("/bin/opencode".into());
+        assert!(!settings.provider(Provider::OpenCode).enabled);
+        settings.provider_mut(Provider::OpenCode).enabled = true;
+        assert!(settings.new_permissions().contains_key(&Provider::OpenCode));
+        assert!(settings.provider_mut(Provider::Codex).enabled);
+        assert_eq!(
+            Provider::OpenCode.nearest_permission(crate::PermissionMode::Auto),
+            crate::PermissionMode::Supervised
+        );
     }
     #[test]
     fn search_matches_all_tokens_across_provider_and_identifier() {

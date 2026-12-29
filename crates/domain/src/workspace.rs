@@ -12,6 +12,8 @@ pub enum Provider {
     #[default]
     Codex,
     Claude,
+    #[serde(rename = "opencode")]
+    OpenCode,
 }
 
 /// What the app needs to know about a provider without talking to its CLI. Its native
@@ -21,6 +23,11 @@ struct ProviderInfo {
     label: &'static str,
     permissions: &'static [PermissionMode],
     skill_limit: Option<usize>,
+    plan_mode: bool,
+    /// Off means a new installation and an upgrade both leave it for the user to turn on.
+    enabled_by_default: bool,
+    /// Whether readiness proves a sign-in, or only that the CLI can run.
+    checks_sign_in: bool,
     executable_variable: &'static str,
     sign_in_command: &'static str,
 }
@@ -30,6 +37,9 @@ const CODEX: ProviderInfo = ProviderInfo {
     label: "Codex",
     permissions: &PermissionMode::ALL,
     skill_limit: None,
+    plan_mode: true,
+    enabled_by_default: true,
+    checks_sign_in: true,
     executable_variable: "SMALLER_TALK_CODEX_BIN",
     sign_in_command: "codex login",
 };
@@ -39,8 +49,27 @@ const CLAUDE: ProviderInfo = ProviderInfo {
     label: "Claude",
     permissions: &PermissionMode::ALL,
     skill_limit: Some(1),
+    plan_mode: true,
+    enabled_by_default: true,
+    checks_sign_in: true,
     executable_variable: "SMALLER_TALK_CLAUDE_BIN",
     sign_in_command: "claude auth login",
+};
+
+const OPENCODE: ProviderInfo = ProviderInfo {
+    key: "opencode",
+    label: "OpenCode",
+    permissions: &[
+        PermissionMode::ProviderDefault,
+        PermissionMode::Supervised,
+        PermissionMode::FullAccess,
+    ],
+    skill_limit: Some(1),
+    plan_mode: false,
+    enabled_by_default: false,
+    checks_sign_in: false,
+    executable_variable: "SMALLER_TALK_OPENCODE_BIN",
+    sign_in_command: "opencode auth login",
 };
 
 impl Provider {
@@ -48,6 +77,7 @@ impl Provider {
         match self {
             Self::Codex => &CODEX,
             Self::Claude => &CLAUDE,
+            Self::OpenCode => &OPENCODE,
         }
     }
     /// The stable name in saved data, tool schemas and remote requests. It is also the name of
@@ -65,6 +95,14 @@ impl Provider {
     pub fn supported_permissions(self) -> &'static [PermissionMode] {
         self.info().permissions
     }
+    /// `mode` if this provider has it, and otherwise Supervised, which cannot allow more.
+    pub fn nearest_permission(self, mode: PermissionMode) -> PermissionMode {
+        if self.supported_permissions().contains(&mode) {
+            mode
+        } else {
+            PermissionMode::Supervised
+        }
+    }
     /// How many different skills one message may name, if the provider limits it.
     pub fn explicit_skill_limit(self) -> Option<usize> {
         self.info().skill_limit
@@ -75,6 +113,18 @@ impl Provider {
             1 => format!("{} supports one explicit skill per message", self.label()),
             n => format!("{} supports {n} explicit skills per message", self.label()),
         })
+    }
+    pub fn supports_plan_mode(self) -> bool {
+        self.info().plan_mode
+    }
+    pub fn enabled_by_default(self) -> bool {
+        self.info().enabled_by_default
+    }
+    pub fn readiness_label(self, readiness: &crate::ProviderReadiness) -> &str {
+        match readiness {
+            crate::ProviderReadiness::Ready if !self.info().checks_sign_in => "Available",
+            other => other.label(),
+        }
     }
     /// The environment variable that overrides the executable path.
     pub fn executable_variable(self) -> &'static str {

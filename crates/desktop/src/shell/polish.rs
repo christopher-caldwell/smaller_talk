@@ -282,6 +282,7 @@ impl ChatsView {
                 prefs.execution.provider = provider;
                 prefs.execution.model = Some(model);
                 prefs.execution.effort = None;
+                prefs.execution.plan_mode &= provider.supports_plan_mode();
             }
             PickerAction::Effort(effort) => prefs.execution.effort = effort,
             PickerAction::Permission(mode) => {

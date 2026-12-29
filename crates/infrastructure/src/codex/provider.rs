@@ -41,10 +41,10 @@ pub(crate) fn installed_executable(home: &Path) -> Option<PathBuf> {
 
 #[async_trait]
 impl NativeCli for CodexCli {
-    fn sign_in_check(&self) -> &'static [&'static str] {
+    fn readiness_args(&self) -> &'static [&'static str] {
         &["login", "status"]
     }
-    fn sign_in_status(&self, output: &Output) -> ProviderReadiness {
+    fn readiness_from_output(&self, output: &Output) -> ProviderReadiness {
         if output.status.success() {
             ProviderReadiness::Ready
         } else {

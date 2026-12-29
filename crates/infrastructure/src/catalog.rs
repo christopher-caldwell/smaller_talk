@@ -2,6 +2,7 @@ use crate::{
     ClaudeAdapter, CodexAdapter,
     claude::ClaudeCli,
     codex::CodexCli,
+    opencode::OpenCodeCli,
     provider::{Launch, NativeCli, Turn},
 };
 use async_trait::async_trait;
@@ -34,6 +35,7 @@ pub struct AgentRouter {
     skill_locations: Mutex<crate::SkillLocations>,
     codex: CodexCli,
     claude: ClaudeCli,
+    opencode: OpenCodeCli,
 }
 impl AgentRouter {
     /// Each chat whose parked Claude process started a reply by itself when background work
@@ -52,12 +54,11 @@ impl AgentRouter {
     }
 
     pub fn new(codex: CodexAdapter, claude: ClaudeAdapter) -> Arc<Self> {
-        Self::configured(|provider| {
-            let path = match provider {
-                Provider::Codex => codex.executable(),
-                Provider::Claude => claude.executable(),
-            };
-            (path.into(), true)
+        Self::configured(|provider| match provider {
+            Provider::Codex => (codex.executable().into(), true),
+            Provider::Claude => (claude.executable().into(), true),
+            // Off until configured, as for a new installation.
+            Provider::OpenCode => (provider.key().into(), false),
         })
     }
 
@@ -78,6 +79,7 @@ impl AgentRouter {
             skill_locations: Mutex::new(crate::SkillLocations::default()),
             codex: CodexCli::default(),
             claude: ClaudeCli::default(),
+            opencode: OpenCodeCli::default(),
             connections: Mutex::new(connections.into()),
         })
     }
@@ -86,6 +88,7 @@ impl AgentRouter {
         match provider {
             Provider::Codex => &self.codex,
             Provider::Claude => &self.claude,
+            Provider::OpenCode => &self.opencode,
         }
     }
     pub(crate) fn launch(&self, provider: Provider) -> Result<Launch, ExecutionError> {
@@ -199,14 +202,14 @@ impl ProviderControl for AgentRouter {
         };
         let cli = self.cli(provider);
         let mut command = Command::new(executable);
-        command.args(cli.sign_in_check()).kill_on_drop(true);
+        command.args(cli.readiness_args()).kill_on_drop(true);
         match timeout(Duration::from_secs(8), command.output()).await {
-            Ok(Ok(output)) => cli.sign_in_status(&output),
+            Ok(Ok(output)) => cli.readiness_from_output(&output),
             Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => ProviderReadiness::Missing,
             Ok(Err(_)) => {
                 ProviderReadiness::Unavailable("Could not run the configured executable".into())
             }
-            Err(_) => ProviderReadiness::Unavailable("Sign-in status check timed out".into()),
+            Err(_) => ProviderReadiness::Unavailable("Provider status check timed out".into()),
         }
     }
     async fn refresh(&self, provider: Provider) -> Result<ProviderCapabilities, ExecutionError> {

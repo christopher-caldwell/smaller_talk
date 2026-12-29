@@ -197,8 +197,8 @@ impl ChatsView {
                                 let status = self
                                     .provider_status
                                     .get(&provider)
-                                    .map(|s| s.label())
-                                    .unwrap_or("Checking sign-in…");
+                                    .map(|s| provider.readiness_label(s))
+                                    .unwrap_or("Checking status…");
                                 items =
                                     items.child(muted(format!("{}: {status}", provider.label())));
                             }

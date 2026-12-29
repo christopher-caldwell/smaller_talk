@@ -1652,6 +1652,11 @@ fn validate_selection(
     files: &[Attachment],
     caps: &ProviderCapabilities,
 ) -> Result<(), ExecutionError> {
+    if settings.plan_mode && !settings.provider.supports_plan_mode() {
+        return Err(ExecutionError::new(
+            "Plan mode is unavailable with this provider. Switch to Chat.",
+        ));
+    }
     if !settings
         .provider
         .supported_permissions()

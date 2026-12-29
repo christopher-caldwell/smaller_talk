@@ -31,9 +31,9 @@ pub(crate) struct Turn {
 
 #[async_trait]
 pub(crate) trait NativeCli: Send + Sync {
-    /// Arguments of the command that reports whether the CLI is signed in.
-    fn sign_in_check(&self) -> &'static [&'static str];
-    fn sign_in_status(&self, output: &Output) -> ProviderReadiness;
+    /// Arguments of the command that reports whether the CLI is ready.
+    fn readiness_args(&self) -> &'static [&'static str];
+    fn readiness_from_output(&self, output: &Output) -> ProviderReadiness;
     /// How long a model list stays fresh, or `None` until a refresh or configuration change.
     fn catalog_lifetime(&self) -> Option<Duration>;
     async fn capabilities(&self, launch: Launch) -> Result<ProviderCapabilities, ExecutionError>;

@@ -597,7 +597,7 @@ impl ChatsView {
             ScheduleChoice::Day(day) => form.weekday = day,
             ScheduleChoice::Folder(project) => form.project = project,
             ScheduleChoice::Model(provider, model) => {
-                let mode = form.execution.permission_mode();
+                let mode = provider.nearest_permission(form.execution.permission_mode());
                 form.execution = ExecutionSettings {
                     provider,
                     model: Some(model),

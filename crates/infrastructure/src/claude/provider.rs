@@ -27,10 +27,10 @@ impl ClaudeCli {
 
 #[async_trait]
 impl NativeCli for ClaudeCli {
-    fn sign_in_check(&self) -> &'static [&'static str] {
+    fn readiness_args(&self) -> &'static [&'static str] {
         &["auth", "status", "--json"]
     }
-    fn sign_in_status(&self, output: &Output) -> ProviderReadiness {
+    fn readiness_from_output(&self, output: &Output) -> ProviderReadiness {
         match serde_json::from_slice::<serde_json::Value>(&output.stdout)
             .ok()
             .and_then(|v| v["loggedIn"].as_bool())

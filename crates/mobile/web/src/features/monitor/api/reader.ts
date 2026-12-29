@@ -35,6 +35,7 @@ export type Models = {
   providers: {
     provider: Choice['provider']
     label: string
+    planMode: boolean
     models: { id: string; label: string; efforts: string[]; defaultEffort: string | null; images: boolean }[]
   }[]
   default: Choice | null

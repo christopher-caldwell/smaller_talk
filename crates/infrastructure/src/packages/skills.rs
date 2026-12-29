@@ -45,6 +45,7 @@ impl Packages {
                 .claude_config
                 .clone()
                 .or_else(|| Some(locations.home.as_ref()?.join(".claude")))?,
+            Provider::OpenCode => crate::opencode::config_dir(locations.home.as_ref()?),
         };
         root.is_absolute().then(|| root.join("skills").join(id))
     }

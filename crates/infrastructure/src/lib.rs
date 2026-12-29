@@ -17,6 +17,7 @@ pub use panel::{
     PanelConversation, PanelEvent, PanelManifest, PanelProcess, discover_panels, loopback_url,
 };
 mod live_processes;
+mod opencode;
 
 pub use attachments::LocalAttachments;
 pub use catalog::AgentRouter;
@@ -31,6 +32,7 @@ pub fn installed_executable(
     match provider {
         smaller_talk_domain::Provider::Codex => codex::installed_executable(home),
         smaller_talk_domain::Provider::Claude => None,
+        smaller_talk_domain::Provider::OpenCode => opencode::installed_executable(home),
     }
 }
 

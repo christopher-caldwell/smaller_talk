@@ -549,7 +549,11 @@ impl ChatsView {
         if let Some(origin) = note {
             body = body.child(self.render_note(chat, index, &origin, window, cx));
         } else if role == MessageRole::User {
-            let content = self.render_markdown(chat, message_id, &text, window, cx);
+            let refs = crate::shell::model_notes::references(
+                crate::browser::split_comments(&message.body).0,
+            );
+            let content =
+                self.render_markdown_with_notes(chat, message_id, &text, &refs, window, cx);
             let has_text = !text.trim().is_empty();
             body = body
                 .items_end()
@@ -1165,6 +1169,19 @@ impl ChatsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        self.render_markdown_with_notes(chat, message, body, &[], window, cx)
+    }
+
+    fn render_markdown_with_notes(
+        &mut self,
+        chat: Uuid,
+        message: Uuid,
+        body: &str,
+        refs: &[(String, String)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let mut next_note = 0;
         let blocks = self
             .states
             .get_mut(&chat)
@@ -1186,18 +1203,42 @@ impl ChatsView {
                 _ => 10.,
             };
             let run = runs.iter().find(|run| run.candidate.block == index);
-            content = content.child(div().w_full().min_w(px(0.)).mt(px(gap)).child(
-                self.render_block(
-                    chat,
-                    message,
-                    index,
-                    &mut selectable,
-                    block,
-                    run,
-                    window,
-                    cx,
-                ),
-            ));
+            let rendered = self.render_block(
+                chat,
+                message,
+                index,
+                &mut selectable,
+                block,
+                run,
+                window,
+                cx,
+            );
+            let line = div().w_full().min_w(px(0.)).mt(px(gap));
+            if let Some((key, title)) = refs.get(next_note)
+                && block.text.lines().next()
+                    == Some(format!("{} · {title}", next_note + 1).as_str())
+            {
+                next_note += 1;
+                let number = next_note;
+                let key = key.clone();
+                content = content.child(
+                    line.id(element_id("review-note", format!("{message}-{number}")))
+                        .cursor_pointer()
+                        .rounded_sm()
+                        .pl_2()
+                        .border_l_2()
+                        .border_color(rgb(ACCENT))
+                        .hover(|style| style.bg(rgb(COMPOSER)))
+                        .aria_label(format!("Show annotation {number} on {title}"))
+                        .tooltip(hint("Show on model"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.review_model_note(chat, key.clone(), number, window, cx);
+                        }))
+                        .child(rendered),
+                );
+            } else {
+                content = content.child(line.child(rendered));
+            }
         }
         content.children(self.render_hidden_runs(chat, message, &runs, window, cx))
     }

@@ -81,3 +81,14 @@ To close, the host closes stdin. The program should exit promptly; after 2 secon
 ## Try it with the test fixture
 
 `crates/desktop/tests/fixtures/local_panel.py STATE_DIR` is a standalone program that knows nothing about this app. Install a manifest for it with `STATE_DIR` as its argument; lines appended to `STATE_DIR/inject.jsonl` are forwarded to the host, and `STATE_DIR/mode` picks failure behaviors (see its header). The tests are `cargo test -p smaller-talk-desktop --test local_panel` and the `shell::panel` unit tests.
+
+### Model View preview annotations
+
+The manually opened `model-view` panel with `include_chat_id` receives a
+complete `marks` message when its chat's draft selections change or the user
+clicks an annotation. The ordered `keys` array contains local selection IDs.
+The optional `review` pair contains a selection ID and its displayed number.
+Only a new `generation` requests a review. Repeated snapshots with the same
+generation update numbering without reopening a dismissed selection.
+The panel checks the model, edit, mesh and geometry against its own history.
+This channel carries no chat transcript and does not submit a message.

@@ -16,6 +16,7 @@ pub(crate) struct PanelUi {
     session: Option<PanelSession>,
     /// The number of the last panel started, so a late event from an earlier one is recognised.
     instances: u64,
+    pub(super) edit: Option<model_notes::Editing>,
     pub(super) expanded: Option<String>,
 }
 
@@ -25,6 +26,10 @@ struct PanelSession {
     name: String,
     chat: Uuid,
     process: PanelProcess,
+    marks: Option<Vec<String>>,
+    review: Option<(String, usize)>,
+    generation: u64,
+    model_view: bool,
     focus: Option<u64>,
     waiting: Option<String>,
     /// The page has been shown. Drafts are refused before that.
@@ -38,6 +43,7 @@ impl PanelUi {
             installed,
             session: None,
             instances: 0,
+            edit: None,
             expanded: None,
         }
     }
@@ -71,6 +77,66 @@ impl PanelUi {
 impl ChatsView {
     pub(super) fn panel_is_open(&self) -> bool {
         self.panel.session.is_some()
+    }
+
+    pub(super) fn sync_model_marks(&mut self) {
+        let active = self.active();
+        let Some(session) = self
+            .panel
+            .session
+            .as_mut()
+            .filter(|s| s.model_view && s.ready && Some(s.chat) == active)
+        else {
+            return;
+        };
+        let Some(state) = self.states.get(&session.chat).filter(|s| s.loaded) else {
+            return;
+        };
+        let keys: Vec<_> = state
+            .panel_context
+            .iter()
+            .filter_map(model_notes::note)
+            .filter_map(|n| n.marker().map(str::to_owned))
+            .collect();
+        if session.marks.as_ref() == Some(&keys) {
+            return;
+        }
+        session.process.model_marks(
+            &keys,
+            session.review.as_ref().map(|(k, n)| (k.as_str(), *n)),
+            session.generation,
+        );
+        session.marks = Some(keys);
+    }
+
+    pub(crate) fn review_model_note(
+        &mut self,
+        chat: Uuid,
+        key: String,
+        number: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active() != Some(chat) {
+            return;
+        }
+        if self.panel.session.is_none() {
+            self.toggle_panel("model-view", window, cx);
+        }
+        if let Some(session) = self
+            .panel
+            .session
+            .as_mut()
+            .filter(|s| s.chat == chat && s.model_view)
+        {
+            session.generation += 1;
+            session.review = Some((key, number));
+            session.marks = None;
+            self.sync_model_marks();
+        } else if self.banner.is_none() {
+            self.banner = Some("Open Model View in this chat to review the annotation.".into());
+        }
+        cx.notify();
     }
 
     /// The name shown in the pane while a panel is in it.
@@ -168,7 +234,7 @@ impl ChatsView {
             });
             self.draft_changed(chat, cx);
         }
-        self.focus_composer = true;
+        self.focus_composer = self.panel.edit.is_none();
         cx.notify();
         true
     }
@@ -318,10 +384,16 @@ impl ChatsView {
         });
         self.panel.session = Some(PanelSession {
             instance,
-            id: manifest.id,
+            id: manifest.id.clone(),
             name: manifest.name,
             chat,
             process,
+            marks: None,
+            review: None,
+            generation: 0,
+            model_view: manifest.include_chat_id
+                && manifest.id == "model-view"
+                && !self.paired_panel(&manifest.id),
             focus: None,
             waiting: None,
             ready: false,
@@ -643,6 +715,78 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         panic!("timed out waiting for {what}");
+    }
+
+    #[gpui::test]
+    fn model_note_edit_preserves_geometry_and_composer(cx: &mut TestAppContext) {
+        let installed = Installed::new("normal");
+        let mut harness = Harness::new();
+        let chat = harness.chat;
+        let (view, cx) = open(&mut harness, &installed, cx);
+        let dir = installed.project.join("History/Selections");
+        std::fs::create_dir_all(&dir).unwrap();
+        let original = dir.join("0123456789abcdef01234567.json");
+        let packet = serde_json::json!({
+            "version": 2, "model": "mount",
+            "picks": [{"ref": "mount/2/bushing/bore"}], "comment": "Original"
+        });
+        std::fs::write(&original, packet.to_string()).unwrap();
+        view.update_in(cx, |v, window, cx| {
+            v.states[&chat]
+                .composer
+                .update(cx, |c, cx| c.set_content("Overall".into(), window, cx));
+            let text = concat!(
+                "Bearing mount · v2 · bushing · bore. Read the local model context at ",
+                "\"History/Selections/0123456789abcdef01234567.json\" and follow its guide.",
+                "\nComment: Original"
+            );
+            for title in ["One", "Two"] {
+                assert!(v.attach_draft_context(
+                    chat,
+                    "Model View".into(),
+                    title.into(),
+                    text.into(),
+                    cx
+                ));
+            }
+            let key = v.states[&chat].panel_context[0].id.clone();
+            for save in [false, true] {
+                v.edit_model_note(chat, key.clone(), window, cx);
+                let editor = v.panel.edit.as_ref().unwrap().editor.clone();
+                assert_eq!(editor.read(cx).content(), "Original");
+                editor.update(cx, |c, cx| {
+                    c.set_content("New diameter\n16 mm".into(), window, cx)
+                });
+                v.finish_model_note(save, cx);
+                assert!(v.panel.edit.is_none());
+                if !save {
+                    assert_eq!(v.states[&chat].panel_context[0].text, text);
+                }
+            }
+            let items = &v.states[&chat].panel_context;
+            assert_eq!(items[1].text, text);
+            let path = items[0].text.split('"').nth(1).unwrap();
+            let read = |path| {
+                serde_json::from_slice::<serde_json::Value>(&std::fs::read(path).unwrap()).unwrap()
+            };
+            assert_eq!(read(original), packet);
+            let mut expected = packet;
+            expected["comment"] = "New diameter\n16 mm".into();
+            assert_eq!(read(installed.project.join(path)), expected);
+            let mut outgoing = v.states[&chat].composer.read(cx).draft(vec![]);
+            assert_eq!(outgoing.text, "Overall");
+            v.attach_annotations(chat, &mut outgoing);
+            assert!(outgoing.text.contains("History/Selections/"));
+            assert!(outgoing.text.contains("Comment: New diameter\n> 16 mm"));
+            let shown = model_notes::display(&outgoing.text);
+            assert!(
+                shown.contains("New diameter")
+                    && shown.contains("Original")
+                    && shown.contains("Overall")
+            );
+            assert!(!shown.contains("History/") && !shown.contains("Comment:"));
+        });
+        assert!(harness.sent().is_empty());
     }
 
     #[gpui::test]

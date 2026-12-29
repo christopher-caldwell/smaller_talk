@@ -1,5 +1,8 @@
 //! Drives existing UI handlers and records semantic events only in explicit benchmark mode.
-use super::*;
+use super::{
+    panes::{Axis, Layout},
+    *,
+};
 use crate::{
     benchmark::{EventLog, Session},
     markdown::parse_markdown,
@@ -212,7 +215,7 @@ impl ChatsView {
             Some("run_command" | "stop_command" | "send_result") => {
                 self.benchmark_run_command(&command, cx);
             }
-            Some("browser_open" | "browser_close") => {
+            Some("browser_open" | "browser_close" | "divider") => {
                 benchmark.browser_request = Some(command);
             }
             Some("browser_annotate") => {
@@ -236,6 +239,32 @@ impl ChatsView {
                     ),
                     None => log.emit("error", json!({"message":"browser is not open"})),
                 }
+            }
+            Some("split") => {
+                let axis = if command["axis"] == "column" {
+                    Axis::Column
+                } else {
+                    Axis::Row
+                };
+                self.split_pane(axis, cx);
+                self.benchmark.as_mut().unwrap().frame_pending =
+                    Some(json!({"request":request,"action":"split"}));
+            }
+            Some("unsplit") => {
+                if matches!(self.panes.root(), Layout::Split(_)) {
+                    self.close_pane(self.panes.focused(), cx);
+                }
+                self.benchmark.as_mut().unwrap().frame_pending =
+                    Some(json!({"request":request,"action":"unsplit"}));
+            }
+            Some("scroll_step") => {
+                if let Some(state) = self.panes.active().and_then(|id| self.states.get_mut(&id)) {
+                    state.follow = false;
+                    let distance = if command["back"] == true { -96. } else { 96. };
+                    state.list.scroll_by(px(distance));
+                }
+                self.benchmark.as_mut().unwrap().frame_pending =
+                    Some(json!({"request":request,"action":"scroll_step"}));
             }
             Some("scroll") => {
                 if let Some(state) = self.panes.active().and_then(|id| self.states.get_mut(&id)) {
@@ -303,6 +332,65 @@ impl ChatsView {
         }
     }
 
+    // Dispatch through the window after rendering, when the view can be borrowed by
+    // its normal hit testing and mouse handlers. Only target the synthetic app window.
+    fn benchmark_divider(&self, request: Value, window: &Window, cx: &mut Context<Self>) {
+        use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+        let viewport = window.viewport_size();
+        let delta = request["delta"].as_i64().unwrap_or_default().clamp(-64, 64) as f32;
+        let position = if self.browser_is_open() {
+            let (center, _) = self.benchmark_browser_divider(window);
+            gpui::point(px(center + delta), viewport.height * 0.5)
+        } else if let Layout::Split(split) = self.panes.root()
+            && let Some(bounds) = self.split_bounds.get(&split.id)
+        {
+            let mut point = bounds.center();
+            // Each split reserves seven pixels for the divider.
+            let offset = |size: gpui::Pixels| (size - px(7.)) * split.ratio + px(3.5 + delta);
+            match split.axis {
+                Axis::Row => point.x = bounds.left() + offset(bounds.size.width),
+                Axis::Column => point.y = bounds.top() + offset(bounds.size.height),
+            }
+            point
+        } else {
+            self.benchmark
+                .as_ref()
+                .unwrap()
+                .log
+                .emit("error", json!({"message":"no visible divider"}));
+            return;
+        };
+        let button = MouseButton::Left;
+        let event = match request["phase"].as_str() {
+            Some("down") => PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position,
+                click_count: 1,
+                ..Default::default()
+            }),
+            Some("up") => PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position,
+                click_count: 1,
+                ..Default::default()
+            }),
+            phase => PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: (phase == Some("drag")).then_some(button),
+                ..Default::default()
+            }),
+        };
+        let weak = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            window.dispatch_event(event, cx);
+            let _ = weak.update(cx, |this, cx| {
+                this.benchmark.as_mut().unwrap().frame_pending =
+                    Some(json!({"request":request["id"],"action":"divider"}));
+                cx.notify();
+            });
+        });
+    }
+
     pub(super) fn benchmark_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(benchmark) = self.benchmark.as_mut()
             && std::mem::take(&mut benchmark.float_window)
@@ -316,7 +404,9 @@ impl ChatsView {
             .as_mut()
             .and_then(|b| b.browser_request.take())
         {
-            if request["command"] == "browser_open" {
+            if request["command"] == "divider" {
+                self.benchmark_divider(request, window, cx);
+            } else if request["command"] == "browser_open" {
                 self.open_browser_at(request["url"].as_str(), window, cx);
                 if !self.browser_is_open() {
                     self.benchmark
@@ -372,7 +462,8 @@ impl ChatsView {
                 || benchmark.frame_pending.is_some())
         {
             self.benchmark.as_mut().unwrap().frame_scheduled = true;
-            cx.on_next_frame(window, |this, _, _| {
+            cx.on_next_frame(window, |this, window, _| {
+                let browser = this.browser_is_open().then(|| this.benchmark_browser_divider(window));
                 let benchmark = this.benchmark.as_mut().unwrap();
                 benchmark.frame_scheduled = false;
                 if !benchmark.ready {
@@ -389,7 +480,18 @@ impl ChatsView {
                     data["active_chat_id"] = json!(this.panes.active().map(|id|id.to_string()));
                     if let Some(state) = this.panes.active().and_then(|id|this.states.get(&id)) {
                         data["message_count"] = json!(state.messages.len());
-                        data["scroll_item"] = json!(state.list.logical_scroll_top().item_ix);
+                        let offset = state.list.logical_scroll_top();
+                        data["scroll_item"] = json!(offset.item_ix);
+                        data["offset_px"] = json!(f32::from(offset.offset_in_item));
+                        data["project_id"] = json!(state.preferences.project_id);
+                    }
+                    data["panes"] = json!(this.panes.panes().len());
+                    if let Some((x, dragging)) = browser {
+                        data["divider"] = json!(x);
+                        data["dragging"] = json!(dragging);
+                    } else if let Layout::Split(split) = this.panes.root() {
+                        data["divider"] = json!(split.ratio);
+                        data["dragging"] = json!(this.pane_resize.is_some());
                     }
                     benchmark.log.emit("view_rendered", data);
                 }

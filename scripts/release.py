@@ -17,6 +17,8 @@ import tempfile
 import time
 import tomllib
 
+from memory_bench.interactions import OFFLINE_SUITE
+
 REPO = "christopher-caldwell/smaller_talk"
 TARGET = Path("target")
 HELPER = TARGET / "release/smaller-talk-speech-helper"
@@ -118,9 +120,12 @@ class Release:
         summary = json.loads(suite.read_text())
         playback = summary.get("groups", {}).get("playback/candidate", {})
         idle = playback.get("metrics", {}).get("idle.app_footprint_median_mib", {}).get("individual_runs", [])
+        expected = {f"{kind}/candidate": 3 if kind == "playback" else 1 for kind in OFFLINE_SUITE}
+        completed = {name: group["completed"] for name, group in summary["groups"].items()}
         require(summary["offline"] and summary["outcome"] == "completed"
+                and completed == expected and summary["expected_attempts"] == sum(expected.values())
                 and summary["binaries"]["candidate"]["sha256"] == digest(binary)
-                and playback.get("completed") == summary["expected_attempts"] == len(idle) == 3
+                and len(idle) == 3
                 and all(isinstance(value, (int, float)) for value in idle),
                 f"Missing or mismatched memory measurements in {suite}.")
         return {"suite": str(suite), "sha256": digest(suite)}

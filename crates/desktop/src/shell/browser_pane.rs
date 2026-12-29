@@ -618,6 +618,18 @@ impl ChatsView {
     }
 
     /// The widest the pane may be while the chat keeps a usable width beside the sidebar.
+    pub(super) fn benchmark_browser_divider(&self, window: &Window) -> (f32, bool) {
+        let width = f32::from(window.viewport_size().width);
+        let displayed = self
+            .browser
+            .width
+            .clamp(MIN_WIDTH, self.browser_max_width(width));
+        (
+            width - displayed - DIVIDER_WIDTH / 2.,
+            self.browser.resize.is_some(),
+        )
+    }
+
     fn browser_max_width(&self, window_width: f32) -> f32 {
         let sidebar = if self.session.sidebar_collapsed {
             SIDEBAR_RAIL_WIDTH

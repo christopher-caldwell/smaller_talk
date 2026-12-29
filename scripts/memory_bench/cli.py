@@ -79,7 +79,10 @@ def parser() -> argparse.ArgumentParser:
     bench.add_argument("--baseline-binary", type=Path, help="Pair with a second benchmark-capable release; randomize order")
     bench.add_argument("--codex-binary", type=Path, help="Pin the real Codex executable for live runs")
     bench.add_argument("--seed", type=int, default=1729, help="Recorded random seed for paired build order")
+    from .interactions import OFFLINE_SUITE
+    bench.add_argument("--suite", action="store_true", help="Run all offline scenarios unless filtered")
     only = bench.add_mutually_exclusive_group()
+    only.add_argument("--only", nargs="+", choices=OFFLINE_SUITE, help="Run selected offline scenarios")
     only.add_argument("--browser", action="store_true",
                       help="Run only the browser pane scenario: open, annotate, send, close, repeat")
     only.add_argument("--commands", action="store_true",
@@ -270,7 +273,7 @@ def main(argv: list[str] | None = None) -> int:
             print(save_results(args.directory, args.results_dir))
         elif args.command == "bench":
             if args.manual or args.duration is not None:
-                if args.local_results:
+                if args.local_results or args.suite or args.only:
                     raise ValueError("--local-results requires an automated scenario")
                 from .launcher import run
             else:

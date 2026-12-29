@@ -53,9 +53,10 @@ class ReleaseTests(unittest.TestCase):
         binary.write_bytes(b"desktop")
         values = [70, 1024, 2048]
         summary = {
-            "outcome": "completed", "offline": True, "expected_attempts": 3,
+            "outcome": "completed", "offline": True, "expected_attempts": 8,
             "binaries": {"candidate": {"sha256": release.digest(binary)}},
-            "groups": {"playback/candidate": {"completed": 3, "metrics": {
+            "groups": {**{f"{kind}/candidate": {"completed": 1} for kind in release.OFFLINE_SUITE},
+                       "playback/candidate": {"completed": 3, "metrics": {
                 "idle.app_footprint_median_mib": {"individual_runs": values}}}},
         }
 
@@ -68,6 +69,10 @@ class ReleaseTests(unittest.TestCase):
         self.run.side_effect = measure
         result = self.r.benchmark(binary)
         self.assertEqual(result["sha256"], release.digest(Path(result["suite"])))
+        summary["groups"]["resize/candidate"]["completed"] = 0
+        with self.assertRaises(SystemExit):
+            self.r.benchmark(binary)
+        summary["groups"]["resize/candidate"]["completed"] = 1
         values[0] = None
         with self.assertRaises(SystemExit):
             self.r.benchmark(binary)

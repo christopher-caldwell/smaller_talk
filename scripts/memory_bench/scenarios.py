@@ -20,6 +20,7 @@ from pathlib import Path
 
 from .core import Capture, command_metadata, file_sha256, read_processes, utc_now, write_json
 from .history import save_results
+from .interactions import INTERACTIONS, OFFLINE_SUITE, exercise, seed_navigation
 from .launcher import configure_database
 from .macos import FootprintReader
 from .report import save_report
@@ -249,9 +250,9 @@ def trial(base: Path, binary: Path, kind: str, args, prompt: str, response: str,
     workspace.mkdir()
     workspace_revision = seed_workspace(workspace, base)
     environment = {**os.environ, "SMALLER_TALK_DATA_DIR": str(data)}
-    model, effort = ("benchmark-playback", "low") if kind == "playback" else (args.model, args.effort)
+    model, effort = ("benchmark-playback", "low") if kind != "live" else (args.model, args.effort)
     provider = None
-    if kind == "playback":
+    if kind != "live":
         fixture = base / "codex-playback"
         shutil.copyfile(Path(__file__).with_name("playback.py"), fixture)
         fixture.chmod(0o700)
@@ -272,7 +273,8 @@ def trial(base: Path, binary: Path, kind: str, args, prompt: str, response: str,
                            stdout=log, stderr=subprocess.STDOUT, check=True, timeout=60)
     database = data / "chats.sqlite3"
     configure_database(database, prompt, model, effort)
-    history = seed_history(database, response) if kind == "playback" else None
+    history = seed_history(database, response) if kind != "live" else None
+    routes = seed_navigation(database, HISTORY_ID) if kind == "navigation" else None
     workload = {"protocol": PROTOCOL, "scenario": kind, "build": build, "pair": pair,
                 "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
                 "expected_response_sha256": hashlib.sha256(response.encode()).hexdigest() if kind == "playback" else None,
@@ -315,6 +317,14 @@ def trial(base: Path, binary: Path, kind: str, args, prompt: str, response: str,
         events.settle(args.settle_seconds)
         capture.mark("idle", "UI ready, fixed settling window")
         events.settle(args.settle_seconds)
+        if kind in INTERACTIONS:
+            capture.mark("work", f"Verified {kind} actions")
+            result["interaction"] = exercise(kind, base, events, args, history, routes)
+            capture.mark("post", "Interaction complete, views closed")
+            events.settle(args.settle_seconds)
+            capture.manifest["workload_verification"] = "verified_automated"
+            result["outcome"], reason = "completed", f"{kind} frame checks passed"
+            return result
         capture.mark("work", "Automated submission through the normal UI send handler")
         events.send("send")
         completion = events.wait("rendered_complete", args.timeout)
@@ -461,9 +471,15 @@ def paired_comparison(trials: list[dict], seed: int) -> dict:
             "verdict": "not_assessed", "note": "All attempts retained. Incomplete pairs excluded explicitly; fewer than five pairs have no interval. Bootstrap intervals are exploratory, not release gates."}
 
 
-def single_scenario(args) -> str | None:
-    """The one feature scenario asked for in place of playback and live runs."""
-    return next((name for name in ("browser", "commands") if getattr(args, name, False)), None)
+def selected_scenarios(args):
+    for name in ("browser", "commands"):
+        if getattr(args, name, False):
+            return (name,)
+    if args.only:
+        return tuple(dict.fromkeys(args.only))
+    if args.suite:
+        return OFFLINE_SUITE
+    return ("playback",) if args.offline else ("playback", "live")
 
 
 def playback_table(summary: dict) -> list[str]:
@@ -492,6 +508,21 @@ def playback_table(summary: dict) -> list[str]:
         lines.append(f"| {name.split('/')[1]} | {group['completed']}/{group['attempted']} | "
                      + " | ".join(values) + " |")
     return lines if len(lines) > 4 else []
+
+
+def interaction_table(summary: dict) -> list[str]:
+    rows = []
+    for name, group in summary["groups"].items():
+        if name.split("/")[0] not in INTERACTIONS:
+            continue
+        metrics = group["metrics"]
+        keys = ("idle.app_footprint_median_mib", "work.app_footprint_sampled_max_mib",
+                "post.app_footprint_median_mib")
+        values = [format(metrics[k]["median_across_runs"], ".2f") if k in metrics else "unavailable" for k in keys]
+        rows.append(f"| {name} | " + " | ".join(values) + " |")
+    return ["App-only interaction footprint (MiB)", "",
+            "| Scenario / build | Idle | Sampled peak | After closing |",
+            "| --- | ---: | ---: | ---: |", *rows] if rows else []
 
 
 def suite_report(base: Path, trials: list[dict], args, metadata: dict):
@@ -523,13 +554,15 @@ def suite_report(base: Path, trials: list[dict], args, metadata: dict):
                      f"{number('work.total_footprint_sampled_max_mib')} | {number('work.total_rss_sampled_max_mib')} | {number('post.total_footprint_median_mib')} |")
     if table := playback_table(summary):
         lines.extend(["", *table])
+    if table := interaction_table(summary):
+        lines.extend(["", *table])
     if any(t.get("kind") == "browser" for t in trials):
         from .browser import report_lines
         lines.extend(report_lines(trials))
     if any(t.get("kind") == "commands" for t in trials):
         from .commands import report_lines as command_report_lines
         lines.extend(command_report_lines(trials))
-    if args.cycles and not single_scenario(args):
+    if args.cycles and any(t["kind"] == "playback" for t in trials):
         lines.extend(["", "App-only fixed-history cycles (footprint MiB, median of run summaries):", "",
                       "| Build | App before history, closed | App history sampled max | App closed after first cycle | App closed after last cycle |",
                       "| --- | ---: | ---: | ---: | ---: |"])
@@ -596,6 +629,11 @@ def run(args) -> int:
     for path in (args.binary, args.baseline_binary, args.codex_binary):
         if path and (not Path(path).expanduser().is_file() or not os.access(Path(path).expanduser(), os.X_OK)):
             raise ValueError(f"Not an executable file: {path}")
+    selected = selected_scenarios(args)
+    if "browser" in selected and (args.browser_cycles < 1 or args.browser_annotations < 1 or args.webkit_exit_wait <= 0):
+        raise ValueError("Use positive browser cycles, annotations, and WebKit exit wait")
+    if "commands" in selected and args.command_cycles < 1:
+        raise ValueError("Use a positive number of command cycles")
     repo = Path(__file__).resolve().parents[2]
     base = (args.output or repo / ".dev/memory-bench" / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ") + "-suite")).expanduser().resolve()
     if base.exists():
@@ -606,10 +644,10 @@ def run(args) -> int:
                 "source_revision": command_metadata(["git", "rev-parse", "HEAD"], repo),
                 "source_branch": command_metadata(["git", "branch", "--show-current"], repo),
                 "source_status": command_metadata(["git", "status", "--porcelain"], repo),
-                "offline": args.offline, "repeat_count": args.repeats, "interval_s": args.interval,
+                "offline": "live" not in selected, "scenarios": selected, "repeat_count": args.repeats, "interval_s": args.interval,
                 "settle_s": args.settle_seconds, "retention_cycles": args.cycles,
-                "browser": getattr(args, "browser", False), "commands": getattr(args, "commands", False),
-                "expected_attempts": (1 if single_scenario(args) else args.repeats + int(not args.offline))
+                "browser": "browser" in selected, "commands": "commands" in selected,
+                "expected_attempts": sum(args.repeats if s == "playback" else 1 for s in selected)
                                      * (2 if args.baseline_binary else 1),
                 "framework_files_sha256": {str(path.relative_to(repo)): file_sha256(path)
                     for path in [*sorted((repo / "scripts/memory_bench").glob("*.py")),
@@ -637,6 +675,12 @@ def run(args) -> int:
     trials = []
     def attempt(directory, binary, kind, build, pair):
         try:
+            if kind == "browser":
+                from .browser import trial as browser_trial
+                return browser_trial(directory, binary, args, prompt, response, build)
+            if kind == "commands":
+                from .commands import trial as commands_trial
+                return commands_trial(directory, binary, args, build)
             return trial(directory, binary, kind, args, prompt, response, build, pair)
         except KeyboardInterrupt:
             metadata["interrupted"] = True
@@ -657,49 +701,21 @@ def run(args) -> int:
             print(f"  {directory.name}: {result['reason']}", flush=True)
             return result
     try:
-        if kind := single_scenario(args):
-            if kind == "browser":
-                from .browser import trial as browser_trial
-                if args.browser_cycles < 1 or args.browser_annotations < 1 or args.webkit_exit_wait <= 0:
-                    raise ValueError("Use positive browser cycles, annotations, and WebKit exit wait")
-                def feature_trial(directory, build):
-                    return browser_trial(directory, binaries[build], args, prompt, response, build)
-            else:
-                from .commands import trial as commands_trial
-                if args.command_cycles < 1:
-                    raise ValueError("Use a positive number of command cycles")
-                def feature_trial(directory, build):
-                    return commands_trial(directory, binaries[build], args, build)
-            for build in binaries:
-                directory = base / f"{kind}-{build}"
-                try:
-                    trials.append(feature_trial(directory, build))
-                except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
-                    directory.mkdir(exist_ok=True)
-                    failed = {"kind": kind, "build": build, "pair": 0, "directory": str(directory),
-                              "outcome": "harness_invalid", "reason": f"Preparation/finalization failed: {error}"}
-                    write_json(directory / "trial.json", failed)
-                    trials.append(failed)
-                suite_report(base, trials, args, metadata)
-            return 0 if all(t["outcome"] == "completed" for t in trials) else 1
-        for pair in range(1, args.repeats + 1):
-            order = list(binaries)
-            rng.shuffle(order)
-            for build in order:
-                trials.append(attempt(base / f"playback-{pair:02d}-{build}", binaries[build], "playback", build, pair))
-                suite_report(base, trials, args, metadata)
-        if not args.offline:
-            # One live run per build is descriptive; repeated offline trials never stand in for CLI cost.
-            order = list(binaries)
-            rng.shuffle(order)
-            for build in order:
-                trials.append(attempt(base / f"live-{build}", binaries[build], "live", build, 0))
-                suite_report(base, trials, args, metadata)
+        for kind in selected:
+            pairs = range(1, args.repeats + 1) if kind == "playback" else [0]
+            for pair in pairs:
+                order = list(binaries)
+                rng.shuffle(order)
+                for build in order:
+                    name = f"playback-{pair:02d}-{build}" if pair else f"{kind}-{build}"
+                    trials.append(attempt(base / name, binaries[build], kind, build, pair))
+                    suite_report(base, trials, args, metadata)
     finally:
         summary = suite_report(base, trials, args, metadata)
         print(f"Compact results: {save_results(base, results_dir)}", flush=True)
-        if table := playback_table(summary):
-            print("\n".join(table), flush=True)
+        for table in (playback_table(summary), interaction_table(summary)):
+            if table:
+                print("\n".join(table), flush=True)
     print(f"Report: {base / 'report.md'}", flush=True)
     print("All scenarios completed; measurements remain observational." if summary["outcome"] == "completed" else "Some attempts failed; evidence retained in the report.", flush=True)
     return 0 if summary["outcome"] == "completed" else 1

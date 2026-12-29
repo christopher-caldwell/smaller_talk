@@ -165,18 +165,18 @@ impl DiagnosticSources for LocalDiagnostics {
         {
             return Ok(None);
         }
-        let file = match binding.adapter_key.as_str() {
-            "claude" => self
+        let file = match Provider::from_key(&binding.adapter_key) {
+            Some(Provider::Claude) => self
                 .config
                 .claude_home
                 .as_ref()
                 .and_then(|home| find_claude_session(home, &id)),
-            "codex" => self
+            Some(Provider::Codex) => self
                 .config
                 .codex_home
                 .as_ref()
                 .and_then(|home| find_codex_session(home, &id)),
-            _ => None,
+            None => None,
         };
         let Some(file) = file else {
             return Ok(None);
@@ -190,7 +190,7 @@ impl DiagnosticSources for LocalDiagnostics {
     async fn environment(&self) -> Value {
         let os = output("/usr/bin/sw_vers", &["-productVersion"]).await;
         let mut cli = serde_json::Map::new();
-        for provider in [Provider::Codex, Provider::Claude] {
+        for provider in smaller_talk_domain::PROVIDERS {
             let version = match self.router.executable_for(provider) {
                 Ok(path) => output(&path, &["--version"]).await,
                 Err(_) => None,

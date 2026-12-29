@@ -333,17 +333,20 @@ impl ChatsView {
             .range
             .take()
             .unwrap_or_else(|| composer.read(cx).selection());
-        if reference.provider == Provider::Claude
+        if let Some(limit) = reference.provider.explicit_skill_limit()
             && composer
                 .read(cx)
                 .skills()
                 .iter()
-                .any(|m| m.reference != reference && m.range != range)
+                .filter(|m| m.reference != reference && m.range != range)
+                .map(|m| &m.reference.path)
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                >= limit
+            && let Some(message) = reference.provider.skill_limit_message()
         {
-            self.states.get_mut(&id).unwrap().error = Some(
-                "Claude supports one explicit skill per message. Remove the current mention first."
-                    .into(),
-            );
+            self.states.get_mut(&id).unwrap().error =
+                Some(format!("{message}. Remove the current mention first."));
             return;
         }
         self.dismiss_popup(window, cx);
@@ -377,15 +380,15 @@ impl ChatsView {
         panel = panel.child(
             row()
                 .child(muted(
-                    if self
+                    match self
                         .skill_ui
                         .context
                         .as_ref()
-                        .is_some_and(|c| c.1 == Provider::Claude)
+                        .and_then(|c| c.1.explicit_skill_limit())
                     {
-                        "Skills · one per message"
-                    } else {
-                        "Skills"
+                        Some(1) => "Skills · one per message".to_owned(),
+                        Some(limit) => format!("Skills · {limit} per message"),
+                        None => "Skills".to_owned(),
                     },
                 ))
                 .child(div().flex_1())

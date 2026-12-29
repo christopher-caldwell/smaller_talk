@@ -3,7 +3,7 @@ use smaller_talk_application::{ExecutionError, TextGenerationInput};
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 
-pub(super) async fn support(executable: &Path) -> Result<(), ExecutionError> {
+pub(crate) async fn support(executable: &Path) -> Result<(), ExecutionError> {
     let output = timeout(
         Duration::from_secs(6),
         Command::new(executable)
@@ -36,7 +36,7 @@ pub(super) async fn support(executable: &Path) -> Result<(), ExecutionError> {
     Ok(())
 }
 
-pub(super) async fn generate(
+pub(crate) async fn generate(
     executable: &Path,
     directory: &Path,
     input: &TextGenerationInput,

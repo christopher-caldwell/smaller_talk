@@ -86,15 +86,18 @@ impl ChatsView {
         };
         let settings = &self.states[&id].preferences.execution;
         match self.popup {
-            Some(Popup::Permissions) => PermissionMode::ALL
-                .into_iter()
+            Some(Popup::Permissions) => settings
+                .provider
+                .supported_permissions()
+                .iter()
+                .copied()
                 .map(|mode| PickerChoice {
                     label: mode.label().into(),
                     selected: settings.permission_mode() == mode,
                     action: PickerAction::Permission(mode),
                 })
                 .collect(),
-            Some(Popup::Models) => [Provider::Codex, Provider::Claude]
+            Some(Popup::Models) => PROVIDERS
                 .into_iter()
                 .filter(|provider| self.app_settings.provider(*provider).enabled)
                 .flat_map(|provider| match self.catalogs.get(&provider) {

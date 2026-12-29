@@ -14,18 +14,74 @@ pub enum Provider {
     Claude,
 }
 
+/// What the app needs to know about a provider without talking to its CLI. Its native
+/// protocol, readiness check and events belong to its infrastructure adapter.
+struct ProviderInfo {
+    key: &'static str,
+    label: &'static str,
+    permissions: &'static [PermissionMode],
+    skill_limit: Option<usize>,
+    executable_variable: &'static str,
+    sign_in_command: &'static str,
+}
+
+const CODEX: ProviderInfo = ProviderInfo {
+    key: "codex",
+    label: "Codex",
+    permissions: &PermissionMode::ALL,
+    skill_limit: None,
+    executable_variable: "SMALLER_TALK_CODEX_BIN",
+    sign_in_command: "codex login",
+};
+
+const CLAUDE: ProviderInfo = ProviderInfo {
+    key: "claude",
+    label: "Claude",
+    permissions: &PermissionMode::ALL,
+    skill_limit: Some(1),
+    executable_variable: "SMALLER_TALK_CLAUDE_BIN",
+    sign_in_command: "claude auth login",
+};
+
 impl Provider {
-    pub fn key(self) -> &'static str {
+    const fn info(self) -> &'static ProviderInfo {
         match self {
-            Self::Codex => "codex",
-            Self::Claude => "claude",
+            Self::Codex => &CODEX,
+            Self::Claude => &CLAUDE,
         }
     }
+    /// The stable name in saved data, tool schemas and remote requests. It is also the name of
+    /// the CLI's executable.
+    pub fn key(self) -> &'static str {
+        self.info().key
+    }
+    pub fn from_key(key: &str) -> Option<Self> {
+        crate::PROVIDERS.into_iter().find(|p| p.key() == key)
+    }
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Codex => "Codex",
-            Self::Claude => "Claude",
-        }
+        self.info().label
+    }
+    /// The permission modes a person can choose for this provider.
+    pub fn supported_permissions(self) -> &'static [PermissionMode] {
+        self.info().permissions
+    }
+    /// How many different skills one message may name, if the provider limits it.
+    pub fn explicit_skill_limit(self) -> Option<usize> {
+        self.info().skill_limit
+    }
+    /// Why a message with too many skills is refused, for a provider with a limit.
+    pub fn skill_limit_message(self) -> Option<String> {
+        self.explicit_skill_limit().map(|limit| match limit {
+            1 => format!("{} supports one explicit skill per message", self.label()),
+            n => format!("{} supports {n} explicit skills per message", self.label()),
+        })
+    }
+    /// The environment variable that overrides the executable path.
+    pub fn executable_variable(self) -> &'static str {
+        self.info().executable_variable
+    }
+    pub fn sign_in_command(self) -> &'static str {
+        self.info().sign_in_command
     }
 }
 

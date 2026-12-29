@@ -1041,8 +1041,9 @@ impl ChatsView {
             }
         })
         .detach();
-        view.discover(Provider::Codex);
-        view.discover(Provider::Claude);
+        for provider in PROVIDERS {
+            view.discover(provider);
+        }
         let services = view.services.clone();
         let notices = view.sender.clone();
         let chat_ids: Vec<_> = view.chats.iter().map(|c| c.id).collect();

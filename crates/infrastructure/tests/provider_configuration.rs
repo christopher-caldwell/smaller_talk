@@ -83,6 +83,42 @@ for line in sys.stdin:
     router.refresh(Provider::Codex).await.unwrap();
     assert_eq!(std::fs::read_to_string(&marker).unwrap().lines().count(), 3);
 }
+#[tokio::test]
+async fn each_cli_reports_sign_in_in_its_own_way() {
+    let dir = tempfile::tempdir().unwrap();
+    // Codex answers with its exit status; Claude answers in its output, whatever the status.
+    let codex = script(
+        dir.path(),
+        "codex",
+        "#!/bin/sh\n[ \"$*\" = 'login status' ]\n",
+    );
+    let claude = script(dir.path(), "claude", "#!/bin/sh\necho unreadable\n");
+    let router = AgentRouter::new(CodexAdapter::new(&codex), ClaudeAdapter::new(&claude));
+    assert_eq!(
+        router.readiness(Provider::Codex).await,
+        ProviderReadiness::Ready
+    );
+    assert!(matches!(
+        router.readiness(Provider::Claude).await,
+        ProviderReadiness::Unavailable(_)
+    ));
+    let signed_out = script(dir.path(), "codex-signed-out", "#!/bin/sh\nexit 1\n");
+    router.configure(Provider::Codex, signed_out, true);
+    assert_eq!(
+        router.readiness(Provider::Codex).await,
+        ProviderReadiness::SignedOut
+    );
+    let signed_in = script(
+        dir.path(),
+        "claude-signed-in",
+        "#!/bin/sh\necho '{\"loggedIn\":true}'\nexit 1\n",
+    );
+    router.configure(Provider::Claude, signed_in, true);
+    assert_eq!(
+        router.readiness(Provider::Claude).await,
+        ProviderReadiness::Ready
+    );
+}
 fn generator(dir: &Path, tools: &str) -> CliTextGenerator {
     let source = format!(
         r#"#!/usr/bin/env python3

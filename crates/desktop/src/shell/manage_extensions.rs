@@ -872,19 +872,16 @@ impl ChatsView {
                     choices = choices.child(settings::caption(format!("{label} unavailable")));
                     continue;
                 };
-                let selector = match provider {
-                    Provider::Codex => "skill-codex",
-                    Provider::Claude => "skill-claude",
-                };
+                let selector = gpui::SharedString::from(format!("skill-{}", provider.key()));
                 choices = choices.child(
-                    settings::control(selector, cx, move |this, _, cx| {
+                    settings::control(selector.clone(), cx, move |this, _, cx| {
                         if let Some(Dialog::Review(current)) = &mut this.manage.dialog {
                             current.review.skills.insert(provider, Some(!checked));
                             current.error = None;
                             cx.notify();
                         }
                     })
-                    .debug_selector(move || selector.into())
+                    .debug_selector(move || selector.to_string())
                     .role(gpui::Role::CheckBox)
                     .aria_label(format!("Install skill for {label}"))
                     .aria_toggled(if checked {

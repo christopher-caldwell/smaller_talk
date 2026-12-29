@@ -1,5 +1,6 @@
 use anyhow::Context as _;
 use smaller_talk_domain::{AppSettings, Provider};
+use smaller_talk_infrastructure::is_executable;
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -23,10 +24,7 @@ pub fn login_shell() -> PathBuf {
 
 /// Resolve user-controlled paths at the desktop composition boundary.
 pub fn provider_config(provider: Provider, settings: &AppSettings) -> (PathBuf, bool) {
-    let key = match provider {
-        Provider::Codex => "SMALLER_TALK_CODEX_BIN",
-        Provider::Claude => "SMALLER_TALK_CLAUDE_BIN",
-    };
+    let key = provider.executable_variable();
     let prefs = settings.provider(provider);
     let explicit = std::env::var_os(key)
         .map(PathBuf::from)
@@ -53,48 +51,21 @@ fn resolve_executable(
     if let Some(path) = path
         && let Some(found) = std::env::split_paths(&path)
             .map(|p| p.join(name))
-            .find(|p| is_executable_file(p))
+            .find(|p| is_executable(p))
     {
         return found;
     }
     if let Some(home) = home {
         let home = PathBuf::from(home);
         let local = home.join(".local/bin").join(name);
-        if is_executable_file(&local) {
+        if is_executable(&local) {
             return local;
         }
-        if provider == Provider::Codex {
-            for path in ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"] {
-                if is_executable_file(Path::new(path)) {
-                    return path.into();
-                }
-            }
-            if let Ok(entries) = std::fs::read_dir(home.join(".nvm/versions/node"))
-                && let Some(path) = entries
-                    .filter_map(Result::ok)
-                    .map(|entry| entry.path().join("bin/codex"))
-                    .filter(|path| is_executable_file(path))
-                    .max()
-            {
-                return path;
-            }
+        if let Some(path) = smaller_talk_infrastructure::installed_executable(provider, &home) {
+            return path;
         }
     }
     name.into()
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path)
-            .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
 }
 
 pub fn managed_claude_policy_paths() -> Vec<PathBuf> {
@@ -138,9 +109,7 @@ pub fn chat_extension(
     events: tokio::sync::mpsc::UnboundedSender<smaller_talk_application::ExtensionEvent>,
 ) -> (Option<ChatExtension>, HelperStatus) {
     use smaller_talk_application::{ExtensionBinding, ExtensionEvent, ExtensionService};
-    use smaller_talk_infrastructure::{
-        Backoff, ExtensionConfig, ExtensionSupervisor, Failure, is_executable,
-    };
+    use smaller_talk_infrastructure::{Backoff, ExtensionConfig, ExtensionSupervisor, Failure};
 
     let file = data_dir.join("chat-extension.json");
     let usable = |config: ExtensionConfig| -> Result<ExtensionConfig, String> {

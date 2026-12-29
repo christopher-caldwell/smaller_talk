@@ -171,6 +171,18 @@ pub struct ResponseVariant {
 mod tests {
     use super::*;
     #[test]
+    fn every_registered_provider_round_trips_its_stable_key() {
+        for provider in PROVIDERS {
+            assert_eq!(Provider::from_key(provider.key()), Some(provider));
+            assert_eq!(
+                serde_json::to_value(provider).unwrap(),
+                serde_json::json!(provider.key())
+            );
+        }
+        assert_eq!(Provider::from_key("Claude"), None);
+        assert_eq!(Provider::from_key(""), None);
+    }
+    #[test]
     fn search_matches_all_tokens_across_provider_and_identifier() {
         assert!(model_matches(
             "CLAUDE haiku",

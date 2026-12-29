@@ -78,7 +78,7 @@ impl Packages {
         if !manifest.has_skill() {
             return BTreeMap::new();
         }
-        [Provider::Codex, Provider::Claude]
+        smaller_talk_domain::PROVIDERS
             .into_iter()
             .map(|provider| {
                 let available = self.link_path(provider, &manifest.id).and_then(|path| {

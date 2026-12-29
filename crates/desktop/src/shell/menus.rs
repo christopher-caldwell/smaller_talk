@@ -188,7 +188,7 @@ impl ChatsView {
                     if no_choices {
                         items = items.child(div().p_2().child(muted("No matching models")));
                     }
-                    for provider in [Provider::Codex, Provider::Claude] {
+                    for provider in PROVIDERS {
                         if !self.app_settings.provider(provider).enabled {
                             continue;
                         }

@@ -444,9 +444,7 @@ impl LinkedChatService {
             let parent = self.ports.workspace.preferences(caller).await.ok()?;
             let provider = match preview.requested_provider.as_deref() {
                 None => None,
-                Some("claude") => Some(Provider::Claude),
-                Some("codex") => Some(Provider::Codex),
-                Some(_) => return None,
+                Some(key) => Some(Provider::from_key(key)?),
             };
             let input = StartLinkedChatInput {
                 brief: preview.brief.clone(),

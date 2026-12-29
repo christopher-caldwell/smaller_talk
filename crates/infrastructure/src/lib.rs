@@ -6,6 +6,7 @@ mod elicitation;
 mod extension;
 pub use extension::{Backoff, ExtensionConfig, ExtensionSupervisor, Failure};
 mod packages;
+mod provider;
 pub use packages::{
     ARCHIVE_ASSET, ChatBinding, Fetch, HttpsFetch, KEY_ASSET, Launches, Manifest, Manual,
     ManualChat, ManualPanel, PackageSource, PackageState, Packages, Record, Review,
@@ -21,6 +22,17 @@ pub use attachments::LocalAttachments;
 pub use catalog::AgentRouter;
 pub use claude::ClaudeAdapter;
 pub use codex::CodexAdapter;
+
+/// A provider's own install locations, searched after `PATH` and `~/.local/bin`.
+pub fn installed_executable(
+    provider: smaller_talk_domain::Provider,
+    home: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    match provider {
+        smaller_talk_domain::Provider::Codex => codex::installed_executable(home),
+        smaller_talk_domain::Provider::Claude => None,
+    }
+}
 
 mod steering;
 

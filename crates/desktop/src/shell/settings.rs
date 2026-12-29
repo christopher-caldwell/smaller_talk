@@ -24,14 +24,25 @@ pub(crate) enum SettingsPicker {
     Schedule(schedules::ScheduleField),
 }
 
+/// Picker anchors are static strings, so each registered provider's is built once.
+fn provider_anchor(provider: Provider) -> &'static str {
+    static ANCHORS: std::sync::LazyLock<[(Provider, String); PROVIDERS.len()]> =
+        std::sync::LazyLock::new(|| {
+            PROVIDERS.map(|p| (p, format!("settings-{}-permissions", p.key())))
+        });
+    ANCHORS
+        .iter()
+        .find(|(p, _)| *p == provider)
+        .map_or("settings-permissions", |(_, anchor)| anchor.as_str())
+}
+
 impl SettingsPicker {
     pub(super) fn anchor(self) -> &'static str {
         match self {
             Self::DefaultModel => "settings-default-model",
             Self::DefaultEffort => "settings-default-effort",
             Self::RewriteModel => "settings-rewrite-model",
-            Self::Permissions(Provider::Codex) => "settings-codex-permissions",
-            Self::Permissions(Provider::Claude) => "settings-claude-permissions",
+            Self::Permissions(provider) => provider_anchor(provider),
             Self::Schedule(field) => field.anchor(),
         }
     }
@@ -339,8 +350,10 @@ impl ChatsView {
         }
         let settings = self.settings_for_edit();
         if let SettingsPicker::Permissions(provider) = picker {
-            return PermissionMode::ALL
-                .into_iter()
+            return provider
+                .supported_permissions()
+                .iter()
+                .copied()
                 .map(|mode| PickerChoice {
                     label: mode.label().into(),
                     selected: settings.provider(provider).default_permissions == mode,
@@ -593,10 +606,7 @@ impl ChatsView {
             self.provider_status.get(&provider),
             Some(ProviderReadiness::Missing | ProviderReadiness::SignedOut)
         ) {
-            let command = match provider {
-                Provider::Codex => "codex login",
-                Provider::Claude => "claude auth login",
-            };
+            let command = provider.sign_in_command();
             section = section.child(
                 row()
                     .flex_wrap()
@@ -613,10 +623,7 @@ impl ChatsView {
             );
         }
         if expanded {
-            let env_key = match provider {
-                Provider::Codex => "SMALLER_TALK_CODEX_BIN",
-                Provider::Claude => "SMALLER_TALK_CLAUDE_BIN",
-            };
+            let env_key = provider.executable_variable();
             section = section.child(
                 surface()
                     .p_3()

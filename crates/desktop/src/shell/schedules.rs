@@ -554,8 +554,11 @@ impl ChatsView {
                     })
                     .collect()
             }
-            ScheduleField::Permissions => PermissionMode::ALL
-                .into_iter()
+            ScheduleField::Permissions => execution
+                .provider
+                .supported_permissions()
+                .iter()
+                .copied()
                 .map(|mode| {
                     choice(
                         mode.label().into(),

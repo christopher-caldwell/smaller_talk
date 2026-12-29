@@ -378,7 +378,12 @@ impl RemoteControl {
         base.plan_mode = choice.plan;
         if let Some(permission) = choice.permission {
             let configured = settings.provider(choice.provider).default_permissions;
-            if !phone_permission_allowed(configured, permission) {
+            if !choice
+                .provider
+                .supported_permissions()
+                .contains(&permission)
+                || !phone_permission_allowed(configured, permission)
+            {
                 return Err(invalid("This access level must be set on the Mac."));
             }
             base.permissions.insert(choice.provider, permission);

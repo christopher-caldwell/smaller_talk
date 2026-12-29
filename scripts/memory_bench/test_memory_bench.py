@@ -207,6 +207,16 @@ class CaptureIntegrityTests(unittest.TestCase):
         self.assertTrue(any("Busy" in warning for warning in report["warnings"]))
         self.assertTrue(any("no recognized Codex" in warning for warning in report["warnings"]))
 
+    def test_ui_only_activity_does_not_expect_a_codex_process(self):
+        workload = self.directory / "ui.json"
+        workload.write_text('{"scenario": "scroll"}')
+        capture = self.capture(workload=workload)
+        capture.mark("work")
+        capture.sample()
+        capture.finish("completed", "done")
+        report = save_report(capture.output)
+        self.assertFalse(any("no recognized Codex" in warning for warning in report["warnings"]))
+
     def test_collection_error_is_an_error_record_not_zero_memory(self):
         calls = iter([rows(process()), OSError("ps failed"), rows(process(rss=321))])
 

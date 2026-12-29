@@ -6,10 +6,6 @@ from contextlib import closing
 
 from .browser import large_page, serve, wait_count
 
-INTERACTIONS = ("scroll", "navigation", "resize")
-OFFLINE_SUITE = ("playback", *INTERACTIONS, "browser", "commands")
-
-
 def seed_navigation(database, history_id):
     """Two projects and three chats. Reuse normal preference serialization."""
     ids = [history_id, *(str(uuid.uuid5(uuid.NAMESPACE_URL, f"benchmark/navigation/{i}")) for i in (1, 2))]

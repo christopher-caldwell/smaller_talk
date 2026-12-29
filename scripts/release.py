@@ -17,7 +17,7 @@ import tempfile
 import time
 import tomllib
 
-from memory_bench.interactions import OFFLINE_SUITE
+from memory_bench import OFFLINE_SUITE
 
 REPO = "christopher-caldwell/smaller_talk"
 TARGET = Path("target")
@@ -116,7 +116,10 @@ class Release:
         directory = Path(".dev/memory-bench") / f"release-{self.version}-{time.time_ns()}"
         run("just", "benchmark", "--binary", binary, "--output", directory,
             "--label", f"Smaller Talk {self.version} DMG")
-        suite = directory / "suite.json"
+        return self.verify_benchmark(binary, directory / "suite.json")
+
+    @staticmethod
+    def verify_benchmark(binary, suite):
         summary = json.loads(suite.read_text())
         playback = summary.get("groups", {}).get("playback/candidate", {})
         idle = playback.get("metrics", {}).get("idle.app_footprint_median_mib", {}).get("individual_runs", [])

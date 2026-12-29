@@ -8,6 +8,7 @@ import statistics
 from collections import defaultdict
 from pathlib import Path
 
+from . import OFFLINE_SUITE
 from .core import SCHEMA_VERSION, write_json
 
 METRICS = (
@@ -116,7 +117,8 @@ def summarize(directory: Path) -> dict:
     if manifest["scope"].get("codex_bundle_prefix"):
         warnings.append("Verified Codex bundle processes are included even if detached; "
                         "bundle membership can also include shared or unrelated instances.")
-    if ((manifest.get("workload") or {}).get("content") or {}).get("scenario") != "playback" and any(p["name"] == "work" and p["metrics_kib"]["codex_backend_rss_kib"] is not None
+    scenario = ((manifest.get("workload") or {}).get("content") or {}).get("scenario")
+    if scenario not in OFFLINE_SUITE and any(p["name"] == "work" and p["metrics_kib"]["codex_backend_rss_kib"] is not None
            and p["metrics_kib"]["codex_backend_rss_kib"]["sampled_max"] == 0 for p in phases):
         warnings.append("A work phase had no recognized Codex backend. Check process scope; "
                         "a phase marker alone does not prove Codex was exercised.")

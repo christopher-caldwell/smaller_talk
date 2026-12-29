@@ -20,7 +20,8 @@ from pathlib import Path
 
 from .core import Capture, command_metadata, file_sha256, read_processes, utc_now, write_json
 from .history import save_results
-from .interactions import INTERACTIONS, OFFLINE_SUITE, exercise, seed_navigation
+from . import INTERACTIONS, OFFLINE_SUITE
+from .interactions import exercise, seed_navigation
 from .launcher import configure_database
 from .macos import FootprintReader
 from .report import save_report

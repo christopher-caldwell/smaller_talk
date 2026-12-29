@@ -6,7 +6,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from .cli import main, parser
-from .interactions import OFFLINE_SUITE, drag, navigate, scroll
+from . import OFFLINE_SUITE
+from .interactions import drag, navigate, scroll
 from .scenarios import ScenarioFailure, selected_scenarios, verify_feature_capture
 
 

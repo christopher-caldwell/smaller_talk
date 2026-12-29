@@ -2,12 +2,12 @@
 
 Build and sign on an Apple Silicon Mac, then upload directly to [GitHub Releases](https://github.com/christopher-caldwell/smaller_talk/releases). Pushing a tag alone leaves the current release in place.
 
-## Prepare and test
+## Prepare the release PR
 
-1. Follow the [local build setup](development.md). Install Minisign and the GitHub CLI, then authenticate with write access to this repository.
-2. Set `[workspace.package].version` in `Cargo.toml`. Run `just deps` and `cargo metadata --format-version 1 > /dev/null` to refresh `Cargo.lock`. Include both files in the release PR.
-3. Run `just lint`, `just test` and `just dmg` in a clean worktree. Verify the DMG, bundle version and code signature. Launch the copied app’s `Contents/MacOS/Smaller Talk` executable with `SMALLER_TALK_DATA_DIR` set to a temporary directory.
-4. After merging, check out the exact merged commit. Reuse the tested files only if the merged tree matches the tested tree. Otherwise rebuild and retest.
+1. Follow the [local build setup](development.md). Install Python 3.11 or newer, Minisign and the GitHub CLI. Authenticate with write access to this repository. For 1Password, install the `op` CLI and enable desktop app integration.
+2. Set `[workspace.package].version` in `Cargo.toml`. Run `just deps` and `cargo metadata --format-version 1 > /dev/null` to refresh `Cargo.lock`. Commit both in the release PR.
+3. In a clean worktree, run `just release-prepare 0.9.5`, substituting the intended version. This runs lint, tests and packaging locally, checks the DMG, arm64 app, signature and version, and launches a copy with a temporary database. It records the Git tree and file hashes in `target/` without reading the signing key or publishing.
+4. Merge the reviewed PR and check out the exact merged commit in the same worktree. Keep the default Cargo target directory.
 
 For a release that changes the phone UI, [rebuild the embedded assets](mobile-development.md#build-and-serve) before the release build and check that the generated files match the commit. Keep Mobile Access off in a fresh install. Each Mac creates its own HTTPS keys on first enable. Never package a test data folder or use a mobile signing key for release signatures.
 
@@ -15,20 +15,19 @@ For a release that changes the phone UI, [rebuild the embedded assets](mobile-de
 
 Keep the original Minisign private key outside the repository, readable only by its owner. Back it up securely. Existing installations trust [release.pub](../release.pub), so replacing the key without a transition breaks updates.
 
-Run these commands from the repository root, substituting the actual version and key path. The signing script verifies both signatures locally. The speech signature covers the decompressed executable.
+Run the following from the clean, merged checkout. This command publishes immediately after signing.
 
-```bash
-set -e
-version=0.2.1
-bash scripts/sign_release.sh "$version" "$HOME/.config/smaller-talk/release.key"
-git tag "v$version"
-git push origin "refs/tags/v$version"
-bash scripts/publish_release.sh "v$version"
+```sh
+just release 0.9.5
 ```
 
-The publishing script checks the remote tag against the current commit, uploads all four files to a draft, then publishes it as latest. If interrupted, inspect the existing draft and assets before resuming. Never move a published tag.
+Use the version from the merged PR, without a `v` prefix. The recipe checks upstream main and existing tags and releases. It repeats preparation if the tested tree or build hashes have changed. Allow 40 GB free for a fresh build. If `~/.config/smaller-talk/release.key` is absent, approve the **Smaller Talk release signing key** document request in 1Password. The CLI defaults to the personal account at `my.1password.com`. Set `OP_ACCOUNT` or `OP_VAULT` to select another account or a specific vault. The temporary key is removed after signing.
 
-Download the public DMG, compressed speech helper and both signatures. Verify the DMG and decompressed helper against the tagged public key and check the trusted comments `version:<version>` and `speech:<version>`. Confirm the previous version [finds the update](../README.md#update).
+The recipe verifies both signatures, pushes the version tag, publishes all four files and checks the downloaded files, signed versions, latest release and updater discovery from the previous stable version. It never dispatches an Actions workflow.
+
+If interrupted, rerun the same command. Keep the original files in `target/` until verification finishes. Matching signed files are reused. Existing draft uploads are compared before missing files are added. A public release is only verified. If a tag or asset conflicts, investigate before proceeding. Never move a published tag.
+
+Run `python3 -m unittest discover -s scripts -p 'test_release.py'` to exercise the release flow offline.
 
 ## Manual GitHub Actions fallback
 

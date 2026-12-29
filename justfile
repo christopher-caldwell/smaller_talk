@@ -43,6 +43,14 @@ build: deps
 dmg: build
     python3 scripts/package_macos.py
 
+# Test, package and smoke-test a release locally without publishing.
+release-prepare version:
+    python3 scripts/release.py --prepare {{quote(version)}}
+
+# Sign and publish the merged release locally, building it first if needed.
+release version:
+    python3 scripts/release.py {{quote(version)}}
+
 # Launch the desktop app in debug mode.
 run: deps
     cargo build --locked -p smaller-talk-speech-helper

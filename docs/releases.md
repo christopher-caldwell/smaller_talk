@@ -11,6 +11,16 @@ Build and sign on an Apple Silicon Mac, then upload directly to [GitHub Releases
 
 For a release that changes the phone UI, [rebuild the embedded assets](mobile-development.md#build-and-serve) before the release build and check that the generated files match the commit. Keep Mobile Access off in a fresh install. Each Mac creates its own HTTPS keys on first enable. Never package a test data folder or use a mobile signing key for release signatures.
 
+## Hand off a prepared build
+
+For preparation only, stop after `just release-prepare <version>`. Record the worktree path, commit, version, DMG and report location. Keep these files together in that worktree until publication finishes.
+
+- `target/release-<version>.json` records the Git tree and hashes of the DMG, speech helper and benchmark summary.
+- `target/Smaller-Talk-<version>-macos-arm64.dmg` and `target/release/smaller-talk-speech-helper` are the tested release inputs.
+- The record’s `benchmark.suite` points to `suite.json`. Open `report.md` beside it to review all eight launches and compare app footprint in MiB. Report any failed scenarios separately from memory changes.
+
+A standalone benchmark on another build cannot qualify the DMG. If a candidate predates the benchmark controls, prepare a new build from the branch containing the controls. Merge that branch before publishing and check out the merged commit in the prepared worktree. A merge that preserves the Git tree allows the recipe to reuse the measured files. Avoid older signing shortcuts that bypass the checks.
+
 ## Sign and publish locally
 
 Keep the original Minisign private key outside the repository, readable only by its owner. Back it up securely. Existing installations trust [release.pub](../release.pub), so replacing the key without a transition breaks updates.

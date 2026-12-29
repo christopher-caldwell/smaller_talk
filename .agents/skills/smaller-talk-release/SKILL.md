@@ -14,6 +14,10 @@ Use the [just recipes](../../../justfile) from the repository root on the local 
 - **Resume an authorized release.** Keep the release record and artifacts in `target/` and the recorded suite under `.dev/memory-bench/`. Resolve the reported issue and rerun `just release <version>` in that worktree.
 - **Verify only.** Confirm the requested version is already public with a read-only release lookup before running `just release <version>` at its tagged commit. If it is missing, a draft, or its status is uncertain, stop and report that status. The recipe can publish an unpublished release.
 
+## Hand off preparation
+
+For a preparation-only request, run `just release-prepare <version>` even if the version bump already landed. Use a clean worktree containing the release recipes and benchmark controls. Follow the [handoff checklist](../../../docs/releases.md#hand-off-a-prepared-build). Confirm the receipt and report belong to the packaged build. Report the worktree, commit, DMG, report and whether the tested tree has reached upstream main. Keep an unmerged candidate local until a merge is authorized. Do not recommend an older signing shortcut.
+
 ## Let the recipe own the release
 
 Leave key retrieval, signing, tagging, draft uploads, publication and public verification to the recipe. Do not run those steps separately, write a one-off wrapper, or dispatch GitHub Actions. If a recipe is missing or broken, identify the checkout or automation issue and fix it at the source when authorized.
@@ -22,4 +26,4 @@ If 1Password approval times out, preserve the build and give the maintainer the 
 
 Use `just benchmark --only scroll navigation resize` or other [scenario filters](../../../docs/memory-benchmark.md) for development checks only. Release preparation must complete every offline scenario on the same build.
 
-Report the command outcome and any remaining gap. Include the app-only idle, sampled peak and post-history footprint in MiB from the recorded suite. Memory is informational until a budget is agreed. Do not rerun a completed benchmark just to report its results. Include the tagged commit and release link when verified. If verification fails after publication, distinguish a public release awaiting verification from an unpublished build.
+Report the command outcome and any remaining gap. Include the app-only idle, sampled send peak and post-history footprint in MiB, plus the scroll, navigation and resize peaks. Confirm browser and command checks completed. Memory is informational until a budget is agreed. Do not rerun a completed benchmark just to report its results. Include the tagged commit and release link when verified. If verification fails after publication, distinguish a public release awaiting verification from an unpublished build.

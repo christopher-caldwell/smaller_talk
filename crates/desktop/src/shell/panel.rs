@@ -1390,7 +1390,14 @@ mod tests {
         let chat = harness.chat;
         let (view, cx) = open(&mut harness, &installed, cx);
         view.update(cx, |v, cx| {
-            for n in 0..10 {
+            let text = "Side-Guide-Drawer.stl · Draft. Read the local model context at \"History/Selections/abcdef1234567890abcdef12.json\" and follow its guide.\nComment: Keep the four round details.";
+            assert!(v.attach_draft_context(chat, "Model View".into(), "Drawer".into(), text.into(), cx));
+        });
+        cx.run_until_parked();
+        let area = cx.debug_bounds("context-pills").unwrap();
+        assert!(area.size.height >= gpui::px(22.), "single pill: {area:?}");
+        view.update(cx, |v, cx| {
+            for n in 1..10 {
                 let text = format!(
                     "Mount · v2 · bushing · face-{n}. Read the local model context at \"History/Selections/{n:024x}.json\" and follow its guide.\nComment: A long comment that the pill leaves for hovering, number {n}."
                 );

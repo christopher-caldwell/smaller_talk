@@ -1224,7 +1224,7 @@ impl ChatsView {
                 content = content.child(
                     line.id(element_id("review-note", format!("{message}-{number}")))
                         .cursor_pointer()
-                        .rounded_sm()
+                        // Square, so the accent is a straight line with no curled ends.
                         .pl_2()
                         .border_l_2()
                         .border_color(rgb(ACCENT))

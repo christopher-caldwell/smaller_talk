@@ -27,4 +27,4 @@ Each entry has `message_id`, `role`, `created_at`, `text`, `offset` and `complet
 - A user entry can have `turn_status`: `completed`, `failed`, `interrupted` or `running`, for the latest turn that took the message.
 - Messages still waiting in the queue, and the reply of a turn that is still running, are not in history yet. Attachments and activity records are not included.
 
-Pass a cursor back unchanged, with the same chat. A cursor for another chat, or for a message whose text has since changed, is refused; start again without one.
+Pass a cursor back unchanged, with the same chat. The tool rejects a cursor from another chat, a missing message, a change in text length or a switch between transcript and final answer. It cannot detect same-length edits to the same source. If a cursor fails, start again without one.

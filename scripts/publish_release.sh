@@ -17,6 +17,18 @@ if [[ "$tag" == v0.9.5 ]]; then
 Model View annotations can now be edited in drafts and reviewed from numbered transcript links. Copy, cut, paste and select all follow focus in embedded web views.
 
 [Model View](https://github.com/christopher-caldwell/model-view/blob/8c1dcbd875afca0aa855c2cb84684a1eb2a05ad5/smaller-talk/README.md) is a separate extension. Use the chat-bound registration. Older Preview notes with random IDs can be reviewed. Reattach them to edit them."
+elif [[ "$tag" == v0.10.0 ]]; then
+  notes="$notes
+
+### What’s new
+
+- Connect an existing [OpenCode 2 setup](https://github.com/$repo/blob/$tag/docs/opencode.md) in Settings → Providers & Models. OpenCode is off by default.
+- Browse models grouped by provider. The provider heading stays visible as you scroll.
+- Keep an extension panel open when you focus another split. Annotations still go to the chat that opened the panel while it remains visible.
+- Review compact annotation pills in the composer and simpler quote lines in sent messages. Extensions can now request a cube icon.
+- Open supported HTML visualization references through a file prompt instead of seeing raw metadata.
+
+Model View remains a separately installed extension."
 fi
 gh release create "$tag" --repo "$repo" --draft --verify-tag \
   --title "Smaller Talk $version" --generate-notes \

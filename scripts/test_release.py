@@ -92,6 +92,22 @@ class ReleaseTests(unittest.TestCase):
         benchmark.assert_called_once_with(Path("desktop"))
         self.assertFalse(self.r.record.exists())
 
+    def test_skip_requires_explicit_opt_in_on_resume(self):
+        candidate = release.Release("1.2.3", skip_benchmark=True)
+        with (patch.object(release, "smoke") as smoke,
+              patch.object(candidate, "benchmark") as benchmark,
+              patch.object(release, "clean_tree", return_value="tree"),
+              patch.object(release.shutil, "disk_usage", return_value=Mock(free=50_000_000_000)),
+              patch.object(release.resource, "setrlimit")):
+            candidate.build("tree")
+        smoke.assert_called_once()
+        benchmark.assert_not_called()
+        self.assertTrue(candidate.prepared("tree"))
+        self.assertFalse(self.r.prepared("tree"))
+        self.assertFalse(candidate.prepared("changed"))
+        candidate.image.write_bytes(b"changed")
+        self.assertFalse(candidate.prepared("tree"))
+
     def test_tag_conflicts(self):
         for replies in (["v1.2.3", "other"], ["", "other\trefs/tags/v1.2.3"]):
             self.output.side_effect = replies

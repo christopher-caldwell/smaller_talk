@@ -90,7 +90,8 @@ def smoke(image, version, folder):
 
 
 class Release:
-    def __init__(self, version):
+    def __init__(self, version, *, skip_benchmark=False):
+        self.skip_benchmark = skip_benchmark
         version_tuple(version)
         self.version = version
         self.tag = "v" + version
@@ -105,6 +106,8 @@ class Release:
             return False
         record = json.loads(self.record.read_text())
         benchmark = record.pop("benchmark", {})
+        if benchmark == {"skipped": True}:
+            return self.skip_benchmark and record == self.fingerprints(tree)
         suite = Path(benchmark.get("suite", ""))
         return (record == self.fingerprints(tree) and suite.is_file()
                 and digest(suite) == benchmark.get("sha256"))
@@ -144,7 +147,7 @@ class Release:
             run("just", recipe)
         with tempfile.TemporaryDirectory() as folder:
             binary = smoke(self.image, self.version, Path(folder))
-            benchmark = self.benchmark(binary)
+            benchmark = {"skipped": True} if self.skip_benchmark else self.benchmark(binary)
         require(clean_tree() == tree, "Source changed during the build.")
         record = dict(self.fingerprints(tree), benchmark=benchmark)
         self.record.write_text(json.dumps(record) + "\n")
@@ -244,7 +247,9 @@ class Release:
         ready = self.prepared(tree)
         if state == "draft" or signed:
             require(ready and signed, "Restore the original tested and signed files before resuming.")
-        if ready:
+        if ready and self.skip_benchmark:
+            print("Reusing checked release files.", flush=True)
+        elif ready:
             suite = Path(json.loads(self.record.read_text())["benchmark"]["suite"])
             print(f"Reusing memory benchmark: {suite}", flush=True)
         else:
@@ -294,10 +299,14 @@ class Release:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--prepare", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--prepare", action="store_true")
+    mode.add_argument("--skip-benchmark", action="store_true")
     parser.add_argument("version")
     args = parser.parse_args()
-    release = Release(args.version)
+    release = Release(args.version, skip_benchmark=args.skip_benchmark)
+    if args.skip_benchmark:
+        print("Skipping the offline memory benchmark by explicit request.", flush=True)
     manifest = tomllib.loads(Path("Cargo.toml").read_text())
     require(manifest["workspace"]["package"]["version"] == args.version,
             "Update Cargo.toml and Cargo.lock in the release PR first.")

@@ -40,6 +40,10 @@ elif [[ "$tag" == v0.10.1 ]]; then
 - Keep chats following new replies after restart while preserving your place when you scroll up.
 - Clean up browser status lines, visualization references and linked-chat messages in the transcript.
 - Let agents [read another chat’s saved messages](https://github.com/$repo/blob/$tag/docs/linked-chats.md) a page at a time. Each page from an unlinked chat requires your approval."
+elif [[ "$tag" == v0.10.2 ]]; then
+  notes="$notes
+
+This patch reduces lag when dragging the edge of a wide Mac window with split chats and an embedded panel such as Model View."
 fi
 gh release create "$tag" --repo "$repo" --draft --verify-tag \
   --title "Smaller Talk $version" --generate-notes \

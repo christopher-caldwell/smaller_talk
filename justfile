@@ -48,8 +48,9 @@ release-prepare version:
     python3 scripts/release.py --prepare {{quote(version)}}
 
 # Sign and publish the merged release locally, building it first if needed.
-release version:
-    python3 scripts/release.py {{quote(version)}}
+[positional-arguments]
+release version *options:
+    python3 scripts/release.py "$@"
 
 # Launch the desktop app in debug mode.
 run: deps

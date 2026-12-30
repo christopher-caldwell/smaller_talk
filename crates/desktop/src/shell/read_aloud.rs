@@ -206,7 +206,8 @@ impl ChatsView {
             self.select_settings_section(settings::SettingsSection::ReadAloud);
             return;
         };
-        let text = self.displayed_response(&message).0;
+        let shown = self.displayed_response(&message).0;
+        let text = crate::markdown::readable_artifacts(&shown).into_owned();
         if let Some(player) = &mut self.read_aloud.player {
             player.start(chat, message_id, text, voice);
         }

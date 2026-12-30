@@ -49,6 +49,15 @@ pub struct PanelManifest {
     pub command: PathBuf,
     pub args: Vec<String>,
     pub include_chat_id: bool,
+    pub icon: PanelIcon,
+}
+
+/// The built-in artwork a manifest may ask for by name. A manifest never supplies a file.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PanelIcon {
+    #[default]
+    Generic,
+    Cube,
 }
 
 impl PanelManifest {
@@ -57,7 +66,7 @@ impl PanelManifest {
             serde_json::from_str(text).map_err(|error| format!("not valid JSON: {error}"))?;
         let object = value.as_object().ok_or("expected a JSON object")?;
         if let Some(unknown) = object.keys().find(|key| {
-            !["id", "name", "command", "args", "include_chat_id"].contains(&key.as_str())
+            !["id", "name", "command", "args", "include_chat_id", "icon"].contains(&key.as_str())
         }) {
             return Err(format!("unknown field {unknown:?}"));
         }
@@ -110,6 +119,13 @@ impl PanelManifest {
                 None => false,
                 Some(Value::Bool(value)) => *value,
                 _ => return Err("include_chat_id must be a boolean".into()),
+            },
+            // A name from a newer app falls back rather than hiding the panel.
+            icon: match object.get("icon") {
+                None => PanelIcon::Generic,
+                Some(Value::String(name)) if name == "cube" => PanelIcon::Cube,
+                Some(Value::String(_)) => PanelIcon::Generic,
+                Some(_) => return Err("\"icon\" must be a string".into()),
             },
         })
     }
@@ -565,6 +581,16 @@ mod tests {
             (panel.id.as_str(), panel.name.as_str(), panel.args.len()),
             ("a-b", "A B", 1)
         );
+        assert_eq!(panel.icon, PanelIcon::Generic);
+        for (name, icon) in [
+            ("cube", PanelIcon::Cube),
+            ("sphere", PanelIcon::Generic),
+            ("/etc/passwd", PanelIcon::Generic),
+        ] {
+            let with = ok.replace("{", &format!(r#"{{"icon":"{name}","#));
+            assert_eq!(PanelManifest::parse(&with).unwrap().icon, icon, "{name}");
+        }
+        assert!(PanelManifest::parse(&ok.replace("{", r#"{"icon":1,"#)).is_err());
         for bad in [
             r#"{"id":"a","name":"A","command":"rel/x"}"#,
             r#"{"id":"a/b","name":"A","command":"/x"}"#,

@@ -172,13 +172,16 @@ impl ChatsView {
         }
         if !state.panel_context.is_empty() {
             let mut number = 0;
+            // Pills size to their text and wrap; many of them scroll in a few rows.
             let mut chips = div()
                 .flex()
-                .flex_col()
+                .flex_wrap()
+                .items_start()
                 .id("panel-context")
-                .max_h(px(145.))
+                .debug_selector(|| "context-pills".into())
+                .max_h(px(118.))
                 .overflow_y_scroll()
-                .gap_2()
+                .gap_1()
                 .flex_shrink_0();
             for item in &state.panel_context {
                 let key = item.id.clone();
@@ -188,24 +191,54 @@ impl ChatsView {
                     number += 1;
                     (k.to_owned(), number)
                 });
+                let is_note = marker.is_some();
                 let label = model_note
                     .as_ref()
-                    .map(|n| n.label())
+                    .map(|n| n.target())
                     .unwrap_or_else(|| format!("{} · {}", item.source, item.title));
-                let edit_label = label.clone();
-                let is_note = marker.is_some();
+                // Spoken and hovered text carries what the pill leaves out.
+                let spoken = match &marker {
+                    Some((_, n)) => format!("annotation {n}, {label}"),
+                    None => label.clone(),
+                };
+                let comment = model_note
+                    .as_ref()
+                    .map(|n| n.comment.trim().replace("\\$", "$"))
+                    .filter(|c| !c.is_empty());
+                let hover = match &comment {
+                    Some(c) if c.chars().count() > 400 => {
+                        format!("{}…", c.chars().take(400).collect::<String>())
+                    }
+                    Some(c) => c.clone(),
+                    None if is_note => "Show on model".into(),
+                    None => format!("{label} · Click to inspect"),
+                };
+                let edit_label = spoken.clone();
+                let remove_label = spoken.clone();
                 let model_context = model_note.is_some() && !is_note;
                 let edit_key = key.clone();
                 let expanded = self.panel.expanded.as_ref() == Some(&key);
                 chips = chips.child(
                     row()
+                        .id(element_id("context-pill", &key))
+                        .debug_selector({
+                            let key = key.clone();
+                            move || format!("context-pill-{key}")
+                        })
                         .flex_shrink_0()
-                        .w_full()
-                        .rounded_md()
-                        .bg(rgb(if expanded { PANEL } else { PANEL_HOVER }))
-                        .px_2()
-                        .py_1()
-                        .gap_1()
+                        .max_w_full()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(if expanded {
+                            gpui::rgb(FOCUS)
+                        } else {
+                            quiet_border()
+                        })
+                        .bg(rgb(PANEL_HOVER))
+                        .pl(px(if is_note { 3. } else { 9. }))
+                        .pr(px(3.))
+                        .py(px(1.))
+                        .gap(px(3.))
                         .when_some(marker.as_ref(), |row, (snapshot, n)| {
                             row.child(
                                 div()
@@ -225,7 +258,7 @@ impl ChatsView {
                                         }
                                     }))
                                     .flex_shrink_0()
-                                    .size(px(21.))
+                                    .size(px(19.))
                                     .rounded_full()
                                     .bg(rgb(ACCENT))
                                     .flex()
@@ -239,17 +272,19 @@ impl ChatsView {
                         .child(
                             div()
                                 .id(element_id("inspect-context", &key))
-                                .flex_1()
-                                .aria_label(format!("Review {label}"))
+                                .role(gpui::Role::Button)
+                                .tab_index(0)
+                                .aria_label(match &comment {
+                                    Some(c) => format!("Review {spoken}: {c}"),
+                                    None => format!("Review {spoken}"),
+                                })
+                                .focus(|s| s.text_color(rgb(ACCENT)))
                                 .min_w(px(0.))
+                                .max_w(px(180.))
                                 .truncate()
                                 .cursor_pointer()
                                 .text_xs()
-                                .tooltip(hint(if is_note {
-                                    "Show on model".to_string()
-                                } else {
-                                    format!("{} · Click to inspect", label)
-                                }))
+                                .tooltip(hint(hover))
                                 .child(label)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if this.panel.edit.is_some() {
@@ -272,7 +307,7 @@ impl ChatsView {
                                 icon_button(element_id("edit-context", &edit_key), "pencil")
                                     .aria_label(format!("Edit {edit_label}"))
                                     .tooltip(hint("Edit annotation"))
-                                    .size(px(22.))
+                                    .size(px(20.))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         if this.panel.edit.is_some() {
                                             this.finish_model_note(true, cx);
@@ -283,16 +318,17 @@ impl ChatsView {
                         })
                         .child(
                             icon_button(element_id("remove-context", &remove), "close")
-                                .aria_label(format!(
-                                    "Remove {}",
-                                    if is_note {
-                                        model_notes::note(item).unwrap().label()
-                                    } else {
-                                        item.title.clone()
-                                    }
-                                ))
-                                .tooltip(hint("Remove context"))
-                                .size(px(22.))
+                                .debug_selector({
+                                    let remove = remove.clone();
+                                    move || format!("remove-context-{remove}")
+                                })
+                                .aria_label(format!("Remove {remove_label}"))
+                                .tooltip(hint(if is_note {
+                                    "Remove annotation"
+                                } else {
+                                    "Remove context"
+                                }))
+                                .size(px(20.))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(state) = this.states.get_mut(&id) {
                                         state.panel_context.retain(|a| a.id != remove);

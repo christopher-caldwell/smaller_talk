@@ -788,12 +788,15 @@ fn launch(
         .panel
         .as_ref()
         .map(|spec| {
-            let value = serde_json::json!({
+            let mut value = serde_json::json!({
                 "id": spec.id,
                 "name": spec.name,
                 "command": values.expand(&spec.command)?,
                 "args": values.expand_all(&spec.args)?,
             });
+            if let Some(icon) = &spec.icon {
+                value["icon"] = icon.clone().into();
+            }
             PanelManifest::parse(&value.to_string())
         })
         .transpose()?;

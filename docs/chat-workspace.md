@@ -52,6 +52,10 @@ Attachments are copied into app-managed storage; source files remain untouched. 
 
 SQLite stores projects, settings, drafts, attachment references, turn settings/status, and restored UI state. Startup marks incomplete turns as interrupted. Transcript rows use GPUI’s variable-height list, with cached measurements and bounded Markdown/text-view caches. Closing an inactive tab clears its heavy view caches; closing a responding tab keeps its execution alive and clears those caches when it finishes.
 
+## Inline visualizations
+
+Some agents reply with an inline visualization reference that this app cannot draw. A reference to an absolute `.html` path is shown as a **Visualization: name.html** link. Selecting it shows the full path, with **Copy Path** and **Open File**; nothing is read or opened before that. The file is the agent's page fragment, so it may look plain when opened on its own. Any other reference is shown as unavailable. The stored reply keeps the agent's original text.
+
 ## Split panes
 
 Use the pane button above the conversation to split right or down, even out the layout, switch focus, or close a pane. Splits can be nested in either direction. Drag a divider to resize; double-click it to restore equal sizes. Each conversation keeps its own measured transcript width, reading position, composer, draft, model, and permissions.

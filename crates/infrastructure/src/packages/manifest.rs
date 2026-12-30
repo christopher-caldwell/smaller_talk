@@ -55,6 +55,7 @@ pub struct PanelSpec {
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
+    pub icon: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

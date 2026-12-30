@@ -29,6 +29,17 @@ elif [[ "$tag" == v0.10.0 ]]; then
 - Open supported HTML visualization references through a file prompt instead of seeing raw metadata.
 
 Model View remains a separately installed extension."
+elif [[ "$tag" == v0.10.1 ]]; then
+  notes="$notes
+
+### Fixes and improvements
+
+- Resize split chats and embedded panels with fewer redraws when the window falls behind the pointer.
+- Make the browser pane narrower and keep annotation outlines with their targets as pages change.
+- Navigate the skill picker with the arrow keys and press Enter to insert a skill.
+- Keep chats following new replies after restart while preserving your place when you scroll up.
+- Clean up browser status lines, visualization references and linked-chat messages in the transcript.
+- Let agents [read another chat’s saved messages](https://github.com/$repo/blob/$tag/docs/linked-chats.md) a page at a time. Each page from an unlinked chat requires your approval."
 fi
 gh release create "$tag" --repo "$repo" --draft --verify-tag \
   --title "Smaller Talk $version" --generate-notes \

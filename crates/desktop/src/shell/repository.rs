@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) const PANEL_WIDTH: f32 = 420.;
+
 #[derive(Default)]
 pub(super) struct RepositoryUi {
     pub open: bool,
@@ -302,7 +304,7 @@ impl ChatsView {
         let mut panel = div()
             .id("repository-review")
             .h_full()
-            .w(px(420.))
+            .w(px(PANEL_WIDTH))
             .max_w(window.viewport_size().width - px(52.))
             .flex_shrink_0()
             .flex()
@@ -466,7 +468,7 @@ impl ChatsView {
                     })),
             );
         }
-        if window.viewport_size().width < px(1100.) {
+        if window.viewport_size().width < px(REVIEW_OVERLAY_WIDTH) {
             panel = panel
                 .absolute()
                 .right_0()

@@ -95,6 +95,7 @@ benchmark *args: deps
 bench *args: deps
     PYTHONDONTWRITEBYTECODE=1 python3 scripts/benchmark_memory.py bench "$@"
 
-# Verify collector integrity with small local probes, without provider calls.
+# Verify collector integrity with small local probes, without provider calls. On macOS this
+# also checks browser annotations in WebKit, which briefly opens a small window.
 memory-bench-test:
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=scripts python3 -m unittest discover -s scripts -p 'test_*.py' -v

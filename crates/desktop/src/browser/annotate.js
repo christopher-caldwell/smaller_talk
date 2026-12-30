@@ -5,10 +5,17 @@
 // one controller and reuses it, so a second evaluation only changes the mode. Styles are set
 // through the CSSOM, never a <style> element, so a strict content security policy does not
 // block them.
+//
+// A mark is drawn only on the page it was made on, and only while what it points at is still
+// there and visible. The page's own `history` calls cannot be seen from this world and must
+// not be patched, so while there is something to draw, DOM changes and a slow timer keep the
+// outlines in step. With nothing to draw, neither runs.
 (function (enable, next, automation) {
   var KEY = '__smallerTalkAnnotate';
   var HANDLER = 'smallerTalkAnnotation';
   var BLUE = '#1a73e8';
+  // Catches what raises no DOM change: history.pushState, CSS movement, late layout.
+  var TICK_MS = 200;
   var api = window[KEY];
   if (!api) {
     if (!enable) return 0;
@@ -44,6 +51,9 @@
 
     var enabled = false, nextNumber = 1, serial = 0;
     var down = null, dragging = false, pending = null, saved = [];
+    var timer = null, observer = null, frame = 0, drawn = '';
+    // Set when a removed anchor is worth looking for again.
+    var changed = true, page = '';
 
     function place(el, r) {
       el.style.left = r.x + 'px';
@@ -78,6 +88,75 @@
     function rectOf(el) {
       var r = el.getBoundingClientRect();
       return { x: r.left, y: r.top, w: r.width, h: r.height };
+    }
+    // A plain "#section" jump stays on the same page; "#/route" and "#!route" do not.
+    function pageKey() {
+      var url = location.href, at = url.indexOf('#');
+      return at < 0 || /^#[\/!]/.test(url.slice(at)) ? url : url.slice(0, at);
+    }
+    // Opacity counts only for an element that could be seen when it was picked: pages also
+    // hit-test transparent controls laid over their own artwork.
+    function visible(el, opacity) {
+      if (!el.getClientRects().length) return false;
+      if (el.checkVisibility) {
+        return el.checkVisibility({ checkOpacity: opacity, checkVisibilityCSS: true });
+      }
+      return getComputedStyle(el).visibility !== 'hidden';
+    }
+    // What an element must still look like to count as the same one after the page rebuilt
+    // it. Null for an element with nothing to tell it apart from its neighbours.
+    function signature(el) {
+      var text = clean(el.textContent, 200);
+      var names = ['id', 'href', 'src', 'alt', 'name', 'type', 'aria-label', 'title',
+        'placeholder', 'data-testid'];
+      var values = names.map(function (name) { return el.getAttribute(name) || ''; });
+      if (!text && !values.some(Boolean)) return null;
+      return JSON.stringify([el.localName, text].concat(values));
+    }
+    function anchor(el) {
+      return {
+        el: el, selector: selector(el), signature: signature(el), opaque: visible(el, true)
+      };
+    }
+    // A removed anchor may come back, as when a single-page app returns to a route and
+    // renders it again. Take only an identical element at the same place in the document.
+    function reattach(a) {
+      if (!a.signature) return false;
+      var found;
+      try { found = document.querySelector(a.selector); } catch (e) { return false; }
+      if (!found || signature(found) !== a.signature) return false;
+      a.el = found;
+      return true;
+    }
+    // Where a mark belongs in the viewport right now, or null if it must not be drawn.
+    function locate(t, here) {
+      if (t.url !== here) return null;
+      var a = t.anchor;
+      if (!a) {
+        return {
+          x: t.page.x - window.scrollX, y: t.page.y - window.scrollY, w: t.page.w, h: t.page.h
+        };
+      }
+      if (!a.el.isConnected && !(changed && reattach(a))) return null;
+      if (!visible(a.el, a.opaque)) return null;
+      var r = rectOf(a.el);
+      if (t.kind === 'element') return r;
+      // A dragged area keeps its offset from an element it covers.
+      return { x: r.x + t.dx, y: r.y + t.dy, w: t.page.w, h: t.page.h };
+    }
+    // What a new mark remembers: its page and what it is attached to.
+    function target(kind, el, r) {
+      var t = {
+        kind: kind, url: pageKey(), anchor: null, dx: 0, dy: 0,
+        page: { x: r.x + window.scrollX, y: r.y + window.scrollY, w: r.w, h: r.h }
+      };
+      if (el) {
+        t.anchor = anchor(el);
+        var at = rectOf(el);
+        t.dx = r.x - at.x;
+        t.dy = r.y - at.y;
+      }
+      return t;
     }
     function span(a, b) {
       return {
@@ -189,34 +268,116 @@
         holder = holder.parentElement;
       }
       return {
+        // Something with a place of its own, for the area to move with.
+        anchor: leaves.filter(function (el) {
+          return el !== document.body && el !== document.documentElement;
+        })[0] || null,
         items: leaves.slice(0, 8).map(function (el) {
           return { selector: selector(el), text: textOf(el, 60) };
         }),
         holder: holder
       };
     }
-    function showInput(r) {
+    function placeInput(r) {
       var left = Math.max(4, Math.min(r.x, window.innerWidth - 244));
       var top = r.y + r.h + 6;
       if (top > window.innerHeight - 32) top = Math.max(4, r.y - 34);
       input.style.left = left + 'px';
       input.style.top = top + 'px';
       input.style.display = 'block';
+    }
+    // The page facts and the description of what was picked, without the comment.
+    function describe(p, r) {
+      var message = {
+        kind: p.kind, url: location.href, frame: 'top',
+        title: clean(document.title, 120),
+        viewport: { w: window.innerWidth, h: window.innerHeight },
+        scroll: { x: Math.round(window.scrollX), y: Math.round(window.scrollY) }
+      };
+      if (p.kind === 'element') {
+        var el = p.anchor.el;
+        message.point = { x: Math.round(p.point.x), y: Math.round(p.point.y) };
+        message.selector = selector(el);
+        message.tag = el.localName;
+        message.text = textOf(el, 200);
+        message.html = markup(el);
+        message.box = round(r);
+        message.styles = styles(el);
+        if (el.localName === 'iframe' || el.localName === 'frame') {
+          message.embedded = clean(el.getAttribute('src'), 200) || 'inline document';
+        }
+      } else {
+        message.rect = { x: r.x, y: r.y, w: r.w, h: r.h };
+        var inside = within(r);
+        message.contains = inside.items;
+        if (inside.holder) {
+          message.container = selector(inside.holder);
+          message.containerHtml = openTag(inside.holder);
+        }
+      }
+      return message;
+    }
+    // Open the comment box on a picked element or dragged area. Its description is taken
+    // now, so it still holds if the page replaces the target while the user types.
+    function begin(kind, el, r, point) {
+      var covered = kind === 'area' ? within(r).anchor : el;
+      pending = target(kind, covered, r);
+      pending.point = point;
+      pending.shown = true;
+      pending.message = describe(pending, r);
+      place(kind === 'area' ? drag : hover, r);
       input.value = '';
+      placeInput(r);
       input.focus({ preventScroll: true });
+      watch();
     }
     function cancel() {
       pending = null;
       hide(input);
       hide(drag);
       hide(hover);
+      watch();
+    }
+    // The open comment box waits out a visit to another page, keeping what was typed.
+    function followPending(here) {
+      if (!pending) return '';
+      var outline = pending.kind === 'area' ? drag : hover;
+      if (pending.url !== here) {
+        if (pending.shown) {
+          pending.shown = false;
+          hide(input);
+          hide(outline);
+        }
+        return 'away';
+      }
+      var r = locate(pending, here);
+      var back = !pending.shown;
+      pending.shown = true;
+      // With the target gone the box stays where it was, without an outline.
+      if (r) {
+        place(outline, r);
+        placeInput(r);
+      } else {
+        hide(outline);
+        input.style.display = 'block';
+      }
+      if (back) input.focus({ preventScroll: true });
+      return r ? [r.x, r.y, r.w, r.h].join() : '';
     }
     function reposition() {
-      var pins = [];
+      var pins = [], here = pageKey(), state = [];
+      if (here !== page) {
+        page = here;
+        changed = true;
+      }
       saved.forEach(function (m) {
-        var r = m.el && m.el.isConnected ? rectOf(m.el) : {
-          x: m.page.x - window.scrollX, y: m.page.y - window.scrollY, w: m.page.w, h: m.page.h
-        };
+        var r = locate(m, here);
+        if (!r) {
+          hide(m.node);
+          state.push('');
+          return;
+        }
+        state.push([r.x, r.y, r.w, r.h].join());
         place(m.node, r);
         // Annotations that share a corner get their pins side by side, not stacked.
         // They step right, or left where the viewport's right edge is in the way.
@@ -234,6 +395,45 @@
         pins.push(at);
         m.pin.style.left = (at.x - r.x - 11) + 'px';
       });
+      state.push(followPending(here));
+      changed = false;
+      var next = state.join(';');
+      // While something is moving, follow it every frame.
+      if (next !== drawn) {
+        drawn = next;
+        schedule();
+      }
+    }
+    function schedule() {
+      if (frame || !timer) return;
+      frame = requestAnimationFrame(function () {
+        frame = 0;
+        reposition();
+      });
+    }
+    function mutated() {
+      changed = true;
+      schedule();
+    }
+    // Follow the page only while there is something to draw on a visible document.
+    function watch() {
+      var wanted = (saved.length > 0 || pending !== null) && !document.hidden;
+      if (wanted === (timer !== null)) return;
+      if (wanted) {
+        timer = setInterval(reposition, TICK_MS);
+        observer = new MutationObserver(mutated);
+        observer.observe(document.documentElement,
+          { subtree: true, childList: true, attributes: true, characterData: true });
+        changed = true;
+        reposition();
+      } else {
+        clearInterval(timer);
+        timer = null;
+        observer.disconnect();
+        observer = null;
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
     }
     function label(m, n) {
       m.n = n;
@@ -244,6 +444,11 @@
       var comment = input.value.trim();
       if (!comment) { input.focus({ preventScroll: true }); return; }
       var p = pending, n = nextNumber++, id = 'm' + Date.now().toString(36) + '-' + (++serial);
+      // Describe it as it is now, matching the screenshot, unless the page took it away.
+      var live = locate(p, pageKey());
+      var message = live ? describe(p, live) : p.message;
+      message.id = id;
+      message.n = n;
       var node = make('div',
         BOX + 'border:2px ' + (p.kind === 'area' ? 'dashed ' : 'solid ') + BLUE + ';', marks);
       var pin = make('div',
@@ -251,45 +456,16 @@
         'background:' + BLUE + ';color:#fff;font:bold 11px/20px -apple-system,sans-serif;' +
         'text-align:center;box-shadow:0 1px 3px rgba(0,0,0,0.4);', node);
       var mark = {
-        id: id,
-        el: p.kind === 'element' ? p.el : null,
-        page: {
-          x: p.rect.x + window.scrollX, y: p.rect.y + window.scrollY, w: p.rect.w, h: p.rect.h
-        },
+        id: id, kind: p.kind, url: p.url, anchor: p.anchor, dx: p.dx, dy: p.dy, page: p.page,
         node: node,
         pin: pin
       };
       label(mark, n);
       saved.push(mark);
-      reposition();
-      var message = {
-        id: id, n: n, kind: p.kind, url: location.href, frame: 'top',
-        title: clean(document.title, 120),
-        viewport: { w: window.innerWidth, h: window.innerHeight },
-        scroll: { x: Math.round(window.scrollX), y: Math.round(window.scrollY) }
-      };
-      if (p.kind === 'element') {
-        message.point = { x: Math.round(p.point.x), y: Math.round(p.point.y) };
-        message.selector = selector(p.el);
-        message.tag = p.el.localName;
-        message.text = textOf(p.el, 200);
-        message.html = markup(p.el);
-        message.box = round(p.rect);
-        message.styles = styles(p.el);
-        if (p.el.localName === 'iframe' || p.el.localName === 'frame') {
-          message.embedded = clean(p.el.getAttribute('src'), 200) || 'inline document';
-        }
-      } else {
-        message.rect = { x: p.rect.x, y: p.rect.y, w: p.rect.w, h: p.rect.h };
-        var inside = within(p.rect);
-        message.contains = inside.items;
-        if (inside.holder) {
-          message.container = selector(inside.holder);
-          message.containerHtml = openTag(inside.holder);
-        }
-      }
       message.comment = comment;
       cancel();
+      changed = true;
+      reposition();
       // Two frames, so the pin and outline are painted before Rust takes the snapshot.
       requestAnimationFrame(function () {
         requestAnimationFrame(function () {
@@ -321,7 +497,7 @@
           hide(hover);
         }
         if (dragging) place(drag, span(down, at));
-      } else if (!pending) {
+      } else if (!pending || !pending.shown) {
         var el = pick(at.x, at.y);
         if (el) place(hover, rectOf(el)); else hide(hover);
       }
@@ -334,20 +510,18 @@
       down = null;
       if (dragging) {
         dragging = false;
-        var r = span(start, { x: e.clientX, y: e.clientY });
-        pending = { kind: 'area', rect: r };
-        place(drag, r);
+        begin('area', null, span(start, { x: e.clientX, y: e.clientY }));
       } else {
         var el = pick(start.x, start.y);
-        if (!el) return;
-        pending = { kind: 'element', el: el, rect: rectOf(el), point: start };
-        place(hover, pending.rect);
+        if (el) begin('element', el, rectOf(el), start);
       }
-      showInput(pending.rect);
     }
     function onClick(e) { if (e.isTrusted && !ours(e)) block(e); }
     // The pointer left the page: nothing is under it any more.
-    function onOut(e) { if (e.isTrusted && !e.relatedTarget && !pending && !down) hide(hover); }
+    function onOut(e) {
+      if (!e.isTrusted || e.relatedTarget || down) return;
+      if (!pending || !pending.shown) hide(hover);
+    }
     function onPointer(e) { if (e.isTrusted && !ours(e)) e.stopImmediatePropagation(); }
     function onKey(e) {
       if (!e.isTrusted) return;
@@ -357,7 +531,7 @@
         if (e.type !== 'keydown' || e.isComposing) return;
         if (e.key === 'Enter') { e.preventDefault(); save(); }
         else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
-      } else if (e.type === 'keydown' && e.key === 'Escape' && pending) {
+      } else if (e.type === 'keydown' && e.key === 'Escape' && pending && pending.shown) {
         block(e);
         cancel();
       }
@@ -373,6 +547,9 @@
     // Pins follow the page whether or not the mode is on.
     window.addEventListener('scroll', reposition, true);
     window.addEventListener('resize', reposition, true);
+    window.addEventListener('popstate', mutated, true);
+    window.addEventListener('hashchange', mutated, true);
+    document.addEventListener('visibilitychange', watch);
     document.documentElement.appendChild(host);
 
     var api = {
@@ -402,7 +579,9 @@
           return true;
         });
         api.setNext(n);
+        changed = true;
         reposition();
+        watch();
         return saved.length;
       }
     };
@@ -412,11 +591,11 @@
       api.automate = function (area, x, y, w, h, comment) {
         if (!enabled) return false;
         if (area) {
-          pending = { kind: 'area', rect: { x: x, y: y, w: w, h: h } };
+          begin('area', null, { x: x, y: y, w: w, h: h });
         } else {
           var el = pick(x, y);
           if (!el) return false;
-          pending = { kind: 'element', el: el, rect: rectOf(el), point: { x: x, y: y } };
+          begin('element', el, rectOf(el), { x: x, y: y });
         }
         input.value = comment;
         save();

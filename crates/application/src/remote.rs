@@ -802,7 +802,13 @@ impl RemoteControl {
                 .filter(|e| run.entry != Some(e.id))
                 .map(|e| QueuedSummary {
                     id: e.id,
-                    text: e.draft.text.chars().take(500).collect(),
+                    text: match queue.origins.get(&e.id) {
+                        Some(&kind) => crate::queued_preview(kind, &e.draft.text),
+                        None => e.draft.text,
+                    }
+                    .chars()
+                    .take(500)
+                    .collect(),
                     files: e.draft.attachments.into_iter().map(|a| a.name).collect(),
                     state: e.state,
                     error: e

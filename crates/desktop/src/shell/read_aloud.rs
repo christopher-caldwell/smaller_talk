@@ -207,7 +207,7 @@ impl ChatsView {
             return;
         };
         let shown = self.displayed_response(&message).0;
-        let text = crate::markdown::readable_artifacts(&shown).into_owned();
+        let text = smaller_talk_application::readable_artifacts(&shown).into_owned();
         if let Some(player) = &mut self.read_aloud.player {
             player.start(chat, message_id, text, voice);
         }

@@ -4,13 +4,13 @@ use smaller_talk_application::{PersistenceError, QueueQueries, QueueStore, Queue
 use smaller_talk_domain::*;
 use uuid::Uuid;
 
-#[derive(sqlx::FromRow)]
 struct QueueRow {
     id: String,
     chat_id: String,
     payload: String,
     state: String,
     error: Option<String>,
+    origin_kind: Option<String>,
 }
 
 #[async_trait]
@@ -32,20 +32,27 @@ impl QueueQueries for SqliteChatStore {
             .await
             .map_err(PersistenceError::new)?
             .flatten();
-        let entries = rows
-            .into_iter()
-            .map(|r| {
-                Ok(QueuedMessage {
-                    id: Uuid::parse_str(&r.id).map_err(PersistenceError::new)?,
-                    chat_id: Uuid::parse_str(&r.chat_id).map_err(PersistenceError::new)?,
-                    draft: serde_json::from_str(&r.payload).map_err(PersistenceError::new)?,
-                    state: r.state,
-                    error: r.error,
-                })
-            })
-            .collect::<Result<_, PersistenceError>>()?;
+        let mut origins = std::collections::HashMap::new();
+        let mut entries = Vec::with_capacity(rows.len());
+        for r in rows {
+            let id = Uuid::parse_str(&r.id).map_err(PersistenceError::new)?;
+            if let Some(kind) = r.origin_kind {
+                let kind = OriginKind::from_key(&kind).ok_or_else(|| {
+                    PersistenceError::new(std::io::Error::other("unknown message origin kind"))
+                })?;
+                origins.insert(id, kind);
+            }
+            entries.push(QueuedMessage {
+                id,
+                chat_id: Uuid::parse_str(&r.chat_id).map_err(PersistenceError::new)?,
+                draft: serde_json::from_str(&r.payload).map_err(PersistenceError::new)?,
+                state: r.state,
+                error: r.error,
+            });
+        }
         Ok(MessageQueue {
             active_entry: None,
+            origins,
             entries,
             paused,
             steer_available: false,

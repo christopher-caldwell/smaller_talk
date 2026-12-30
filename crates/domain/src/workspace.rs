@@ -509,6 +509,8 @@ pub struct MessageQueue {
     pub active_entry: Option<uuid::Uuid>,
     pub steer_available: bool,
     pub entries: Vec<QueuedMessage>,
+    /// The entries an agent wrote, from their stored origins; their text is not the user's.
+    pub origins: std::collections::HashMap<uuid::Uuid, crate::OriginKind>,
     pub paused: Option<String>,
 }
 

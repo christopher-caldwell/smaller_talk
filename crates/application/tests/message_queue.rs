@@ -1489,3 +1489,61 @@ async fn a_background_follow_up_shows_the_agents_own_reply_once_and_is_marked() 
     assert!(again.request.continuation);
     finish(again, Ok(()));
 }
+
+#[tokio::test]
+async fn a_listed_queue_carries_only_its_own_entries_origins() {
+    let s = setup().await;
+    let chat = s.chats.create_empty_chat().await.unwrap().id;
+    let other = s.chats.create_empty_chat().await.unwrap().id;
+    let origin = |message_id, chat_id, kind| MessageOrigin {
+        message_id,
+        chat_id,
+        origin_chat_id: other,
+        kind,
+    };
+    let ids: Vec<_> = (0..5).map(|_| Uuid::new_v4()).collect();
+    let texts = [
+        "typed first",
+        "[Message from linked chat \"A\" (x)]\nraw",
+        "typed between",
+        "[Answer from chat \"A\" (x): answered]\nraw",
+        "origin of another chat",
+    ];
+    // As delivery does, each origin is saved before its entry.
+    for record in [
+        origin(ids[1], chat, OriginKind::Message),
+        origin(ids[3], chat, OriginKind::Note),
+        origin(ids[4], other, OriginKind::Note),
+        // Delivered long ago: nothing is queued under it.
+        origin(Uuid::new_v4(), chat, OriginKind::Note),
+    ] {
+        s.db.record_origin(&record).await.unwrap();
+    }
+    for (id, text) in ids.iter().zip(texts) {
+        EnqueueService::<SqliteUnitOfWork>::new(s.db.clone(), s.db.clone())
+            .enqueue(&QueuedMessage {
+                id: *id,
+                chat_id: chat,
+                draft: draft(text),
+                state: "pending".into(),
+                error: None,
+            })
+            .await
+            .unwrap();
+    }
+    let queue = s.db.queue(chat).await.unwrap();
+    let listed: Vec<_> = queue
+        .entries
+        .iter()
+        .map(|e| (e.id, e.draft.text.as_str()))
+        .collect();
+    assert_eq!(
+        listed,
+        ids.iter().copied().zip(texts).collect::<Vec<_>>(),
+        "in order, with the drafts as written"
+    );
+    assert_eq!(
+        queue.origins,
+        [(ids[1], OriginKind::Message), (ids[3], OriginKind::Note)].into()
+    );
+}

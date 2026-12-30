@@ -410,3 +410,34 @@ fn closing_a_tab_discards_its_pending_load(cx: &mut TestAppContext) {
     });
     wait(&view, cx, |v| v.states[&chat].loaded);
 }
+
+#[gpui::test]
+fn browser_directives_are_hidden_from_replies_but_not_from_what_the_user_typed(
+    cx: &mut TestAppContext,
+) {
+    let mut harness = Harness::new();
+    let chat = harness.chat;
+    let (view, cx) = harness.open("Answer", cx);
+    let header = chat_answer("Chat A", Uuid::nil(), QuestionReply::Answer("One file."));
+    let directive = "::browser-complete{title=\"Opened the page\"}";
+    let message = |role, body: &str| Message {
+        id: Uuid::new_v4(),
+        chat_id: chat,
+        role,
+        body: body.into(),
+        created_at: chrono::Utc::now(),
+    };
+    let reply = message(MessageRole::Assistant, &format!("{directive}\n\nReady."));
+    let typed = message(MessageRole::User, &format!("{header}\n\n{directive}"));
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.displayed_response(&reply).0, "Ready.");
+        // No stored origin: the same header and directive are the user's own words.
+        assert_eq!(v.displayed_response(&typed).0, typed.body);
+    });
+    // A shortened reply keeps the whole-answer prefix, which is cleaned too.
+    view.update(cx, |v, _| {
+        v.show_shortened_for_test(&reply, "Short.");
+        v.rewriting.sources.insert(reply.id, "Ready.".into());
+        assert_eq!(v.displayed_response(&reply).0, "Short.");
+    });
+}

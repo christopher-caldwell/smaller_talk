@@ -1,13 +1,12 @@
 use std::{
-    borrow::Cow,
     collections::HashMap,
     ops::Range,
-    path::{Component, Path},
     sync::{Arc, OnceLock},
 };
 
 use gpui::{FontStyle, FontWeight, HighlightStyle};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use smaller_talk_application::readable_artifacts;
 use syntect::{easy::HighlightLines, highlighting::ThemeSet, parsing::SyntaxSet};
 use uuid::Uuid;
 
@@ -164,82 +163,6 @@ impl BlockBuilder {
             self.styles.clear();
         }
     }
-}
-
-// Codex's inline visualization reference: U+E200 visualize U+E202 {"path":…} U+E201.
-const VISUALIZE: &str = "\u{e200}visualize\u{e202}";
-const MARKER_END: char = '\u{e201}';
-
-/// Turn visualization references, which this app cannot draw, into something readable. Only
-/// the displayed text changes; the stored message keeps the agent's payload. Fenced code is
-/// left as written.
-pub fn readable_artifacts(source: &str) -> Cow<'_, str> {
-    if !source.contains(VISUALIZE) {
-        return source.into();
-    }
-    let mut fence: Option<&str> = None;
-    let mut out = String::with_capacity(source.len());
-    for line in source.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        let marks = ["```", "~~~"]
-            .into_iter()
-            .find(|mark| trimmed.starts_with(mark));
-        match (fence, marks) {
-            (None, Some(mark)) => fence = Some(mark),
-            (Some(open), Some(mark)) if open == mark => fence = None,
-            (None, None) => {
-                let mut rest = line;
-                while let Some((before, after)) = rest.split_once(VISUALIZE) {
-                    out.push_str(before);
-                    match after.split_once(MARKER_END) {
-                        Some((payload, after)) => {
-                            out.push_str(&visualization(payload));
-                            rest = after;
-                        }
-                        // Still streaming, or cut off.
-                        None => {
-                            out.push_str("_Visualization…_");
-                            rest = if after.ends_with('\n') { "\n" } else { "" };
-                        }
-                    }
-                }
-                out.push_str(rest);
-                continue;
-            }
-            _ => {}
-        }
-        out.push_str(line);
-    }
-    out.into()
-}
-
-/// A file link for an absolute HTML path. Following it goes through the file link prompt, which
-/// shows the whole path and opens nothing unless asked.
-fn visualization(payload: &str) -> String {
-    let link = || {
-        let value: serde_json::Value = serde_json::from_str(payload).ok()?;
-        let path = Path::new(value.get("path")?.as_str()?);
-        let name = path.file_name()?.to_str()?;
-        let html = path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("html"));
-        let plain = path.is_absolute()
-            && !path.components().any(|c| c == Component::ParentDir)
-            && !path.to_string_lossy().chars().any(char::is_control);
-        if !html || !plain {
-            return None;
-        }
-        let url = url::Url::from_file_path(path).ok()?;
-        let name: String = name
-            .chars()
-            .flat_map(|c| {
-                let escape = "\\*_~`[]<>#|!&".contains(c).then_some('\\');
-                escape.into_iter().chain([c])
-            })
-            .collect();
-        Some(format!("[Visualization: {name}](<{url}>)"))
-    };
-    link().unwrap_or_else(|| "_Visualization unavailable here._".into())
 }
 
 pub fn parse_markdown(source: &str) -> Vec<MarkdownBlock> {
@@ -454,10 +377,7 @@ fn heading_level(level: HeadingLevel) -> u8 {
 mod tests {
     use std::sync::Arc;
 
-    use super::{
-        InlineStyle, MarkdownBlock, MarkdownBlockKind, MarkdownCache, parse_markdown,
-        readable_artifacts,
-    };
+    use super::{InlineStyle, MarkdownBlock, MarkdownBlockKind, MarkdownCache, parse_markdown};
 
     fn marker(payload: &str) -> String {
         format!("\u{e200}visualize\u{e202}{payload}\u{e201}")
@@ -477,30 +397,6 @@ mod tests {
         let id = uuid::Uuid::new_v4();
         assert_eq!(cache.get_or_parse(id, &raw)[1].text, blocks[1].text);
         assert_eq!(cache.entries[&id].source, raw);
-    }
-
-    #[test]
-    fn unsafe_or_broken_visualization_references_get_no_link() {
-        for payload in [
-            r#"{"path":"relative.html"}"#,
-            r#"{"path":"/work/../secret.html"}"#,
-            r#"{"path":"/bin/tool.command"}"#,
-            r#"{"path":"https://example.com/x.html"}"#,
-            r#"{"path":"/work/a\nb.html"}"#,
-            r#"{"file":"/work/a.html"}"#,
-            "not json",
-        ] {
-            let shown = readable_artifacts(&marker(payload)).into_owned();
-            assert_eq!(shown, "_Visualization unavailable here._", "{payload}");
-        }
-        let partial = "A\n\u{e200}visualize\u{e202}{\"path\":\"/wor";
-        assert_eq!(readable_artifacts(partial), "A\n_Visualization…_");
-        let fenced = format!("```\n{}\n```\n", marker(r#"{"path":"/a.html"}"#));
-        assert_eq!(readable_artifacts(&fenced), fenced);
-        assert!(matches!(
-            readable_artifacts("plain"),
-            std::borrow::Cow::Borrowed(_)
-        ));
     }
 
     fn style_at(block: &MarkdownBlock, byte: usize) -> InlineStyle {

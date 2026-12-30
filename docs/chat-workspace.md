@@ -55,6 +55,13 @@ SQLite stores projects, settings, drafts, attachment references, turn settings/s
 ## Inline visualizations
 
 Some agents reply with an inline visualization reference that this app cannot draw. A reference to an absolute `.html` path is shown as a **Visualization: name.html** link. Selecting it shows the full path, with **Copy Path** and **Open File**; nothing is read or opened before that. The file is the agent's page fragment, so it may look plain when opened on its own. Any other reference is shown as unavailable. The stored reply keeps the agent's original text.
+A reference quoted in code is left as written.
+
+## Lines written for another app
+
+Codex can write `::browser-complete{title="…"}` lines for its own app. Replies, delegated reports and finish notes hide them, including one still streaming once it reads `::browser-c`; code examples, quotes, malformed lines and anything you typed stay as written. A queued message from another chat is shown as its sender and what that agent wrote, without the lines meant for the receiving agent. These are display changes only: storage and what agents receive are unchanged.
+
+On a paired phone, saved replies and queued messages are cleaned the same way. Text still streaming, the parts of a long reply loaded with **Show more**, and delivered linked-chat messages are shown as stored.
 
 ## Split panes
 

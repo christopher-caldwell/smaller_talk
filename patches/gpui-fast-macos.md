@@ -22,3 +22,24 @@ its normal key handling when it has focus.
 AppKit delivers left drags to the view that received the press. When GPUI
 owns the press, crossing a native view must not mark that drag as already
 delivered. Preserve native tracking for presses that started inside WebKit.
+
+## Live window resize
+
+AppKit can ask for a synchronous layer draw for each intermediate window
+size. If each draw takes longer than the interval between drag events,
+the window falls behind the pointer. During live resize, allow queued
+geometry changes to share a draw. Keep the display link running and
+GPUI dirty when skipping a synchronous request. There is no sleep.
+The deadline lasts one quarter of the previous draw time, up to 5 ms.
+An available left-drag event less than 8 ms old bypasses that deadline
+so a window keeping up can draw every step. AppKit can also keep the
+initial mouse-down event current, in which case only the deadline applies.
+Ending live resize clears the deadline and requests a final display.
+
+To check, open two side-by-side chats, one with a long formatted answer,
+and open Model View beside them. Drag the left window edge quickly in
+both directions across about 320 points. Stop between widths, then release
+without further mouse movement. Check that the window follows the pointer,
+both chats reflow, the viewer reaches its final bounds and its controls
+still respond. Repeat with a slow drag, then try the internal dividers.
+Only AppKit live window resizing should use the deadline.

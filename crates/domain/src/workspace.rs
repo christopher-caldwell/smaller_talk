@@ -249,6 +249,9 @@ pub struct Draft {
     pub selection_end: usize,
 }
 
+/// The saved transcript index of a chat that was following its newest reply.
+pub const FOLLOW_LATEST: usize = usize::MAX;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionState {
     #[serde(default)]
@@ -257,6 +260,7 @@ pub struct SessionState {
     pub active_tab: Option<String>,
     pub sidebar_collapsed: bool,
     /// Message index plus offset within the message, independent of window size.
+    /// [`FOLLOW_LATEST`] as the index means the newest reply, however many there are.
     pub scroll_positions: BTreeMap<String, (usize, f32)>,
     /// One reusable, unsent conversation; it is not part of saved chat history.
     #[serde(default)]

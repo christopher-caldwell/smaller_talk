@@ -292,7 +292,6 @@ impl ChatsView {
         self.focus_composer = false;
         self.model_query.clear();
         self.model_search.update(cx, |e, cx| {
-            e.set_picker_navigation(false);
             e.set_font_size(13.);
             e.set_content(String::new(), window, cx);
         });

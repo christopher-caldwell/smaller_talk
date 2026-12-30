@@ -258,21 +258,16 @@ impl ChatsView {
                 let opening = !matches!(self.popup, Some(Popup::Skills));
                 self.popup = Some(Popup::Skills);
                 self.popup_index = 0;
+                self.popup_scroll.set_offset(gpui::point(px(0.), px(0.)));
                 if opening
                     || self.skill_ui.context.as_ref() != self.skill_context(id).ok().as_ref()
                     || self.skill_ui.result.is_none()
                 {
                     self.refresh_skills(id, false, cx);
                 }
-                self.states[&id]
-                    .composer
-                    .update(cx, |editor, _| editor.set_picker_navigation(true));
             }
         } else if self.skill_ui.automatic && matches!(self.popup, Some(Popup::Skills)) {
             self.popup = None;
-            self.states[&id]
-                .composer
-                .update(cx, |editor, _| editor.set_picker_navigation(false));
         }
         let text = self.states[&id].composer.read(cx).text();
         if (!skill_tokens(text).is_empty() || text.contains("[$"))
@@ -373,7 +368,7 @@ impl ChatsView {
         cx.notify();
     }
     pub(super) fn render_skills(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let mut panel = div().flex().flex_col().gap_1();
+        let mut panel = div().flex().flex_col().min_h(px(0.)).gap_1();
         if !self.skill_ui.automatic {
             panel = panel.child(self.model_search.clone());
         }
@@ -420,14 +415,24 @@ impl ChatsView {
                 },
             ));
         }
+        // The rows scroll on their own so keyboard selection can reveal them.
+        let mut items = div()
+            .id("skill-choices")
+            .overflow_y_scroll()
+            .track_scroll(&self.popup_scroll)
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .gap_1();
         for (index, choice) in choices.into_iter().enumerate() {
             let PickerAction::Skill(reference) = choice.action else {
                 continue;
             };
             let inspect = reference.clone();
             let path = reference.path.display().to_string();
-            panel = panel.child(
+            items = items.child(
                 row()
+                    .flex_shrink_0()
                     .gap_1()
                     .child(
                         compact_button(element_id("skill-choice", index), choice.label)
@@ -453,6 +458,202 @@ impl ChatsView {
                     ),
             );
         }
-        panel.into_any_element()
+        panel.child(items).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::run_blocks::tests::Harness;
+    use gpui::{Entity, VisualTestContext};
+
+    /// Stand in for the provider's catalog; a later real reply is stale and ignored.
+    fn load_catalog(view: &Entity<ChatsView>, cx: &mut VisualTestContext, id: Uuid) {
+        view.update(cx, |v, cx| {
+            let context = v.skill_context(id).unwrap();
+            let entries = (0..10)
+                .map(|index| SkillDescriptor {
+                    reference: SkillReference {
+                        provider: context.1,
+                        name: format!("ski-{index}"),
+                        path: context.2.join(format!("ski-{index}/SKILL.md")),
+                        workspace: context.2.clone(),
+                    },
+                    description: "A skill".into(),
+                    source: "Project".into(),
+                    command: format!("ski-{index}"),
+                    unavailable: None,
+                })
+                .collect();
+            v.skill_ui.context = Some(context.clone());
+            v.skills_loaded(v.skill_ui.generation, context, Ok(entries), cx);
+            v.skill_ui.generation += 1;
+        });
+        cx.run_until_parked();
+    }
+
+    fn composer_state(
+        view: &Entity<ChatsView>,
+        cx: &mut VisualTestContext,
+        id: Uuid,
+    ) -> (String, Range<usize>) {
+        view.read_with(cx, |v, cx| {
+            let composer = v.states[&id].composer.read(cx);
+            (composer.content(), composer.selection())
+        })
+    }
+
+    fn assert_selected(view: &Entity<ChatsView>, cx: &mut VisualTestContext, index: usize) {
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.popup_index, index);
+            let visible = v.popup_scroll.bounds();
+            let row = v.popup_scroll.bounds_for_item(index).expect("tracked row");
+            let top = row.top() + v.popup_scroll.offset().y;
+            assert!(
+                top >= visible.top() - px(1.) && top + row.size.height <= visible.bottom() + px(1.),
+                "row {index} is outside the visible list"
+            );
+        });
+    }
+
+    fn focused_composer<'a>(
+        harness: &mut Harness,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (Entity<ChatsView>, &'a mut VisualTestContext) {
+        let (view, cx) = harness.open("Answer", cx);
+        let id = harness.chat;
+        view.update_in(cx, |v, window, cx| {
+            v.states[&id].composer.focus_handle(cx).focus(window, cx)
+        });
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    #[gpui::test]
+    fn typed_skill_picker_is_navigated_from_the_focused_composer(cx: &mut gpui::TestAppContext) {
+        let mut harness = Harness::new();
+        let (view, cx) = focused_composer(&mut harness, cx);
+        let id = harness.chat;
+        cx.simulate_input("first\n$ski");
+        load_catalog(&view, cx, id);
+        let typed = composer_state(&view, cx, id);
+        assert_selected(&view, cx, 0);
+
+        for index in 1..10 {
+            cx.simulate_keystrokes("down");
+            assert_selected(&view, cx, index);
+        }
+        // The list is longer than the picker, so revealing the last row scrolled it.
+        view.read_with(cx, |v, _| assert!(v.popup_scroll.offset().y < px(0.)));
+        cx.simulate_keystrokes("down");
+        assert_selected(&view, cx, 0);
+        cx.simulate_keystrokes("up");
+        assert_selected(&view, cx, 9);
+        cx.simulate_keystrokes("up");
+        assert_selected(&view, cx, 8);
+        cx.simulate_keystrokes("tab");
+        assert_selected(&view, cx, 9);
+        cx.simulate_keystrokes("shift-tab");
+        assert_selected(&view, cx, 8);
+        // Navigation leaves the draft and caret where they were.
+        assert_eq!(composer_state(&view, cx, id), typed);
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |v, cx| {
+            let composer = v.states[&id].composer.read(cx);
+            assert!(v.popup.is_none());
+            assert_eq!(composer.content(), "first\n$ski-8");
+            assert_eq!(composer.skills().len(), 1);
+            assert_eq!(composer.skills()[0].reference.name, "ski-8");
+        });
+        assert!(harness.sent().is_empty());
+
+        // With the picker closed, arrows move the caret again.
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        assert!(composer_state(&view, cx, id).1.end <= "first".len());
+    }
+
+    #[gpui::test]
+    fn escape_modifiers_and_the_mouse_keep_their_behaviour(cx: &mut gpui::TestAppContext) {
+        let mut harness = Harness::new();
+        let (view, cx) = focused_composer(&mut harness, cx);
+        let id = harness.chat;
+        cx.simulate_input("first\n$ski");
+        load_catalog(&view, cx, id);
+        let end = composer_state(&view, cx, id).1.end;
+
+        // A modified arrow still selects text rather than moving the picker.
+        cx.simulate_keystrokes("shift-up");
+        cx.run_until_parked();
+        let selection = composer_state(&view, cx, id).1;
+        assert!(selection.start < "first".len() + 1 && selection.end == end);
+        view.read_with(cx, |v, _| assert_eq!(v.popup_index, 0));
+        cx.simulate_keystrokes("right");
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert!(v.popup.is_none()));
+        assert_eq!(composer_state(&view, cx, id).0, "first\n$ski");
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        assert!(composer_state(&view, cx, id).1.end <= "first".len());
+
+        cx.simulate_keystrokes("down");
+        cx.simulate_input("l");
+        load_catalog(&view, cx, id);
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        let row = view.read_with(cx, |v, _| {
+            let mut row = v.popup_scroll.bounds_for_item(1).expect("second row");
+            row.origin.y += v.popup_scroll.offset().y;
+            row
+        });
+        cx.simulate_click(
+            gpui::point(row.left() + px(20.), row.center().y),
+            Default::default(),
+        );
+        cx.run_until_parked();
+        assert_eq!(composer_state(&view, cx, id).0, "first\n$ski-1");
+        assert!(harness.sent().is_empty());
+    }
+
+    #[gpui::test]
+    fn command_picker_arrows_work_from_the_focused_composer(cx: &mut gpui::TestAppContext) {
+        let mut harness = Harness::new();
+        let (view, cx) = focused_composer(&mut harness, cx);
+        cx.simulate_input("/extension ");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down down up");
+        view.read_with(cx, |v, _| {
+            assert!(matches!(v.popup, Some(Popup::Commands)));
+            assert_eq!(v.popup_index, 1);
+        });
+    }
+
+    #[gpui::test]
+    fn manual_picker_and_empty_results_handle_arrows(cx: &mut gpui::TestAppContext) {
+        let mut harness = Harness::new();
+        let (view, cx) = focused_composer(&mut harness, cx);
+        let id = harness.chat;
+
+        // With no match there is nothing to choose, so the caret still moves.
+        cx.simulate_input("first\n$zzz");
+        load_catalog(&view, cx, id);
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        assert!(composer_state(&view, cx, id).1.end <= "first".len());
+
+        view.update_in(cx, |v, window, cx| v.open_skills(window, cx));
+        load_catalog(&view, cx, id);
+        cx.simulate_keystrokes("down down up");
+        assert_selected(&view, cx, 1);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(composer_state(&view, cx, id).0.contains("$ski-1"));
+        assert!(harness.sent().is_empty());
     }
 }

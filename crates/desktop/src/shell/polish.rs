@@ -165,7 +165,6 @@ impl ChatsView {
         if matches!(popup, Popup::Models | Popup::Skills) {
             self.model_query.clear();
             self.model_search.update(cx, |e, cx| {
-                e.set_picker_navigation(true);
                 e.set_font_size(13.);
                 e.set_content(String::new(), window, cx);
             });
@@ -207,13 +206,6 @@ impl ChatsView {
             });
         }
         self.popup = None;
-        if let Some(id) = self.active()
-            && let Some(state) = self.states.get(&id)
-        {
-            state
-                .composer
-                .update(cx, |e, _| e.set_picker_navigation(false));
-        }
         if return_to_composer {
             self.popup_return_focus = None;
             if let Some(id) = self.active()
@@ -431,6 +423,37 @@ impl ChatsView {
             window.prevent_default();
             cx.stop_propagation();
         }
+    }
+
+    /// Up and Down are textarea actions, which consume the key before any key listener
+    /// sees it, so the composer's pickers claim them while the action is captured.
+    pub(super) fn capture_picker_arrow(
+        &mut self,
+        step: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.popup, Some(Popup::Skills | Popup::Commands)) {
+            return;
+        }
+        let Some(state) = self.active().and_then(|id| self.states.get(&id)) else {
+            return;
+        };
+        if !state.composer.focus_handle(cx).is_focused(window)
+            || state.composer.read(cx).composing()
+        {
+            return;
+        }
+        // With nothing to choose, the arrows stay with the text.
+        let count = self.picker_choices().len();
+        if count == 0 {
+            return;
+        }
+        self.popup_index =
+            (self.popup_index.min(count - 1) as isize + step).rem_euclid(count as isize) as usize;
+        self.popup_scroll.scroll_to_item(self.popup_index);
+        cx.stop_propagation();
+        cx.notify();
     }
 
     pub(super) fn picker_control(

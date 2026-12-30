@@ -72,9 +72,6 @@ impl ChatsView {
                 self.popup = Some(Popup::Commands);
                 self.command_query = typed.into();
                 self.popup_index = 0;
-                self.states[&id]
-                    .composer
-                    .update(cx, |e, _| e.set_picker_navigation(true));
             }
             self.draft_changed(id, cx);
             cx.notify();
@@ -82,9 +79,6 @@ impl ChatsView {
         }
         if matches!(self.popup, Some(Popup::Commands)) {
             self.popup = None;
-            self.states[&id]
-                .composer
-                .update(cx, |e, _| e.set_picker_navigation(false));
         }
         false
     }
@@ -202,10 +196,9 @@ impl ChatsView {
         // A completion that takes an argument offers the next choices.
         let more = text.ends_with(' ');
         self.command_dismissed = (!more).then(|| (id, text.clone()));
-        self.states[&id].composer.update(cx, |e, cx| {
-            e.set_content(text, window, cx);
-            e.set_picker_navigation(false);
-        });
+        self.states[&id]
+            .composer
+            .update(cx, |e, cx| e.set_content(text, window, cx));
         if !more {
             self.dismiss_popup(window, cx);
         }

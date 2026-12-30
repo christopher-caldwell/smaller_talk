@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, chat_id, payload, state, error FROM message_queue WHERE chat_id = ? ORDER BY ordinal;\n",
+  "query": "-- One statement, so an entry can never be read without the origin saved before it.\nSELECT q.id, q.chat_id, q.payload, q.state, q.error, o.kind AS \"origin_kind?\"\nFROM message_queue q\nLEFT JOIN message_origins o ON o.message_id = q.id AND o.chat_id = q.chat_id\nWHERE q.chat_id = ?\nORDER BY q.ordinal;\n",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,11 @@
         "name": "error",
         "ordinal": 4,
         "type_info": "Text"
+      },
+      {
+        "name": "origin_kind?",
+        "ordinal": 5,
+        "type_info": "Text"
       }
     ],
     "parameters": {
@@ -37,8 +42,9 @@
       false,
       false,
       false,
-      true
+      true,
+      false
     ]
   },
-  "hash": "e2021e14404fe72fabc8e2cc42a09cc3a9a18b9b3c1d2e8d33e44e91375fd1e3"
+  "hash": "6a0cb19cd2c0cf69c26e6e482f2b77c2acdcdf7614ae524f4085bb7a7b5339dd"
 }

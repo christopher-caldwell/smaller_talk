@@ -59,7 +59,7 @@ A reference quoted in code is left as written.
 
 ## Lines written for another app
 
-Codex can write `::browser-complete{title="…"}` lines for its own app. Replies, delegated reports and finish notes hide them, including one that is still streaming; code examples, quotes, malformed lines and anything you typed stay as written. A queued message from another chat is shown as its sender and what that agent wrote, without the lines meant for the receiving agent. These are display changes only: storage and what agents receive are unchanged.
+Codex can write `::browser-complete{title="…"}` lines for its own app. Replies, delegated reports and finish notes hide them, including one still streaming once it reads `::browser-c`; code examples, quotes, malformed lines and anything you typed stay as written. A queued message from another chat is shown as its sender and what that agent wrote, without the lines meant for the receiving agent. These are display changes only: storage and what agents receive are unchanged.
 
 On a paired phone, saved replies and queued messages are cleaned the same way. Text still streaming, the parts of a long reply loaded with **Show more**, and delivered linked-chat messages are shown as stored.
 

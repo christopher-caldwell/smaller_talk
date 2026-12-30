@@ -15,6 +15,9 @@ const VISUALIZE: &str = "\u{e200}visualize\u{e202}";
 const MARKER_END: char = '\u{e201}';
 /// The start of Codex's line saying that its browser work ended.
 const BROWSER_COMPLETE: &str = "::browser-complete{title=\"";
+/// The least of it that is hidden while the rest is missing. A saved reply can end in any
+/// shorter start, such as `::b` or `::browser`, as its own words.
+const BROWSER_PARTIAL: &str = "::browser-c";
 
 /// Turn visualization references, which this app cannot draw, into something readable. Only
 /// the displayed text changes; the stored message keeps the agent's payload. Code and raw
@@ -130,7 +133,7 @@ fn browser_directive(line: &str, open: bool) -> bool {
         return open && !quoted(rest.strip_suffix('"').unwrap_or(rest));
     }
     let line = line.strip_suffix('…').unwrap_or(line);
-    open && line.len() >= "::b".len() && BROWSER_COMPLETE.starts_with(line)
+    open && line.starts_with(BROWSER_PARTIAL) && BROWSER_COMPLETE.starts_with(line)
 }
 
 /// A file link for an absolute HTML path. Following it goes through the file link prompt, which
@@ -322,7 +325,7 @@ mod tests {
     #[test]
     fn a_directive_still_arriving_never_shows() {
         let whole = format!("Checking.\n\n{}", done("Opened \\\"the\\\" page"));
-        let start = "Checking.\n\n::b".len();
+        let start = "Checking.\n\n::browser-c".len();
         for end in (start..=whole.len()).filter(|i| whole.is_char_boundary(*i)) {
             assert_eq!(
                 readable_reply(&whole[..end]),
@@ -355,6 +358,10 @@ mod tests {
             "::browser-complete{title=\"unfinished\n\nLater text.".into(),
             "::browser-other{title=\"x\"}".into(),
             "std::mem and ::".into(),
+            "The pseudo-element is\n::b".into(),
+            "Type this:\n\n::browser".into(),
+            "::browser-".into(),
+            "::browser…".into(),
         ] {
             assert_eq!(readable_reply(&text), text);
         }

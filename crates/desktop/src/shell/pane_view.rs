@@ -31,7 +31,6 @@ impl ChatsView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let live = self.panes.panes();
-        self.pane_sizes.retain(|pane, _| live.contains(pane));
         self.pane_focus.retain(|pane, _| live.contains(pane));
         let layout = self.panes.root().clone();
         let weak = cx.entity().downgrade();
@@ -43,12 +42,12 @@ impl ChatsView {
             .child(self.render_layout(&layout, window, cx))
             .on_children_prepainted(move |bounds, _, cx| {
                 if let Some(bounds) = bounds.first() {
-                    let size = bounds.size;
+                    let height = bounds.size.height;
                     let weak = weak.clone();
                     cx.defer(move |cx| {
                         let _ = weak.update(cx, |this, cx| {
-                            if this.panes_area != size {
-                                this.panes_area = size;
+                            if this.panes_height != height {
+                                this.panes_height = height;
                                 cx.notify();
                             }
                         });
@@ -124,10 +123,9 @@ impl ChatsView {
                 let bounds = gpui::Bounds::new(first.origin, size);
                 let weak = weak.clone();
                 cx.defer(move |cx| {
-                    let _ = weak.update(cx, |this, cx| {
-                        if this.split_bounds.insert(id, bounds) != Some(bounds) {
-                            cx.notify();
-                        }
+                    // Drag hit testing needs the new bounds, but does not change the view.
+                    let _ = weak.update(cx, |this, _| {
+                        this.split_bounds.insert(id, bounds);
                     });
                 });
             })
@@ -198,36 +196,30 @@ impl ChatsView {
             .panes
             .chat(pane)
             .filter(|id| self.states.contains_key(id));
-        let size = self
-            .pane_sizes
-            .get(&pane)
-            .copied()
-            .unwrap_or(self.panes_area);
         let focus = self
             .pane_focus
             .entry(pane)
             .or_insert_with(|| cx.focus_handle())
             .clone();
         let header = split.then(|| self.render_pane_header(pane, chat, focused, cx));
+        // Lay out the transcript and composer at this frame's width. Reading the
+        // previous frame's size required a second pass on every resize step.
         let body = match chat {
-            Some(id) => self.render_chat_pane(id, focused, size, window, cx),
+            Some(id) => {
+                let weak = cx.entity().downgrade();
+                gpui::container_query(move |size, window, cx| {
+                    weak.update(cx, |this, cx| {
+                        this.render_chat_pane(id, focused, size, window, cx)
+                    })
+                    .unwrap_or_else(|_| div().into_any_element())
+                })
+                .flex_1()
+                .min_h(px(0.))
+                .into_any_element()
+            }
             None => self.render_empty_pane(focused, window, cx),
         };
-        let weak = cx.entity().downgrade();
         div()
-            .on_children_prepainted(move |bounds, _, cx| {
-                if let Some(bounds) = bounds.last() {
-                    let size = bounds.size;
-                    let weak = weak.clone();
-                    cx.defer(move |cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            if this.pane_sizes.insert(pane, size) != Some(size) {
-                                cx.notify();
-                            }
-                        });
-                    });
-                }
-            })
             .id(element_id("pane", pane.index()))
             .flex_1()
             .min_w(px(0.))
@@ -320,16 +312,24 @@ impl ChatsView {
             && state.width != width
         {
             state.width = width;
-            state.list.remeasure_items(0..state.list.item_count());
+            // GPUI already invalidates all rows when the list viewport changes
+            // width. Only an inset change at a fixed viewport needs manual work.
+            if state.list.viewport_bounds().size.width == size.width {
+                state.list.remeasure_items(0..state.list.item_count());
+            }
             if state.follow {
                 state.list.scroll_to_end();
             }
         }
         // Size to the window less whatever this pane gives up to its neighbours,
         // so an unsplit pane behaves exactly like the window it fills.
-        let height =
-            window.viewport_size().height - (self.panes_area.height - size.height).max(px(0.));
-        let mut detail = div().flex_1().min_w(px(0.)).min_h(px(0.)).flex().flex_col();
+        let height = window.viewport_size().height - (self.panes_height - size.height).max(px(0.));
+        let mut detail = div()
+            .size_full()
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .flex()
+            .flex_col();
         let pending = self.states[&id].pending.is_some() || self.offers.contains_key(&id);
         let input = self.states[&id].composer.clone();
         if focused && self.focus_composer && self.states[&id].loaded && !self.settings_open {

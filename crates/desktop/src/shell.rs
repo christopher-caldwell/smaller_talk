@@ -952,22 +952,6 @@ impl ChatsView {
             },
         )
         .detach();
-        cx.subscribe(
-            &view.model_search,
-            |this, _, event: &composer::Navigate, cx| {
-                if matches!(this.popup, Some(Popup::Models | Popup::Skills)) {
-                    let count = this.picker_choices().len();
-                    if count > 0 {
-                        this.popup_index = (this.popup_index as isize + event.0 as isize)
-                            .rem_euclid(count as isize)
-                            as usize;
-                        this.popup_scroll.scroll_to_item(this.popup_index);
-                    }
-                    cx.notify();
-                }
-            },
-        )
-        .detach();
         // Silence and release the speech engine as the app quits.
         cx.on_app_quit(|this, _| {
             this.read_aloud.shutdown();
@@ -1140,24 +1124,7 @@ impl ChatsView {
                 this.composer_skills_changed(id, cx)
             })
             .detach();
-            cx.subscribe(&composer, |this, _, event: &composer::Navigate, cx| {
-                if matches!(this.popup, Some(Popup::Skills | Popup::Commands)) {
-                    let count = this.picker_choices().len();
-                    if count > 0 {
-                        this.popup_index = (this.popup_index as isize + event.0 as isize)
-                            .rem_euclid(count as isize)
-                            as usize;
-                    }
-                    cx.notify();
-                }
-            })
-            .detach();
             cx.subscribe(&composer, move |this, _, _: &composer::Canceled, cx| {
-                if let Some(state) = this.states.get(&id) {
-                    state
-                        .composer
-                        .update(cx, |e, _| e.set_picker_navigation(false));
-                }
                 if matches!(this.popup, Some(Popup::Commands)) {
                     this.command_dismissed = this
                         .states
@@ -3240,6 +3207,16 @@ impl Render for ChatsView {
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 this.handle_workspace_key(event, window, cx);
             }))
+            .capture_action(
+                cx.listener(|this, _: &gpui_base::input::MoveUp, window, cx| {
+                    this.capture_picker_arrow(-1, window, cx)
+                }),
+            )
+            .capture_action(
+                cx.listener(|this, _: &gpui_base::input::MoveDown, window, cx| {
+                    this.capture_picker_arrow(1, window, cx)
+                }),
+            )
             .capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, window, cx| {
                 this.handle_settings_key_up(event, window, cx);
             }))

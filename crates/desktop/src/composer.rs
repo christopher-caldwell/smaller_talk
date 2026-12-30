@@ -45,8 +45,6 @@ pub struct Submitted;
 impl EventEmitter<Submitted> for Composer {}
 pub struct Canceled;
 impl EventEmitter<Canceled> for Composer {}
-pub struct Navigate(pub i8);
-impl EventEmitter<Navigate> for Composer {}
 
 #[derive(Clone)]
 enum Editor {
@@ -140,7 +138,6 @@ pub struct Composer {
     editable: bool,
     single_line: bool,
     enter_inserts_newline: bool,
-    picker_navigation: bool,
     composing: bool,
     max_rows: usize,
     font_size: f32,
@@ -173,7 +170,6 @@ impl Composer {
             editable: true,
             single_line,
             enter_inserts_newline: false,
-            picker_navigation: false,
             composing: false,
             max_rows: 7,
             font_size: 16.,
@@ -316,9 +312,6 @@ impl Composer {
         self.editable = editable;
         self.configuration_dirty = true;
         cx.notify();
-    }
-    pub fn set_picker_navigation(&mut self, enabled: bool) {
-        self.picker_navigation = enabled;
     }
     pub fn text(&self) -> &str {
         &self.content
@@ -583,16 +576,11 @@ impl Render for Composer {
                 }),
             )
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                let key = event.keystroke.key.as_str();
-                if key == "escape" && !this.composing {
+                if event.keystroke.key == "escape" && !this.composing {
                     cx.emit(Canceled);
-                } else if this.picker_navigation && matches!(key, "up" | "down") {
-                    cx.emit(Navigate(if key == "up" { -1 } else { 1 }));
-                } else {
-                    return;
+                    window.prevent_default();
+                    cx.stop_propagation();
                 }
-                window.prevent_default();
-                cx.stop_propagation();
             }))
             .child(child)
     }

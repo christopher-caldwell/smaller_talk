@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT m.id AS \"id!\", m.role AS \"role!\", m.created_at AS \"created_at!\",\n    COALESCE(f.text, m.body) AS \"text!: String\",\n    f.message_id IS NOT NULL AS \"final_answer!: bool\",\n    (SELECT t.status FROM turns t\n     WHERE m.role = 'user' AND t.chat_id = m.chat_id\n       AND (t.user_message_id = m.id\n         OR EXISTS (SELECT 1 FROM turn_inputs i WHERE i.turn_id = t.id AND i.message_id = m.id))\n     ORDER BY t.rowid DESC LIMIT 1) AS \"turn_status?: String\"\nFROM messages m LEFT JOIN final_answers f ON f.message_id = m.id\nWHERE m.chat_id = ?1 AND (m.created_at, m.id) >= (?2, ?3)\nORDER BY m.created_at, m.id\nLIMIT ?4\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "role!",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 2,
+        "type_info": "Integer"
+      },
+      {
+        "name": "text!: String",
+        "ordinal": 3,
+        "type_info": "Null"
+      },
+      {
+        "name": "final_answer!: bool",
+        "ordinal": 4,
+        "type_info": "Null"
+      },
+      {
+        "name": "turn_status?: String",
+        "ordinal": 5,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      null,
+      false
+    ]
+  },
+  "hash": "a9b4246d9323150a25a6b55083dae46add37e49b41d27f88618e2e522ec76037"
+}

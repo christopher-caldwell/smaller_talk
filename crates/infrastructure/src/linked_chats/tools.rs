@@ -16,10 +16,14 @@
 //! both providers without any, so none are added for them.
 use serde_json::{Value, json};
 use smaller_talk_application::{
-    DiagnosticEvent, LinkedChatError, LinkedChatService, NewScheduleInput, ScheduleChanges,
-    ScheduleListing, ScheduleToolAccess, ScheduleToolService, StartLinkedChatInput,
+    DiagnosticEvent, LinkedChatError, LinkedChatHistory, LinkedChatService, NewScheduleInput,
+    ScheduleChanges, ScheduleListing, ScheduleToolAccess, ScheduleToolService,
+    StartLinkedChatInput,
 };
-use smaller_talk_domain::{Cadence, Provider, READ_ANSWER_BYTES, Schedule, WEEKDAY_NAMES};
+use smaller_talk_domain::{
+    Cadence, HISTORY_PAGE_BYTES, HISTORY_PAGE_MESSAGES, MessageRole, Provider, READ_ANSWER_BYTES,
+    Schedule, WEEKDAY_NAMES,
+};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -37,7 +41,7 @@ fn always_load() -> Value {
 }
 
 /// What the agent is told about `start_chat` in `initialize`, while it is offered.
-const START_CHAT_INSTRUCTIONS: &str = "Smaller Talk, the app this chat runs in, can start linked chats: separate chats in its sidebar, each with its own agent, on any model the user has, that the user can open and steer. When the user asks for a linked chat or linked task, a separate chat, or to hand work to another chat or model in a chat of its own, call start_chat (load it through tool search if it is deferred). A built-in subagent is not a linked chat: it runs inside this turn and the user cannot open it. start_chat returns at once; end your turn after it, and you are woken when that chat finishes a turn. For an existing chat identified by UUID or exact title, use ask_chat to send a question or read_linked_chat to read its latest answer. Both work with unlinked chats after user approval.";
+const START_CHAT_INSTRUCTIONS: &str = "Smaller Talk, the app this chat runs in, can start linked chats: separate chats in its sidebar, each with its own agent, on any model the user has, that the user can open and steer. When the user asks for a linked chat or linked task, a separate chat, or to hand work to another chat or model in a chat of its own, call start_chat (load it through tool search if it is deferred). A built-in subagent is not a linked chat: it runs inside this turn and the user cannot open it. start_chat returns at once; end your turn after it, and you are woken when that chat finishes a turn. For an existing chat identified by UUID or exact title, use ask_chat to send a question, read_linked_chat to read its latest answer, or read_chat_history to read its earlier messages, the user's included, page by page. All work with unlinked chats after user approval.";
 
 /// The instructions for this caller: only while `start_chat` is offered to it.
 async fn instructions_for(services: &Services, caller: Uuid) -> Option<&'static str> {
@@ -49,12 +53,13 @@ async fn instructions_for(services: &Services, caller: Uuid) -> Option<&'static 
 }
 
 /// The names of the tools this server offers, for diagnostics: only these are ever recorded.
-const LINK_TOOLS: [&str; 5] = [
+const LINK_TOOLS: [&str; 6] = [
     "ask_chat",
     "start_chat",
     "send_message",
     "list_linked_chats",
     "read_linked_chat",
+    "read_chat_history",
 ];
 
 const SCHEDULE_TOOLS: [&str; 6] = [
@@ -202,10 +207,24 @@ fn definitions(child: bool) -> Vec<Value> {
         }),
         json!({
             "name": "read_linked_chat",
-            "description": format!("Read another chat's latest answer by UUID or exact title. Unlinked chats require user approval for each read. Returns the answer up to {} KiB. Use it after a note says the chat finished a turn: the note quotes only the start.", READ_ANSWER_BYTES / 1024),
+            "description": format!("Read another chat's latest answer by UUID or exact title. Unlinked chats require user approval for each read. Returns the answer up to {} KiB. Use it after a note says the chat finished a turn: the note quotes only the start. For earlier or all messages, use read_chat_history.", READ_ANSWER_BYTES / 1024),
             "inputSchema": {
                 "type": "object",
                 "properties": { "chat_id": chat_id },
+                "required": ["chat_id"],
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "read_chat_history",
+            "description": format!("Read all messages of another chat (thread), the user's and its agent's, oldest first, by UUID or exact title. Returns one page as JSON, with at most {HISTORY_PAGE_MESSAGES} messages and {} KiB of text. While next_cursor is not null, call again with the same chat_id and that cursor to get the rest. A long message continues across pages: an entry with complete false is followed by the same message_id at a higher offset, so join their text. An assistant entry with final_answer false is transcript text, which may include commentary or be a partial reply; a user entry's turn_status says whether its turn completed, failed, was interrupted or is running. Unlinked chats require user approval for every page. If the user declines, do not ask again unless they tell you to. You cannot read your own chat.", HISTORY_PAGE_BYTES / 1024),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "chat_id": chat_id,
+                    "cursor": { "type": "string", "description": "next_cursor from the previous page of the same chat. Omit to start from the first message." }
+                },
                 "required": ["chat_id"],
                 "additionalProperties": false
             },
@@ -750,8 +769,54 @@ async fn run(
                 Some(text) => format!("{header} Its last answer:\n\n{text}"),
             })
         }
+        "read_chat_history" => {
+            let history = service
+                .read_history(
+                    caller,
+                    &required(arguments, "chat_id")?,
+                    string(arguments, "cursor")?.as_deref(),
+                )
+                .await
+                .map_err(failed)?;
+            Ok(history_page(history))
+        }
         other => Err(format!("Unknown tool {other:?}.")),
     }
+}
+
+/// A page as compact JSON, so no message text can pass for another message's role or start.
+fn history_page(history: LinkedChatHistory) -> String {
+    let messages: Vec<Value> = history
+        .entries
+        .into_iter()
+        .map(|entry| {
+            let message = entry.message;
+            let assistant = message.role == MessageRole::Assistant;
+            let mut value = json!({
+                "message_id": message.id,
+                "role": if assistant { "assistant" } else { "user" },
+                "created_at": message.created_at.to_rfc3339(),
+                "offset": entry.offset,
+                "complete": entry.complete,
+                "text": message.text,
+            });
+            if assistant {
+                value["final_answer"] = json!(message.final_answer);
+            }
+            if let Some(status) = message.turn_status {
+                value["turn_status"] = json!(status);
+            }
+            value
+        })
+        .collect();
+    json!({
+        "chat_id": history.id,
+        "title": history.title,
+        "state": history.state.label(),
+        "messages": messages,
+        "next_cursor": history.next_cursor,
+    })
+    .to_string()
 }
 
 #[cfg(test)]

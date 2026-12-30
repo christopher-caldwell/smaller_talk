@@ -3,6 +3,7 @@ use gpui::{
     HighlightStyle, IntoElement, MouseMoveEvent, MouseUpEvent, ScrollHandle, Styled,
     Transformation, Window, canvas, div, list, prelude::*, px, rgb,
 };
+use smaller_talk_application::readable_reply;
 use smaller_talk_domain::{
     ChatDelegations, ChatPlan, Delegation, DelegationStatus, Message, MessageOrigin, MessageRole,
     OriginKind, StepStatus,
@@ -348,7 +349,9 @@ impl ChatsView {
                     .runs()
                     .iter()
                     .find(|run| report_id(run.anchor, &run.id) == message)?;
-                run.report.clone()
+                run.report
+                    .as_deref()
+                    .map(|report| readable_reply(report).into_owned())
             })?
         };
         Some(
@@ -1100,7 +1103,12 @@ impl ChatsView {
                         }))
                 });
             let mut entry = div().w_full().flex().flex_col().gap_1().child(header);
-            if expanded && let Some(report) = run.report.clone() {
+            if expanded
+                && let Some(report) = run
+                    .report
+                    .as_deref()
+                    .map(|report| readable_reply(report).into_owned())
+            {
                 // Rendered like the reply above it, as the report is usually markdown too.
                 let view =
                     self.render_markdown(chat, report_id(anchor, &run.id), &report, window, cx);

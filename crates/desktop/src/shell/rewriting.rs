@@ -1,4 +1,5 @@
 use super::*;
+use smaller_talk_application::readable_reply;
 
 pub(super) type DisplayData = (Vec<FinalAnswer>, Vec<ResponseVariant>, Vec<Uuid>);
 
@@ -141,9 +142,10 @@ impl ChatsView {
             && let Some(source) = self.rewriting.sources.get(&message.id)
             && let Some(prefix) = message.body.strip_suffix(source)
         {
-            return (format!("{prefix}{}", variant.text), None);
+            let shown = format!("{prefix}{}", variant.text);
+            return (readable_reply(&shown).into_owned(), None);
         }
-        (message.body.clone(), None)
+        (readable_reply(&message.body).into_owned(), None)
     }
     pub(super) fn maybe_shorten_latest(&mut self, chat: Uuid, cx: &mut Context<Self>) {
         if !self.app_settings.automatic_shortening {

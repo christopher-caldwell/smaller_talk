@@ -195,7 +195,10 @@ impl ChatsView {
             let (body, original) = state.run_sources.entry(message).or_default();
             if *body != source.body {
                 body.clone_from(&source.body);
-                *original = candidates(message, &parse_markdown(body));
+                *original = candidates(
+                    message,
+                    &parse_markdown(&smaller_talk_application::readable_reply(body)),
+                );
             }
             displayed = displayed_candidates(original, &displayed);
         }

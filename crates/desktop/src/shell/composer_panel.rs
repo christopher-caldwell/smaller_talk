@@ -805,7 +805,10 @@ impl ChatsView {
                 Some(label) => label,
                 None => crate::browser::split_comments(&entry.draft.text).0,
             };
-            let text = model_notes::display(text);
+            let text = match queue.origins.get(&entry.id) {
+                Some(&kind) => smaller_talk_application::queued_preview(kind, &entry.draft.text),
+                None => model_notes::display(text),
+            };
             let preview = if text.trim().is_empty() {
                 entry
                     .draft

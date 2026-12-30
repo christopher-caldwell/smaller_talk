@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use smaller_talk_application::{
     HistoryCursor, HistoryPage, MessagePreview, MonitorError, MonitorService, PREVIEW_CHARS,
-    RemoteControl,
+    RemoteControl, readable_reply,
 };
 use smaller_talk_domain::MessageRole;
 use std::{
@@ -293,7 +293,7 @@ pub(crate) fn saved_message_json(
 ) -> Value {
     let (role, html) = match role {
         MessageRole::User => ("user", markdown::render_sent(text)),
-        MessageRole::Assistant => ("assistant", markdown::render(text)),
+        MessageRole::Assistant => ("assistant", markdown::render(&readable_reply(text))),
     };
     let mut value = json!({"id": id, "role": role, "at": at, "more": more, "html": html});
     if role == "user" {
@@ -364,4 +364,24 @@ async fn message(
     let next = more.then(|| from.offset + PREVIEW_CHARS);
     let html = from.markdown.then(|| markdown::render_sent(&text));
     Ok(Json(json!({"text": text, "more": next, "html": html})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_reply_loses_browser_directives_and_a_sent_message_keeps_them() {
+        let raw = "::browser-complete{title=\"Opened the page\"}\n\nReady.";
+        let html = |role| saved_message_json(Uuid::nil(), role, 0, raw, None);
+        assert_eq!(html(MessageRole::Assistant)["html"], "<p>Ready.</p>\n");
+        let sent = html(MessageRole::User);
+        assert!(
+            sent["html"]
+                .as_str()
+                .unwrap()
+                .contains("::browser-complete")
+        );
+        assert_eq!(sent["text"], raw);
+    }
 }

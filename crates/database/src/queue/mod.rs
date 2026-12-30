@@ -22,6 +22,7 @@ impl QueueQueries for SqliteChatStore {
     }
 
     async fn queue(&self, chat: Uuid) -> Result<MessageQueue, PersistenceError> {
+        let origins = smaller_talk_application::LinkStore::origins_in_chat(self, chat).await?;
         let chat = chat.to_string();
         let rows = sqlx::query_file_as!(QueueRow, "src/queue/sql/list.sql", chat)
             .fetch_all(self.pool())
@@ -43,9 +44,15 @@ impl QueueQueries for SqliteChatStore {
                     error: r.error,
                 })
             })
-            .collect::<Result<_, PersistenceError>>()?;
+            .collect::<Result<Vec<_>, PersistenceError>>()?;
+        let origins = origins
+            .into_iter()
+            .filter(|origin| entries.iter().any(|e| e.id == origin.message_id))
+            .map(|origin| (origin.message_id, origin.kind))
+            .collect();
         Ok(MessageQueue {
             active_entry: None,
+            origins,
             entries,
             paused,
             steer_available: false,

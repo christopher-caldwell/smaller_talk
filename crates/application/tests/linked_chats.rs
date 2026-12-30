@@ -473,6 +473,13 @@ async fn notes_wait_together_while_the_parent_works() {
         .iter()
         .filter(|entry| entry.state == "pending");
     assert_eq!(waiting.count(), 1, "{queue:?}");
+    // The view can tell the waiting entry is a note without reading its text.
+    let note = queue.entries.iter().find(|e| e.state == "pending").unwrap();
+    assert_eq!(
+        queue.origins.get(&note.id),
+        Some(&smaller_talk_domain::OriginKind::Note)
+    );
+    assert!(note.draft.text.starts_with("[Linked chat \""), "{note:?}");
     run.answer("ok");
     let woken = s.next_run().await;
     assert_eq!(woken.chat(), parent);

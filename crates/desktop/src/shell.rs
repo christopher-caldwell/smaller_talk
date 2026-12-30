@@ -2251,7 +2251,7 @@ impl ChatsView {
         }
         self.settings_open = false;
         self.settings_focus = None;
-        if self.last_window_width < px(720.) {
+        if self.last_window_width < px(COMPACT_WINDOW_WIDTH) {
             self.session.sidebar_collapsed = true;
         }
 
@@ -3104,14 +3104,15 @@ impl Render for ChatsView {
         }
 
         let window_width = window.bounds().size.width;
-        if window_width < px(720.)
-            && (self.last_window_width == px(0.) || self.last_window_width >= px(720.))
+        if window_width < px(COMPACT_WINDOW_WIDTH)
+            && (self.last_window_width == px(0.)
+                || self.last_window_width >= px(COMPACT_WINDOW_WIDTH))
         {
             self.session.sidebar_collapsed = true;
             self.save_session();
         }
         self.last_window_width = window_width;
-        let compact = window_width < px(720.);
+        let compact = window_width < px(COMPACT_WINDOW_WIDTH);
         self.content_inset = px(if compact { 12. } else { 24. });
         self.sync_repository(window, cx);
         let sidebar = self.render_sidebar(cx);
@@ -3207,7 +3208,7 @@ impl Render for ChatsView {
         } else {
             None
         };
-        let review_overlay = window.viewport_size().width < px(1100.);
+        let review_overlay = window.viewport_size().width < px(REVIEW_OVERLAY_WIDTH);
         let (review_panel, review_overlay) = if review_overlay {
             (None, review)
         } else {

@@ -22,6 +22,10 @@ pub const BORDER: u32 = 0x414047;
 pub const SEND: u32 = 0xf4f3f7;
 pub const SIDEBAR_WIDTH: f32 = 248.;
 pub const SIDEBAR_RAIL_WIDTH: f32 = 48.;
+/// Narrower windows keep the sidebar as a rail and open it over the content.
+pub const COMPACT_WINDOW_WIDTH: f32 = 720.;
+/// Narrower windows open the Changes panel over the content instead of beside it.
+pub const REVIEW_OVERLAY_WIDTH: f32 = 1100.;
 
 pub fn compact_button(id: impl Into<ElementId>, label: impl Into<String>) -> Stateful<gpui::Div> {
     compact_button_with_hover(id, label, PANEL_HOVER)

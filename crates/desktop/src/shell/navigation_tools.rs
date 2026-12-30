@@ -57,7 +57,7 @@ impl ChatsView {
         self.management_search
             .update(cx, |e, cx| e.set_content(String::new(), window, cx));
         self.management_search.focus_handle(cx).focus(window, cx);
-        if window.viewport_size().width < px(720.) {
+        if window.viewport_size().width < px(COMPACT_WINDOW_WIDTH) {
             self.session.sidebar_collapsed = true;
             self.save_session();
         }

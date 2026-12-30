@@ -12,7 +12,10 @@ use crate::browser::{
     host::{HostEvent, PageState, WebHost},
 };
 
-const MIN_WIDTH: f32 = 320.;
+/// The narrowest the pane is dragged to while there is room for the chat as well.
+const MIN_WIDTH: f32 = 240.;
+/// Below this the toolbar puts Annotate on a row of its own, to keep the address readable.
+const TWO_ROW_TOOLBAR_WIDTH: f32 = 360.;
 /// Room the chat area keeps when the browser is resized.
 const MIN_CHAT_WIDTH: f32 = 360.;
 const THUMBNAIL: (usize, usize) = (160, 120);
@@ -26,8 +29,33 @@ struct DividerDrag {
 }
 
 impl DividerDrag {
-    fn width(self, x: f32, maximum: f32) -> f32 {
-        (self.displayed_width + (self.start_x - x)).clamp(MIN_WIDTH, maximum)
+    fn width(self, x: f32, limits: WidthLimits) -> f32 {
+        limits.clamp(self.displayed_width + (self.start_x - x))
+    }
+}
+
+/// How narrow and how wide the pane may be in the current window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WidthLimits {
+    min: f32,
+    max: f32,
+}
+
+impl WidthLimits {
+    /// `beside` is what the sidebar and the Changes panel take from the window. The chat
+    /// keeps `MIN_CHAT_WIDTH`; in a window too small for both, neither side gets less than
+    /// the other or than the pane's own minimum allows.
+    fn new(window: f32, beside: f32) -> Self {
+        let room = (window - beside - DIVIDER_WIDTH).max(0.);
+        let max = (room - MIN_CHAT_WIDTH).max(MIN_WIDTH.min((room / 2.).floor()));
+        Self {
+            min: MIN_WIDTH.min(max),
+            max,
+        }
+    }
+
+    fn clamp(self, width: f32) -> f32 {
+        width.clamp(self.min, self.max)
     }
 }
 
@@ -38,12 +66,41 @@ fn browser_divider_tracks_both_directions_without_a_grab_offset() {
             start_x: x,
             displayed_width: 800.,
         };
-        assert_eq!(drag.width(x, 900.), 800.);
-        assert_eq!(drag.width(x + 1., 900.), 799.);
-        assert_eq!(drag.width(x - 1., 900.), 801.);
-        assert_eq!(drag.width(x + 600., 900.), MIN_WIDTH);
-        assert_eq!(drag.width(x - 600., 900.), 900.);
-        assert_eq!(drag.width(x + 100., 900.), 700.);
+        let limits = WidthLimits {
+            min: MIN_WIDTH,
+            max: 900.,
+        };
+        assert_eq!(drag.width(x, limits), 800.);
+        assert_eq!(drag.width(x + 1., limits), 799.);
+        assert_eq!(drag.width(x - 1., limits), 801.);
+        assert_eq!(drag.width(x + 600., limits), MIN_WIDTH);
+        assert_eq!(drag.width(x - 600., limits), 900.);
+        assert_eq!(drag.width(x + 100., limits), 700.);
+    }
+}
+
+#[test]
+fn browser_width_leaves_the_chat_its_room_and_splits_what_is_too_small() {
+    let limits = |window, beside| {
+        let l = WidthLimits::new(window, beside);
+        (l.min, l.max)
+    };
+    // Room for both minima: the chat keeps 360.
+    assert_eq!(limits(1120., SIDEBAR_WIDTH), (240., 504.));
+    assert_eq!(limits(900., SIDEBAR_WIDTH), (240., 284.));
+    assert_eq!(limits(720., SIDEBAR_RAIL_WIDTH), (240., 304.));
+    // The narrowest window: half each.
+    assert_eq!(limits(480., SIDEBAR_RAIL_WIDTH), (212., 212.));
+    // With the Changes panel open as well.
+    assert_eq!(limits(1120., SIDEBAR_WIDTH + 420.), (222., 222.));
+    assert_eq!(limits(0., SIDEBAR_WIDTH), (0., 0.));
+    for window in (480..1600).step_by(7) {
+        for beside in [SIDEBAR_RAIL_WIDTH, SIDEBAR_WIDTH] {
+            let l = WidthLimits::new(window as f32, beside);
+            let room = window as f32 - beside - DIVIDER_WIDTH;
+            assert!(l.min <= l.max && l.max <= room);
+            assert!(room - l.max >= MIN_CHAT_WIDTH.min(l.max));
+        }
     }
 }
 
@@ -621,26 +678,30 @@ impl ChatsView {
         Some((before, host.focused()))
     }
 
-    /// The widest the pane may be while the chat keeps a usable width beside the sidebar.
     pub(super) fn benchmark_browser_divider(&self, window: &Window) -> (f32, bool) {
         let width = f32::from(window.viewport_size().width);
-        let displayed = self
-            .browser
-            .width
-            .clamp(MIN_WIDTH, self.browser_max_width(width));
+        let displayed = self.browser_width_limits(window).clamp(self.browser.width);
         (
             width - displayed - DIVIDER_WIDTH / 2.,
             self.browser.resize.is_some(),
         )
     }
 
-    fn browser_max_width(&self, window_width: f32) -> f32 {
-        let sidebar = if self.session.sidebar_collapsed {
+    fn browser_width_limits(&self, window: &Window) -> WidthLimits {
+        let width = f32::from(window.viewport_size().width);
+        // A compact window shows the rail even while the sidebar is open over the page.
+        let sidebar = if self.session.sidebar_collapsed || width < COMPACT_WINDOW_WIDTH {
             SIDEBAR_RAIL_WIDTH
         } else {
             SIDEBAR_WIDTH
         };
-        (window_width - MIN_CHAT_WIDTH - sidebar - DIVIDER_WIDTH).max(MIN_WIDTH)
+        // In a narrower window the Changes panel covers the page instead.
+        let changes = if self.repository.open && width >= REVIEW_OVERLAY_WIDTH {
+            repository::PANEL_WIDTH
+        } else {
+            0.
+        };
+        WidthLimits::new(width, sidebar + changes)
     }
 
     pub(super) fn render_browser(
@@ -649,12 +710,12 @@ impl ChatsView {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let host = self.browser.host.clone()?;
-        let window_width = f32::from(window.viewport_size().width);
         if self.browser.width <= 0. {
+            let window_width = f32::from(window.viewport_size().width);
             self.browser.width = (window_width * 0.42).max(MIN_WIDTH);
         }
-        let max = self.browser_max_width(window_width);
-        let width = self.browser.width.clamp(MIN_WIDTH, max);
+        let width = self.browser_width_limits(window).clamp(self.browser.width);
+        let two_rows = width < TWO_ROW_TOOLBAR_WIDTH;
         let page = self.browser.page.clone();
         let count = self
             .active()
@@ -666,6 +727,44 @@ impl ChatsView {
                 .flex_shrink_0()
                 .when(!enabled, |b| b.opacity(0.4))
         };
+        let annotate = panel_name.is_none().then(|| {
+            compact_button(
+                "browser-annotate",
+                if self.browser.annotating {
+                    format!("Annotating · {count}")
+                } else {
+                    "Annotate".into()
+                },
+            )
+            .flex_shrink_0()
+            .when(self.browser.annotating, |b| {
+                b.bg(rgb(ACCENT)).text_color(rgb(TEXT))
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.browser.annotating = !this.browser.annotating;
+                let next = this.next_annotation_number();
+                if let Some(host) = &this.browser.host {
+                    host.set_annotating(this.browser.annotating, next);
+                }
+                this.browser.pins_for = None;
+                cx.notify();
+            }))
+        });
+        let (annotate, annotate_row) = if two_rows {
+            (None, annotate)
+        } else {
+            (annotate, None)
+        };
+        let annotate_row = annotate_row.map(|button| {
+            row()
+                .h(px(34.))
+                .flex_shrink_0()
+                .px_2()
+                .justify_end()
+                .border_b_1()
+                .border_color(rgb(BORDER))
+                .child(button)
+        });
         let toolbar = row()
             .h(px(40.))
             .flex_shrink_0()
@@ -712,31 +811,7 @@ impl ChatsView {
                         d.children(self.browser.address.clone())
                     }),
             )
-            .when(panel_name.is_none(), |toolbar| {
-                toolbar.child(
-                    compact_button(
-                        "browser-annotate",
-                        if self.browser.annotating {
-                            format!("Annotating · {count}")
-                        } else {
-                            "Annotate".into()
-                        },
-                    )
-                    .flex_shrink_0()
-                    .when(self.browser.annotating, |b| {
-                        b.bg(rgb(ACCENT)).text_color(rgb(TEXT))
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.browser.annotating = !this.browser.annotating;
-                        let next = this.next_annotation_number();
-                        if let Some(host) = &this.browser.host {
-                            host.set_annotating(this.browser.annotating, next);
-                        }
-                        this.browser.pins_for = None;
-                        cx.notify();
-                    })),
-                )
-            })
+            .children(annotate)
             .child(
                 icon_button("browser-close", "close")
                     .aria_label(if panel_name.is_some() {
@@ -882,6 +957,7 @@ impl ChatsView {
                         .flex()
                         .flex_col()
                         .child(toolbar)
+                        .children(annotate_row)
                         .children(notice)
                         .child(placeholder),
                 )
@@ -911,10 +987,7 @@ impl ChatsView {
         let Some(drag) = self.browser.resize else {
             return;
         };
-        let width = drag.width(
-            x,
-            self.browser_max_width(f32::from(window.viewport_size().width)),
-        );
+        let width = drag.width(x, self.browser_width_limits(window));
         if self.browser.width != width {
             self.browser.width = width;
             cx.notify();

@@ -115,20 +115,14 @@ class ReleaseTests(unittest.TestCase):
                 self.r.tags("commit")
         self.run.assert_not_called()
 
-    def test_key_cleanup_even_on_failure(self):
-        def fake(*args, **kwargs):
-            if args[0] == "op":
-                self.assertEqual(kwargs["stdout"], subprocess.DEVNULL)
-                args[-1].write_bytes(b"fixture")
-            else:
-                self.assertTrue(args[-1].is_file())
-                raise subprocess.CalledProcessError(1, "minisign")
-
-        self.run.side_effect = fake
-        with patch.object(Path, "home", return_value=Path.cwd()):
-            with self.assertRaises(subprocess.CalledProcessError):
-                self.r.sign()
-        self.assertFalse(self.run.call_args.args[-1].exists())
+    def test_signing_delegates_to_op_handoff(self):
+        self.run.side_effect = subprocess.CalledProcessError(1, "op-handoff")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.r.sign()
+        self.run.assert_called_once_with(
+            "op-handoff", "with-file", "smaller-talk", "--",
+            "bash", "scripts/sign_release.sh", "1.2.3", "{file}",
+        )
 
     def setup_publish(self, state):
         self.output.side_effect = lambda *args: (

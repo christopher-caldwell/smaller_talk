@@ -4,7 +4,7 @@ Build and sign on an Apple Silicon Mac, then upload directly to [GitHub Releases
 
 ## Prepare the release PR
 
-1. Follow the [local build setup](development.md). Install Python 3.11 or newer, Minisign and the GitHub CLI. Authenticate with write access to this repository. For 1Password, install the `op` CLI and enable desktop app integration.
+1. Follow the [local build setup](development.md). Install Python 3.11 or newer, Minisign and the GitHub CLI. Authenticate with write access to this repository. For signing, put `op-handoff` on the release agent’s `PATH`. Follow `op-handoff guide setup macos` to import the `smaller-talk` alias from the release Mac’s private lookup and enroll the existing signing service account in Keychain.
 2. Set `[workspace.package].version` in `Cargo.toml`. Run `just deps` and `cargo metadata --format-version 1 > /dev/null` to refresh `Cargo.lock`. Commit both in the release PR.
 3. In a clean worktree, run `just release-prepare 0.9.5`, substituting the intended version. This runs lint, tests and packaging locally, checks the DMG, arm64 app, signature and version, and launches a copy with a temporary database. It runs the [offline memory benchmark](memory-benchmark.md#run-the-release-memory-check) on that copy and records the report location, Git tree and file hashes in `target/` without reading the signing key or publishing.
 4. Merge the reviewed PR and check out the exact merged commit in the same worktree. Keep the default Cargo target directory.
@@ -31,7 +31,7 @@ Run the following from the clean, merged checkout. This command publishes immedi
 just release 0.9.5
 ```
 
-Use the version from the merged PR, without a `v` prefix. The recipe checks upstream main and existing tags and releases. It repeats preparation if the tested tree or build hashes have changed. Allow 40 GB free for a fresh build. If `~/.config/smaller-talk/release.key` is absent, approve the **Smaller Talk release signing key** document request in 1Password. The CLI defaults to the personal account at `my.1password.com`. Set `OP_ACCOUNT` or `OP_VAULT` to select another account or a specific vault. The temporary key is removed after signing.
+Use the version from the merged PR, without a `v` prefix. The recipe checks upstream main and existing tags and releases. It repeats preparation if the tested tree or build hashes have changed. Allow 40 GB free for a fresh build. The recipe retrieves the existing signing Document through `op-handoff with-file smaller-talk`. The Keychain-backed service account works without a 1Password desktop approval. The key is available to the signer for that run and the temporary file is removed afterward.
 
 The recipe verifies both signatures, pushes the version tag, publishes all four files and checks the downloaded files, signed versions, latest release and updater discovery from the previous stable version. It never dispatches an Actions workflow.
 

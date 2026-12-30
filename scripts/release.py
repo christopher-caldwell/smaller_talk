@@ -153,17 +153,8 @@ class Release:
         self.record.write_text(json.dumps(record) + "\n")
 
     def sign(self):
-        key = Path.home() / ".config/smaller-talk/release.key"
-        with tempfile.TemporaryDirectory() as folder:
-            if not key.is_file():
-                print("Approve the Smaller Talk release signing key in 1Password.", flush=True)
-                key = Path(folder) / "release.key"
-                args = ["op", "document", "get", "Smaller Talk release signing key",
-                        "--account", os.getenv("OP_ACCOUNT", "my.1password.com")]
-                if os.getenv("OP_VAULT"):
-                    args.extend(["--vault", os.environ["OP_VAULT"]])
-                run(*args, "--out-file", key, stdout=subprocess.DEVNULL)
-            run("bash", "scripts/sign_release.sh", self.version, key)
+        run("op-handoff", "with-file", "smaller-talk", "--",
+            "bash", "scripts/sign_release.sh", self.version, "{file}")
 
     def verify(self, folder, public_key):
         image, image_sig, speech, speech_sig = (folder / p.name for p in self.assets)

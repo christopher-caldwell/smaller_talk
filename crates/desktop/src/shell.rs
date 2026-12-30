@@ -2406,8 +2406,10 @@ impl ChatsView {
             self.session.scroll_positions.insert(
                 id.to_string(),
                 (
+                    // Not the row count: replies can be stored after the last save, and an
+                    // old count would then read as a place the reader chose.
                     if state.follow {
-                        state.list.item_count()
+                        FOLLOW_LATEST
                     } else {
                         position.item_ix
                     },
@@ -3379,6 +3381,68 @@ fn long_histories_render_on_demand_and_keep_the_reader_in_place(cx: &mut gpui::T
         list.logical_scroll_top().offset_in_item,
         anchor.offset_in_item
     );
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn a_restart_follows_new_replies_unless_the_reader_had_scrolled_up(cx: &mut gpui::TestAppContext) {
+    let mut harness = run_blocks::tests::Harness::new();
+    let chat = harness.chat;
+    let (view, cx) = harness.open("First", cx);
+    let reply = |n: u128| Message {
+        id: Uuid::from_u128(n),
+        chat_id: chat,
+        role: MessageRole::Assistant,
+        body: format!("Reply {n}"),
+        created_at: chrono::Utc::now(),
+    };
+    // What a restarted app does: empty transcripts, the stored session, then the stored messages.
+    let restart = |count: u128, cx: &mut gpui::VisualTestContext| {
+        let (done, saved) = oneshot::channel();
+        view.update(cx, |v, _| {
+            assert!(v.persist.send(Persist::Barrier(done)).is_ok());
+        });
+        harness.runtime.block_on(saved).unwrap();
+        let session = harness
+            .runtime
+            .block_on(harness.services.workspace.session())
+            .unwrap();
+        view.update(cx, |v, cx| {
+            v.session = session;
+            let state = v.states.get_mut(&chat).unwrap();
+            state.messages.clear();
+            state.list.reset(0);
+            state.follow = true;
+            state.loaded = false;
+            let loaded = LoadedChat {
+                messages: (1..=count).map(reply).collect(),
+                ..Default::default()
+            };
+            v.apply_event(UiEvent::Loaded(chat, Ok(Box::new(loaded))), cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            let state = &v.states[&chat];
+            (state.follow, state.list.logical_scroll_top().item_ix)
+        })
+    };
+
+    // Saved while following; more replies are stored and the app ends without saving again.
+    view.update(cx, |v, _| v.save_session());
+    assert_eq!(restart(30, cx), (true, 30));
+
+    // A reader who scrolled up keeps their place, however many replies follow.
+    view.update(cx, |v, _| {
+        let state = v.states.get_mut(&chat).unwrap();
+        state.follow = false;
+        state.list.scroll_to(ListOffset {
+            item_ix: 5,
+            offset_in_item: px(0.),
+        });
+        v.save_session();
+    });
+    assert_eq!(restart(31, cx), (false, 5));
 }
 
 #[gpui::test]

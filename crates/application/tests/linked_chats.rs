@@ -116,6 +116,7 @@ async fn tools_are_offered_only_while_the_setting_is_on() {
             "send_message",
             "list_linked_chats",
             "read_linked_chat",
+            "read_chat_history",
             "ask_chat"
         ]
     );
@@ -123,6 +124,7 @@ async fn tools_are_offered_only_while_the_setting_is_on() {
         .await
         .expect("a parent is told about start_chat");
     assert!(told.contains("call start_chat"), "{told}");
+    assert!(told.contains("read_chat_history"), "{told}");
     // Turning it off later refuses calls from turns that were offered the tools, and stops
     // the instructions.
     on.db
@@ -1152,4 +1154,231 @@ async fn a_delayed_turn_lookup_includes_steering_and_stops_before_the_next_turn(
         s.db.latest_answer(chat).await.unwrap().as_deref(),
         Some("private")
     );
+}
+
+/// Every page of a linked chat's history, and the entries of all of them in order.
+async fn history(run: &Run, chat: Uuid) -> (usize, Vec<Value>) {
+    let (mut pages, mut entries, mut cursor) = (0, Vec::new(), Value::Null);
+    loop {
+        let mut arguments = json!({"chat_id": chat});
+        if !cursor.is_null() {
+            arguments["cursor"] = cursor;
+        }
+        let (text, error) = call(run, "read_chat_history", arguments).await;
+        assert!(!error, "{text}");
+        let page: Value = serde_json::from_str(&text).unwrap();
+        pages += 1;
+        entries.extend(page["messages"].as_array().unwrap().clone());
+        cursor = page["next_cursor"].clone();
+        if cursor.is_null() {
+            return (pages, entries);
+        }
+    }
+}
+
+async fn save(db: &SqliteChatStore, chat: Uuid, id: u128, role: MessageRole, body: &str, at: i64) {
+    db.append_message(NewMessage {
+        id: Uuid::from_u128(id),
+        chat_id: chat,
+        role,
+        body: body.into(),
+        created_at: chrono::DateTime::from_timestamp_millis(at).unwrap(),
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn history_returns_every_message_in_order_with_partial_and_long_replies_whole() {
+    let mut s = setup(true).await;
+    let parent = s.chat().await;
+    let other = s.chat().await;
+    let run = s.turn(parent, "go").await;
+    let (text, _) = call(&run, "start_chat", json!({"brief":"brief","title":"Kid"})).await;
+    let child = id_in(&text);
+    run.answer("ok");
+    let long = format!(
+        "{}é🦀{}",
+        "x".repeat(HISTORY_PAGE_BYTES - 1),
+        "\n\"y".repeat(9000)
+    );
+    s.next_run().await.answer(&long);
+    let woken = s.next_run().await;
+    s.finished(&[child]).await;
+
+    // A turn that fails part way keeps its partial reply.
+    s.send(child, "again").await;
+    let failing = s.next_run().await;
+    let Run { events, finish, .. } = failing;
+    events
+        .send(ExecutionEvent::TextDelta("half a rep".into()))
+        .unwrap();
+    // The turn ends once the provider's event stream closes.
+    drop(events);
+    finish.send(Err("lost".into())).unwrap();
+    s.finished(&[child]).await;
+
+    // Tied timestamps across a page boundary order by id; a follow-up is still unanswered;
+    // another chat's messages never appear.
+    let later = chrono::Utc::now().timestamp_millis() + 60_000;
+    for n in (1..=60u128).rev() {
+        let role = if n % 2 == 0 {
+            MessageRole::Assistant
+        } else {
+            MessageRole::User
+        };
+        save(&s.db, child, n, role, &format!("tied {n}"), later).await;
+    }
+    save(
+        &s.db,
+        child,
+        100,
+        MessageRole::User,
+        "unanswered",
+        later + 1,
+    )
+    .await;
+    save(&s.db, other, 101, MessageRole::User, "elsewhere", later).await;
+    // The stored final answer is read, not the commentary saved with it.
+    save(
+        &s.db,
+        child,
+        102,
+        MessageRole::Assistant,
+        "working… done",
+        later + 2,
+    )
+    .await;
+    s.db.save_final_answer(&FinalAnswer {
+        message_id: Uuid::from_u128(102),
+        text: "done".into(),
+    })
+    .await
+    .unwrap();
+
+    let (pages, entries) = history(&woken, child).await;
+    assert!(pages > 3, "{pages}");
+    let mut messages: Vec<(String, String, String)> = Vec::new();
+    for entry in &entries {
+        let id = entry["message_id"].as_str().unwrap();
+        let text = entry["text"].as_str().unwrap();
+        match messages.last_mut() {
+            Some(last) if last.0 == id => {
+                assert_eq!(entry["offset"], last.2.len());
+                last.2.push_str(text);
+            }
+            _ => messages.push((
+                id.into(),
+                entry["role"].as_str().unwrap().into(),
+                text.into(),
+            )),
+        }
+    }
+    let saved = s.db.list_messages(child).await.unwrap();
+    assert_eq!(messages.len(), saved.len());
+    for (read, saved) in messages.iter().zip(&saved) {
+        assert_eq!(read.0, saved.id.to_string());
+        let role = match saved.role {
+            MessageRole::User => "user",
+            MessageRole::Assistant => "assistant",
+        };
+        assert_eq!(read.1, role);
+        let expected = if saved.id == Uuid::from_u128(102) {
+            "done"
+        } else {
+            &saved.body
+        };
+        assert_eq!(read.2, expected);
+    }
+    assert!(messages.iter().any(|m| m.2 == long));
+    let entry = |text: &str| entries.iter().find(|e| e["text"] == text).unwrap();
+    assert_eq!(entry("brief")["turn_status"], "completed");
+    assert_eq!(entry("again")["turn_status"], "failed");
+    assert_eq!(entry("half a rep")["final_answer"], false);
+    assert_eq!(entry("unanswered")["turn_status"], Value::Null);
+    assert_eq!(entry("done")["final_answer"], true);
+    // The latest-answer read is unchanged.
+    let (text, _) = call(&woken, "read_linked_chat", json!({"chat_id": child})).await;
+    assert!(text.ends_with("Its last answer:\n\ndone"), "{text}");
+
+    // A cursor serves only the chat and the text it was made for.
+    let (text, _) = call(&woken, "read_chat_history", json!({"chat_id": child})).await;
+    let page: Value = serde_json::from_str(&text).unwrap();
+    let cursor = page["next_cursor"].as_str().unwrap().to_owned();
+    let (text, _) = call(&woken, "start_chat", json!({"brief":"b","title":"Two"})).await;
+    let second = id_in(&text);
+    s.next_run().await.answer("two");
+    for (chat, cursor) in [
+        (second, json!(cursor)),
+        (child, json!("nonsense")),
+        (
+            child,
+            json!(cursor.replace(&child.simple().to_string(), &second.simple().to_string())),
+        ),
+        (child, json!(format!("{cursor}0"))),
+        (child, json!(7)),
+    ] {
+        let (text, error) = call(
+            &woken,
+            "read_chat_history",
+            json!({"chat_id": chat, "cursor": cursor}),
+        )
+        .await;
+        assert!(error && text.contains("cursor"), "{text}");
+        assert!(!text.contains("tied"), "{text}");
+    }
+    let (text, error) = call(&woken, "read_chat_history", json!({"chat_id": parent})).await;
+    assert!(error && text.contains("That is this chat"), "{text}");
+    woken.answer("ok");
+}
+
+#[tokio::test]
+async fn every_page_of_an_unlinked_history_needs_its_own_approval() {
+    let mut s = setup(true).await;
+    let a = s.named("Chat A").await;
+    let b = s.named("Chat B").await;
+    for n in 1..=(HISTORY_PAGE_MESSAGES as u128 + 1) {
+        let body = format!("private {n}");
+        save(&s.db, a, n, MessageRole::User, &body, n as i64).await;
+    }
+    let run = s.turn(b, "go").await;
+    let (card, reading) = s
+        .request_card(&run, "read_chat_history", json!({"chat_id": "chat a"}))
+        .await;
+    assert_eq!(card.title, "Share another chat's message history?");
+    let InteractionKind::Approval(shown) = &card.kind else {
+        panic!("expected approval")
+    };
+    assert!(shown.fields[0].value.contains(&a.to_string()));
+    assert!(shown.fields[1].value.contains(&b.to_string()));
+    let explanation = shown.explanation.as_deref().unwrap();
+    assert!(explanation.contains("what you wrote"), "{explanation}");
+    s.respond(b, &card, true);
+    let (text, error) = reading.await.unwrap();
+    assert!(!error && text.contains("private 1"), "{text}");
+    let page: Value = serde_json::from_str(&text).unwrap();
+    let next = json!({"chat_id": a, "cursor": page["next_cursor"]});
+    let (card, reading) = s
+        .request_card(&run, "read_chat_history", next.clone())
+        .await;
+    s.respond(b, &card, false);
+    let (text, error) = reading.await.unwrap();
+    assert!(
+        error && text.contains("declined") && !text.contains("private"),
+        "{text}"
+    );
+    let (card, reading) = s.request_card(&run, "read_chat_history", next).await;
+    s.respond(b, &card, true);
+    let (text, error) = reading.await.unwrap();
+    assert!(!error && text.contains("private 51"), "{text}");
+    assert_eq!(s.db.link_of_child(a).await.unwrap(), None);
+    // Archived while the card was open: nothing is shared.
+    let (card, reading) = s
+        .request_card(&run, "read_chat_history", json!({"chat_id": a}))
+        .await;
+    s.queue.set_archived(a, true).await.unwrap();
+    s.respond(b, &card, true);
+    let (text, error) = reading.await.unwrap();
+    assert!(error && !text.contains("private"), "{text}");
+    run.answer("ok");
 }

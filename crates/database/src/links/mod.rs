@@ -27,6 +27,36 @@ impl TryFrom<LinkRow> for ChatLink {
     }
 }
 
+struct HistoryRow {
+    id: String,
+    role: String,
+    created_at: i64,
+    text: String,
+    final_answer: bool,
+    turn_status: Option<String>,
+}
+
+impl TryFrom<HistoryRow> for HistoryMessage {
+    type Error = PersistenceError;
+    fn try_from(row: HistoryRow) -> Result<Self, Self::Error> {
+        let invalid =
+            |what: &str| PersistenceError::new(std::io::Error::other(format!("invalid {what}")));
+        Ok(HistoryMessage {
+            id: Uuid::parse_str(&row.id).map_err(PersistenceError::new)?,
+            role: match row.role.as_str() {
+                "user" => MessageRole::User,
+                "assistant" => MessageRole::Assistant,
+                _ => return Err(invalid("message role")),
+            },
+            created_at: DateTime::<Utc>::from_timestamp_millis(row.created_at)
+                .ok_or_else(|| invalid("message timestamp"))?,
+            text: row.text,
+            final_answer: row.final_answer,
+            turn_status: row.turn_status,
+        })
+    }
+}
+
 struct OriginRow {
     message_id: String,
     chat_id: String,
@@ -42,6 +72,32 @@ impl LinkStore for SqliteChatStore {
             .fetch_optional(self.pool())
             .await
             .map_err(PersistenceError::new)
+    }
+    async fn history_from(
+        &self,
+        chat: Uuid,
+        from: Option<(DateTime<Utc>, Uuid)>,
+        limit: usize,
+    ) -> Result<Vec<HistoryMessage>, PersistenceError> {
+        let chat = chat.to_string();
+        let (created_at, id) = from.map_or((i64::MIN, String::new()), |(at, id)| {
+            (at.timestamp_millis(), id.to_string())
+        });
+        let limit = i64::try_from(limit).map_err(PersistenceError::new)?;
+        sqlx::query_file_as!(
+            HistoryRow,
+            "src/links/sql/history_from.sql",
+            chat,
+            created_at,
+            id,
+            limit
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(PersistenceError::new)?
+        .into_iter()
+        .map(HistoryMessage::try_from)
+        .collect()
     }
     async fn turn_answer(
         &self,

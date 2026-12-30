@@ -277,6 +277,7 @@ mod tests {
             "send_message",
             "list_linked_chats",
             "read_linked_chat",
+            "read_chat_history",
             "ask_chat",
         ] {
             assert!(auto_approves(tool, &settings));

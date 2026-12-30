@@ -1556,6 +1556,8 @@ for line in sys.stdin:
   a=read();assert a=={'id':'user','result':{'action':decision}},a
   approval('read',ours,'list_linked_chats',{})
   a=read();assert a=={'id':'read','result':{'action':'accept'}},a
+  approval('history',ours,'read_chat_history',{'chat_id':'x'})
+  a=read();assert a=={'id':'history','result':{'action':'accept'}},a
   approval('start',ours,'start_chat',{'brief':'Write a haiku','title':'Haiku'})
   a=read();assert a['result']=={'action':decision},a
   send({'method':'item/agentMessage/delta','params':{'threadId':'thread','delta':'Done'}})
@@ -2066,6 +2068,8 @@ for line in sys.stdin:
   send({'type':'system','subtype':'init','session_id':'native-claude'})
   send({'type':'control_request','request_id':'read','request':{'subtype':'can_use_tool','tool_name':'mcp__'+ours+'__read_linked_chat','input':{'chat_id':'x'}}})
   a=read();assert a['response']['request_id']=='read' and a['response']['response']=={'behavior':'allow','updatedInput':{'chat_id':'x'}},a
+  send({'type':'control_request','request_id':'history','request':{'subtype':'can_use_tool','tool_name':'mcp__'+ours+'__read_chat_history','input':{'chat_id':'x'}}})
+  a=read();assert a['response']['request_id']=='history' and a['response']['response']['behavior']=='allow',a
   send({'type':'control_request','request_id':'start','request':{'subtype':'can_use_tool','tool_name':'mcp__'+ours+'__start_chat','input':{'brief':'b','title':'t'}}})
   a=read();assert a['response']['response']['behavior']=='allow',a
   send({'type':'assistant','message':{'id':'answer','content':[{'type':'text','text':'Started'}]}})

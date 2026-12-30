@@ -1,4 +1,5 @@
 //! Linked chats: a chat whose agent started another chat, and the notes between them.
+use crate::MessageRole;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
@@ -12,6 +13,23 @@ pub const MAX_UNARCHIVED_CHILDREN: usize = 20;
 pub const NOTE_EXCERPT_CHARS: usize = 400;
 /// Bytes of a child's answer that `read_linked_chat` returns.
 pub const READ_ANSWER_BYTES: usize = 16 * 1024;
+/// Bytes of message text, as encoded in JSON, in one page of `read_chat_history`.
+pub const HISTORY_PAGE_BYTES: usize = 16 * 1024;
+/// Messages in one page of `read_chat_history`.
+pub const HISTORY_PAGE_MESSAGES: usize = 50;
+
+/// One saved message as another chat's agent reads it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HistoryMessage {
+    pub id: Uuid,
+    pub role: MessageRole,
+    pub created_at: DateTime<Utc>,
+    /// The stored final answer where there is one, otherwise the transcript body.
+    pub text: String,
+    pub final_answer: bool,
+    /// For a user message, how the latest turn that took it ended, or that it is running.
+    pub turn_status: Option<String>,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ChatLink {

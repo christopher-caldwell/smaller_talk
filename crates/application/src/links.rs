@@ -4,11 +4,14 @@
 //! Every rule is enforced here, in the tool handlers. A provider may skip its approval prompt
 //! (Auto and Full access), so unlinked access requires the app’s own approval.
 mod ask;
+mod history;
 mod watch;
+
+pub use history::{HistoryEntry, LinkedChatHistory};
 
 use crate::*;
 use async_trait::async_trait;
-use chrono::{SubsecRound, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -34,6 +37,14 @@ pub trait LinkedChatEndpoints: Send + Sync {
 pub trait LinkStore: Send + Sync {
     /// Original answer text, falling back to the reply body when no final answer was saved.
     async fn latest_answer(&self, chat: Uuid) -> Result<Option<String>, PersistenceError>;
+    /// Up to `limit` messages of the chat in `(created_at, id)` order, starting with the one at
+    /// `from`, or with the first message.
+    async fn history_from(
+        &self,
+        chat: Uuid,
+        from: Option<(DateTime<Utc>, Uuid)>,
+        limit: usize,
+    ) -> Result<Vec<HistoryMessage>, PersistenceError>;
     /// Last reply in this turn, excluding any later turns already saved.
     async fn turn_answer(
         &self,
@@ -135,6 +146,14 @@ pub enum LinkedChatEvent {
         preferences: ChatPreferences,
         parent: Uuid,
     },
+}
+
+/// The wording of one request to read a chat that is not linked to the caller.
+struct Share {
+    title: &'static str,
+    source_label: &'static str,
+    explanation: &'static str,
+    declined: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -656,6 +675,52 @@ impl LinkedChatService {
         })
     }
 
+    /// The chat `caller` may now read once: a linked one, or one the user approves sharing.
+    async fn readable_chat(
+        &self,
+        caller: Uuid,
+        target: Uuid,
+        share: Share,
+    ) -> Result<Chat, LinkedChatError> {
+        if self.relation(caller, target).await?.is_some() {
+            return self
+                .ports
+                .chats
+                .find_chat(target)
+                .await?
+                .ok_or_else(|| refused("That chat no longer exists."));
+        }
+        let reader = self.active_target(caller).await?;
+        let source = self.active_target(target).await?;
+        let card = ApprovalPresentation {
+            action: ApprovalAction::Tool,
+            fields: [(share.source_label, source), ("With", reader)]
+                .into_iter()
+                .map(|(label, chat)| ApprovalField {
+                    label: label.into(),
+                    value: format!("{} ({})", chat.title, chat.id),
+                    monospace: false,
+                })
+                .collect(),
+            explanation: Some(share.explanation.into()),
+            raw_arguments: serde_json::json!({"from": target, "to": caller}).to_string(),
+            allow_label: "Share once".into(),
+            linked_chat: None,
+        };
+        if !self
+            .ports
+            .approvals
+            .ask(caller, share.title, card)
+            .await
+            .map_err(|error| refused(error.to_string()))?
+        {
+            return Err(refused(share.declined));
+        }
+        self.require_enabled().await?;
+        self.active_target(caller).await?;
+        self.active_target(target).await
+    }
+
     pub async fn read(
         &self,
         caller: Uuid,
@@ -663,43 +728,13 @@ impl LinkedChatService {
     ) -> Result<LinkedChatAnswer, LinkedChatError> {
         self.require_enabled().await?;
         let target = self.target_id(caller, target).await?;
-        let chat = if self.relation(caller, target).await?.is_some() {
-            self.ports
-                .chats
-                .find_chat(target)
-                .await?
-                .ok_or_else(|| refused("That chat no longer exists."))?
-        } else {
-            let reader = self.active_target(caller).await?;
-            let source = self.active_target(target).await?;
-            let card = ApprovalPresentation {
-                action: ApprovalAction::Tool,
-                fields: [("Share the latest answer from", source), ("With", reader)]
-                    .into_iter()
-                    .map(|(label, chat)| ApprovalField {
-                        label: label.into(),
-                        value: format!("{} ({})", chat.title, chat.id),
-                        monospace: false,
-                    })
-                    .collect(),
-                explanation: Some("This allows one read and does not link the chats.".into()),
-                raw_arguments: serde_json::json!({"from": target, "to": caller}).to_string(),
-                allow_label: "Share once".into(),
-                linked_chat: None,
-            };
-            if !self
-                .ports
-                .approvals
-                .ask(caller, "Share another chat's latest answer?", card)
-                .await
-                .map_err(|error| refused(error.to_string()))?
-            {
-                return Err(refused("The user declined to share the answer."));
-            }
-            self.require_enabled().await?;
-            self.active_target(caller).await?;
-            self.active_target(target).await?
+        let share = Share {
+            title: "Share another chat's latest answer?",
+            source_label: "Share the latest answer from",
+            explanation: "This allows one read and does not link the chats.",
+            declined: "The user declined to share the answer.",
         };
+        let chat = self.readable_chat(caller, target, share).await?;
         let text = self.ports.store.latest_answer(target).await?;
         let (text, truncated) = match &text {
             Some(text) => {

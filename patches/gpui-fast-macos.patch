@@ -252,7 +252,8 @@
  
 --- a/src/window.rs
 +++ b/src/window.rs
-@@ -230,2 +230,10 @@
+@@ -229,4 +229,12 @@
+                 sel!(setFrameSize:),
                  set_frame_size as extern "C" fn(&Object, Sel, NSSize),
 +            );
 +            decl.add_method(
@@ -263,16 +264,22 @@
 +                sel!(viewDidEndLiveResize),
 +                view_did_end_live_resize as extern "C" fn(&Object, Sel),
              );
-@@ -672,2 +680,4 @@
+             decl.add_method(
+@@ -671,4 +679,6 @@
+     cursor_visible: Arc<AtomicBool>,
      frame_source: Option<WindowFrameSource>,
 +    // Only set between AppKit's live-resize notifications.
 +    resize_draw_after: Option<std::time::Instant>,
      pub(crate) renderer: renderer::Renderer,
-@@ -1110,2 +1120,3 @@
+     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+@@ -1109,4 +1119,5 @@
+                 cursor_visible,
                  frame_source: None,
 +                resize_draw_after: None,
                  renderer: renderer::new_renderer(
-@@ -2600,2 +2611,42 @@
+                     renderer_context,
+@@ -2599,4 +2610,44 @@
+ 
  extern "C" fn handle_key_equivalent(this: &Object, _: Sel, native_event: id) -> BOOL {
 +    // AppKit offers function keys to ancestor views before keyDown. Running
 +    // GPUI's input context here inserts control characters into a focused
@@ -315,7 +322,9 @@
 +        }
 +    }
      handle_key_event(this, native_event, true)
-@@ -3353,2 +3404,33 @@
+ }
+@@ -3352,8 +3403,52 @@
+ }
  
 +extern "C" fn view_will_start_live_resize(this: &Object, _: Sel) {
 +    unsafe {
@@ -333,41 +342,90 @@
 +    }
 +}
 +
-+// A drag that is still current should paint even if the last draw just
-+// finished. Both timestamps count seconds since system startup. AppKit may
-+// keep the original mouse-down event current during tracking, in which case
-+// use the draw deadline alone.
-+fn fresh_resize_drag() -> bool {
-+    unsafe {
-+        let event: id = msg_send![NSApplication::sharedApplication(nil), currentEvent];
-+        if event.is_null() || event.eventType() != NSEventType::NSLeftMouseDragged {
-+            return false;
++// AppKit can alternate synchronous layer requests and display-link ticks.
++// Both must leave time for queued geometry updates, including when AppKit
++// spends several milliseconds committing a transaction after we return.
++fn resize_draw_delay(cost: Duration) -> Duration {
++    cost.min(Duration::from_millis(10))
++}
++
++impl MacWindowState {
++    fn resize_draw_pending(&self) -> bool {
++        self.resize_draw_after
++            .is_some_and(|until| std::time::Instant::now() < until)
++    }
++
++    fn finish_resize_draw(&mut self, started: Option<std::time::Instant>) {
++        if let (Some(started), Some(until)) = (started, &mut self.resize_draw_after) {
++            let now = std::time::Instant::now();
++            *until = now + resize_draw_delay(now - started);
 +        }
-+        let uptime: f64 = msg_send![NSProcessInfo::processInfo(nil), systemUptime];
-+        (0.0..0.008).contains(&(uptime - event.timestamp()))
 +    }
 +}
 +
  extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
-@@ -3357,2 +3439,12 @@
+     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
+     let window_state = unsafe { get_window_state(this) };
      let mut lock = window_state.lock();
 +    // AppKit can synchronously request a full redraw for every queued drag
 +    // event. Leave the window dirty and the display link running while the
 +    // main thread catches up to the pointer. Geometry still updates per event.
-+    let started = lock.resize_draw_after.map(|_| std::time::Instant::now());
-+    if let (Some(now), Some(until)) = (started, lock.resize_draw_after)
-+        && now < until
-+        && !fresh_resize_drag()
-+    {
++    if lock.resize_draw_pending() {
 +        return;
 +    }
++    let started = lock.resize_draw_after.map(|_| std::time::Instant::now());
      if let Some(mut callback) = lock.request_frame_callback.take() {
-@@ -3371,2 +3463,8 @@
+         crate::fast::composition::set_presents_with_transaction(&mut lock, true);
+@@ -3370,4 +3465,5 @@
+         crate::fast::composition::set_presents_with_transaction(&mut lock, false);
          lock.start_display_link();
-+        if let (Some(started), Some(until)) = (started, &mut lock.resize_draw_after) {
-+            // Give queued events a fraction of the last draw time, capped at
-+            // 5 ms. This is a deadline, not a sleep or a fixed frame-rate cap.
-+            let now = std::time::Instant::now();
-+            *until = now + ((now - started) / 4).min(Duration::from_millis(5));
-+        }
++        lock.finish_resize_draw(started);
      }
+ }
+@@ -3378,4 +3474,8 @@
+     let mut lock = window_state.lock();
+ 
++    if lock.resize_draw_pending() {
++        return;
++    }
++    let started = lock.resize_draw_after.map(|_| std::time::Instant::now());
+     if let Some(mut callback) = lock.request_frame_callback.take() {
+         let (signal_at, signal_source) = lock
+@@ -3393,5 +3493,7 @@
+             ..Default::default()
+         });
+-        window_state.lock().request_frame_callback = Some(callback);
++        let mut lock = window_state.lock();
++        lock.request_frame_callback = Some(callback);
++        lock.finish_resize_draw(started);
+     }
+ }
+@@ -3995,4 +4097,28 @@
+ 
+     #[test]
++    fn queued_resize_steps_leave_time_for_input() {
++        // A wide window took ~9.5 ms to draw. A 3 ms AppKit turnaround
++        // exhausted the old quarter-draw deadline before the next callback.
++        let draw = Duration::from_micros(9500);
++        let turnaround = Duration::from_millis(3);
++        let mut now = Duration::ZERO;
++        let mut next_draw = Duration::ZERO;
++        let mut draws = 0;
++        for i in 0..128 {
++            now = now.max(Duration::from_secs_f64(i as f64 / 120.0));
++            if now >= next_draw {
++                now += draw;
++                next_draw = now + resize_draw_delay(draw);
++                draws += 1;
++            }
++            now += turnaround;
++        }
++        assert!(now < Duration::from_millis(1100));
++        assert!(draws >= 40);
++        assert_eq!(resize_draw_delay(Duration::ZERO), Duration::ZERO);
++        assert_eq!(resize_draw_delay(Duration::from_secs(1)), Duration::from_millis(10));
++    }
++
++    #[test]
+     fn display_id_for_screen_returns_none_for_null_screen() {
+         assert_eq!(display_id_for_screen(nil), None);

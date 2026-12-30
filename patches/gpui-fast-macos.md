@@ -30,11 +30,21 @@ size. If each draw takes longer than the interval between drag events,
 the window falls behind the pointer. During live resize, allow queued
 geometry changes to share a draw. Keep the display link running and
 GPUI dirty when skipping a synchronous request. There is no sleep.
-The deadline lasts one quarter of the previous draw time, up to 5 ms.
-An available left-drag event less than 8 ms old bypasses that deadline
-so a window keeping up can draw every step. AppKit can also keep the
-initial mouse-down event current, in which case only the deadline applies.
-Ending live resize clears the deadline and requests a final display.
+The synchronous layer callback and display link share one deadline.
+After a frame, allow as much time for geometry and event delivery as the
+draw took, capped at 10 ms. A fresh drag does not bypass the deadline.
+AppKit can spend several milliseconds between callbacks, enough to
+exhaust the previous quarter-draw allowance. Ending live resize clears
+the deadline and requests a final display.
+
+For a stress replay, use two chats and a loaded Model View panel. Start
+at 3520 × 1384 points. Send 128 left-edge steps at 120 Hz, shrinking by
+20 points per step to 2240 and expanding back to a distinct final width
+of 3517. Request a layer draw and flush the transaction per step. Yield
+to the event loop for at least 1.75 ms even when behind schedule. A tight
+loop that blocks display-link delivery can hide the backlog. Compare the
+last layout time against the original schedule, check the final pane
+bounds and repeat at 60 Hz. This measures layout, not pointer latency.
 
 To check, open two side-by-side chats, one with a long formatted answer,
 and open Model View beside them. Drag the left window edge quickly in

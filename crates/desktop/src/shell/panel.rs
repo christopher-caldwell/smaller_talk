@@ -1235,6 +1235,62 @@ mod tests {
     }
 
     #[gpui::test]
+    fn split_chats_use_the_current_width_on_the_first_resize_frame(cx: &mut TestAppContext) {
+        let installed = Installed::new("normal");
+        let mut harness = Harness::new();
+        let owner = harness.chat;
+        let other = another_chat(&harness);
+        let (view, cx) = open(&mut harness, &installed, cx);
+        toggle(&view, cx);
+        ready(&view, cx);
+        split_with(&view, cx, other);
+        view.update(cx, |v, cx| {
+            for chat_id in [owner, other] {
+                v.apply_conversation(
+                    ConversationEvent::AssistantDelta {
+                        chat_id,
+                        message_id: Uuid::new_v4(),
+                        delta: "A line of text that wraps as the window narrows. ".repeat(10),
+                    },
+                    cx,
+                );
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for width in [1400., 1110., 910., 1260.] {
+            cx.simulate_resize(gpui::size(px(width), px(800.)));
+            // The test platform can settle a simulated resize synchronously. Change
+            // the split inside the draw transaction to inspect its very first frame.
+            cx.update(|window, cx| {
+                view.update(cx, |v, _| {
+                    let panes::Layout::Split(split) = v.panes.root() else {
+                        panic!("missing split")
+                    };
+                    let (id, ratio) = (split.id, split.ratio);
+                    assert!(v.panes.resize(id, if ratio < 0.5 { 0.55 } else { 0.45 }));
+                });
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let v = view.read(cx);
+                assert_eq!(v.panel.session.as_ref().unwrap().chat, owner);
+                assert_eq!(v.active(), Some(other));
+                for chat in [owner, other] {
+                    let state = &v.states[&chat];
+                    let viewport = state.list.viewport_bounds().size.width;
+                    assert!(viewport > px(0.));
+                    assert_eq!(
+                        state.width,
+                        (viewport - v.content_inset * 2.).clamp(px(1.), px(800.))
+                    );
+                    assert!(state.follow);
+                }
+            });
+        }
+        toggle(&view, cx);
+    }
+
+    #[gpui::test]
     fn focusing_another_visible_pane_keeps_the_panel_and_its_owner(cx: &mut TestAppContext) {
         let installed = Installed::new("normal");
         let mut harness = Harness::new();

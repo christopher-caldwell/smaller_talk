@@ -15,8 +15,8 @@ use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use smaller_talk_application::{
-    CompactionOutcome, CompactionRequest, ExecutionError, ExecutionEvent, ExecutionRequest,
-    TextGenerationInput,
+    CompactionOutcome, CompactionRequest, DiagnosticEvent, ExecutionError, ExecutionEvent,
+    ExecutionRequest, TextGenerationInput,
 };
 use smaller_talk_domain::*;
 use std::{
@@ -82,6 +82,19 @@ fn values(option: &Value) -> impl Iterator<Item = (&str, &str)> {
         })
 }
 
+enum SelectionFailure {
+    Option(ExecutionError),
+    Session(ExecutionError),
+}
+
+impl From<SelectionFailure> for ExecutionError {
+    fn from(failure: SelectionFailure) -> Self {
+        match failure {
+            SelectionFailure::Option(error) | SelectionFailure::Session(error) => error,
+        }
+    }
+}
+
 /// Set an option to exactly the chosen value, and confirm that the CLI took it.
 async fn select(
     acp: &mut Acp,
@@ -89,25 +102,48 @@ async fn select(
     state: &mut Value,
     id: &str,
     value: &str,
-    what: &str,
-) -> Result<(), ExecutionError> {
-    let unavailable = || {
-        ExecutionError::new(format!(
-            "OpenCode does not offer {what} {value:?}. Choose another in the model picker or refresh models."
-        ))
+    phase: &'static str,
+) -> Result<(), SelectionFailure> {
+    let what = if id == "mode" { "agent" } else { id };
+    let failed = |reason: &'static str| {
+        DiagnosticEvent::new("opencode", "selection_failed")
+            .fact("phase", phase)
+            .fact("option", id)
+            .fact("requested", value)
+            .fact("reason", reason)
+            .record();
     };
     if !option(state, id).is_some_and(|o| values(o).any(|(v, _)| v == value)) {
-        return Err(unavailable());
+        failed("not_listed");
+        return Err(SelectionFailure::Option(ExecutionError::new(format!(
+            "OpenCode does not offer {what} {value:?}. Choose another in the model picker or refresh models."
+        ))));
     }
-    *state = acp
-        .call(
+    let mut frame = acp
+        .call_frame(
             "session/set_config_option",
             json!({"sessionId": session, "configId": id, "value": value}),
         )
-        .await?;
-    if option(state, id).is_none_or(|o| o["currentValue"] != value) {
-        return Err(unavailable());
+        .await
+        .map_err(|error| {
+            failed("session_failed");
+            SelectionFailure::Session(error)
+        })?;
+    if frame.get("error").is_some() {
+        failed("request_rejected");
+        return Err(SelectionFailure::Option(ExecutionError::new(format!(
+            "OpenCode rejected {what} {value:?}: {}",
+            acp::rpc_error(&frame)
+        ))));
     }
+    let next = frame["result"].take();
+    if option(&next, id).is_none_or(|o| o["currentValue"] != value) {
+        failed("selection_mismatch");
+        return Err(SelectionFailure::Option(ExecutionError::new(format!(
+            "OpenCode did not confirm {what} {value:?}. Refresh models and try again."
+        ))));
+    }
+    *state = next;
     Ok(())
 }
 
@@ -120,27 +156,32 @@ async fn apply_settings(
     // Selecting an agent can change the model, so do it before applying the user's choice.
     let supervised = settings.permission_mode() == PermissionMode::Supervised;
     if supervised {
-        select(acp, session, &mut state, "mode", config::AGENT, "agent").await?;
+        select(acp, session, &mut state, "mode", config::AGENT, "execution").await?;
     }
     let model = settings
         .model
         .as_deref()
         .ok_or_else(|| ExecutionError::new("Select an OpenCode model before continuing."))?;
-    select(acp, session, &mut state, "model", model, "model").await?;
+    select(acp, session, &mut state, "model", model, "execution").await?;
     // A resumed session keeps its last effort, so "no choice" is set explicitly.
     match &settings.effort {
-        Some(effort) => select(acp, session, &mut state, "effort", effort, "effort").await?,
+        Some(effort) => select(acp, session, &mut state, "effort", effort, "execution").await?,
         None if option(&state, "effort").is_some() => {
-            select(acp, session, &mut state, "effort", "default", "effort").await?;
+            select(acp, session, &mut state, "effort", "default", "execution").await?;
         }
         None => {}
     }
     if option(&state, "model").is_none_or(|o| o["currentValue"] != model)
         || (supervised && option(&state, "mode").is_none_or(|o| o["currentValue"] != config::AGENT))
     {
-        return Err(ExecutionError::new(
-            "OpenCode changed the selected model or agent. Refresh models and try again.",
-        ));
+        DiagnosticEvent::new("opencode", "selection_failed")
+            .fact("phase", "execution")
+            .fact("requested", model)
+            .fact("reason", "model_or_agent_changed")
+            .record();
+        return Err(ExecutionError::new(format!(
+            "OpenCode changed the selected model {model:?} or agent. Refresh models and try again."
+        )));
     }
     Ok(())
 }
@@ -388,7 +429,11 @@ impl OpenCodeCli {
             let mut models = Vec::new();
             for (id, label) in listed {
                 // Effort levels are reported only for the session's current model.
-                select(&mut acp, &session, &mut state, "model", &id, "model").await?;
+                match select(&mut acp, &session, &mut state, "model", &id, "discovery").await {
+                    Ok(()) => {}
+                    Err(SelectionFailure::Option(_)) => continue,
+                    Err(SelectionFailure::Session(error)) => return Err(error),
+                }
                 let efforts = option(&state, "effort")
                     .map(|o| {
                         values(o)
@@ -416,7 +461,7 @@ impl OpenCodeCli {
         let models = models?;
         if models.is_empty() {
             return Err(ExecutionError::new(
-                "OpenCode did not list any models. Set one up with the OpenCode CLI, then refresh.",
+                "OpenCode model discovery found no usable models. Check the OpenCode CLI, then refresh.",
             ));
         }
         Ok(ProviderCapabilities {

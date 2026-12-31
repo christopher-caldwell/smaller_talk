@@ -165,19 +165,29 @@ impl Acp {
 
     /// A setup request whose reply is waited for; notifications meanwhile are only observed.
     pub async fn call(&mut self, method: &str, params: Value) -> Result<Value, ExecutionError> {
+        let mut frame = self.call_frame(method, params).await?;
+        if frame.get("error").is_some() {
+            return Err(rpc_error(&frame));
+        }
+        Ok(frame["result"].take())
+    }
+
+    /// A rejected option still has a reply. A transport failure ends discovery.
+    pub(super) async fn call_frame(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, ExecutionError> {
         let id = self.send(method, params).await?;
         timeout(REPLY_LIMIT, async {
             loop {
-                let mut frame = self.next().await?;
+                let frame = self.next().await?;
                 if frame.get("method").is_some() {
                     if let Some(request) = frame.get("id") {
                         self.refuse(request).await?;
                     }
                 } else if frame["id"] == id {
-                    if frame.get("error").is_some() {
-                        return Err(rpc_error(&frame));
-                    }
-                    return Ok(frame["result"].take());
+                    return Ok(frame);
                 }
             }
         })

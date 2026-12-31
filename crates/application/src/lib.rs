@@ -1675,6 +1675,16 @@ fn validate_selection(
             .or_else(|| caps.models.first()),
     }
     .ok_or_else(|| {
+        if let (Provider::OpenCode, Some(id)) = (settings.provider, &settings.model) {
+            DiagnosticEvent::new("opencode", "selection_failed")
+                .fact("phase", "catalog_validation")
+                .fact("requested", id.as_str())
+                .fact("reason", "not_listed")
+                .record();
+            return ExecutionError::new(format!(
+                "The selected OpenCode model {id:?} is unavailable. Refresh models or choose another model."
+            ));
+        }
         ExecutionError::new("The selected model is unavailable. Choose a model from the picker.")
     })?;
     if let Some(effort) = &settings.effort

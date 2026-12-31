@@ -42,7 +42,10 @@ for line in sys.stdin:
         if discovery and scenario == 'rejected' and wanted == models[0]:
             print(json.dumps({'jsonrpc':'2.0', 'id':req['id'], 'error':{'code':-32602, 'message':'gone'}}), flush=True)
             continue
-        if (discovery and scenario == wanted) or (not discovery and scenario == 'execution'):
+        if discovery and scenario == 'transient' and wanted == models[1]:
+            scenario = 'healthy'
+            current = models[0]
+        elif (discovery and scenario == wanted) or (not discovery and scenario == 'execution'):
             current = next(m for m in models if m != wanted)
         else:
             current = wanted
@@ -72,6 +75,13 @@ async fn linked_follow_up_checks_the_saved_model_after_catalog_expiry() {
     let log = Arc::new(Log::default());
     assert!(install_diagnostic_log(log.clone()));
     for (scenario, phase, model, reason, succeeds) in [
+        (
+            "transient",
+            "discovery",
+            DEEPSEEK,
+            "selection_mismatch",
+            true,
+        ),
         (ICEMAN, "discovery", ICEMAN, "selection_mismatch", true),
         ("rejected", "discovery", ICEMAN, "request_rejected", true),
         (DEEPSEEK, "discovery", DEEPSEEK, "selection_mismatch", false),
@@ -182,10 +192,19 @@ async fn linked_follow_up_checks_the_saved_model_after_catalog_expiry() {
             assert!(!calls.contains("prompt"));
         }
         let failures = std::mem::take(&mut *log.0.lock().unwrap());
-        assert!(
-            failures.iter().any(|e| e.facts["phase"] == phase
-                && e.facts["requested"] == model
-                && e.facts["reason"] == reason),
+        let expected_failures = if scenario == ICEMAN || scenario == DEEPSEEK {
+            2
+        } else {
+            1
+        };
+        assert_eq!(
+            failures
+                .iter()
+                .filter(|e| e.facts["phase"] == phase
+                    && e.facts["requested"] == model
+                    && e.facts["reason"] == reason)
+                .count(),
+            expected_failures,
             "{failures:?}"
         );
         assert!(!format!("{failures:?}").contains("private follow-up"));

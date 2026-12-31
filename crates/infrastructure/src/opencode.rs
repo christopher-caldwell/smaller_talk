@@ -84,13 +84,16 @@ fn values(option: &Value) -> impl Iterator<Item = (&str, &str)> {
 
 enum SelectionFailure {
     Option(ExecutionError),
+    Mismatch(ExecutionError),
     Session(ExecutionError),
 }
 
 impl From<SelectionFailure> for ExecutionError {
     fn from(failure: SelectionFailure) -> Self {
         match failure {
-            SelectionFailure::Option(error) | SelectionFailure::Session(error) => error,
+            SelectionFailure::Option(error)
+            | SelectionFailure::Mismatch(error)
+            | SelectionFailure::Session(error) => error,
         }
     }
 }
@@ -139,7 +142,7 @@ async fn select(
     let next = frame["result"].take();
     if option(&next, id).is_none_or(|o| o["currentValue"] != value) {
         failed("selection_mismatch");
-        return Err(SelectionFailure::Option(ExecutionError::new(format!(
+        return Err(SelectionFailure::Mismatch(ExecutionError::new(format!(
             "OpenCode did not confirm {what} {value:?}. Refresh models and try again."
         ))));
     }
@@ -429,9 +432,18 @@ impl OpenCodeCli {
             let mut models = Vec::new();
             for (id, label) in listed {
                 // Effort levels are reported only for the session's current model.
-                match select(&mut acp, &session, &mut state, "model", &id, "discovery").await {
+                // OpenCode can briefly report the previous model. Retry only this probe,
+                // never a prompt, explicit rejection or failed transport.
+                let mut selection =
+                    select(&mut acp, &session, &mut state, "model", &id, "discovery").await;
+                if matches!(selection, Err(SelectionFailure::Mismatch(_))) {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    selection =
+                        select(&mut acp, &session, &mut state, "model", &id, "discovery").await;
+                }
+                match selection {
                     Ok(()) => {}
-                    Err(SelectionFailure::Option(_)) => continue,
+                    Err(SelectionFailure::Option(_) | SelectionFailure::Mismatch(_)) => continue,
                     Err(SelectionFailure::Session(error)) => return Err(error),
                 }
                 let efforts = option(&state, "effort")

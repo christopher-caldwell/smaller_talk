@@ -44,6 +44,10 @@ elif [[ "$tag" == v0.10.2 ]]; then
   notes="$notes
 
 This patch reduces lag when dragging the edge of a wide Mac window with split chats and an embedded panel such as Model View."
+elif [[ "$tag" == v0.10.3 ]]; then
+  notes="$notes
+
+OpenCode now retries a temporary model mismatch during refresh. If another model fails, queued follow-ups can still run on your chosen model. If OpenCode cannot confirm your selection, the message stays queued for retry."
 fi
 gh release create "$tag" --repo "$repo" --draft --verify-tag \
   --title "Smaller Talk $version" --generate-notes \

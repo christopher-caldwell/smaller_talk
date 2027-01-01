@@ -129,7 +129,8 @@ async fn streamed_and_snapshot_replies_become_complete_only_when_the_turn_succee
     assert_eq!(completed(&events), vec![snapshot.id]);
     // The event follows the save, so a reload agrees.
     let saved = s.store.completed_replies(s.chat).await.unwrap();
-    assert!(saved.contains(&streamed.id) && saved.contains(&snapshot.id));
+    assert!(saved[&streamed.id].is_some());
+    assert!(events.iter().any(|e| matches!(e, ConversationEvent::ReplyCompleted { completed_at_ms, .. } if Some(*completed_at_ms) == saved[&snapshot.id])));
 }
 
 #[tokio::test]
@@ -174,7 +175,7 @@ async fn steering_commits_an_earlier_segment_but_only_the_last_message_is_comple
         .unwrap();
     assert_eq!(completed(&events), vec![after.id]);
     let saved = s.store.completed_replies(s.chat).await.unwrap();
-    assert!(saved.contains(&after.id) && !saved.contains(&before.id));
+    assert!(saved.contains_key(&after.id) && !saved.contains_key(&before.id));
 }
 
 #[tokio::test]
@@ -204,6 +205,30 @@ async fn old_replies_are_known_only_through_a_saved_final_answer() {
         .await
         .unwrap();
     let saved = store.completed_replies(chat).await.unwrap();
-    assert_eq!(saved, vec![answered.id]);
-    assert!(!saved.contains(&legacy.id));
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[&answered.id], None);
+    assert!(!saved.contains_key(&legacy.id));
+}
+
+#[tokio::test]
+async fn usage_is_forwarded_for_the_executing_chat_and_provider() {
+    let mut s = setup().await;
+    let update = UsageUpdate::Context {
+        used: 25,
+        capacity: 100,
+    };
+    let events = run(
+        &mut s,
+        |tx| {
+            tx.send(ExecutionEvent::Usage(update.clone())).unwrap();
+            delta(tx, "Done");
+        },
+        false,
+    )
+    .await;
+    assert!(events.contains(&ConversationEvent::Usage {
+        chat_id: s.chat,
+        provider: Provider::Codex,
+        update,
+    }));
 }

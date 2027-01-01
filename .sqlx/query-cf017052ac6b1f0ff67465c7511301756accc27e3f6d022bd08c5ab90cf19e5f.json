@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT message_id AS \"message_id!: String\", MAX(completed_at_ms) AS \"completed_at_ms?: i64\"\nFROM (\n    SELECT completed_message_id AS message_id, completed_at_ms FROM turns\n    WHERE chat_id = ? AND completed_message_id IS NOT NULL\n    UNION ALL\n    SELECT f.message_id, NULL FROM final_answers f JOIN messages m ON m.id = f.message_id WHERE m.chat_id = ?\n) GROUP BY message_id\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "message_id!: String",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "completed_at_ms?: i64",
+        "ordinal": 1,
+        "type_info": "Null"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "cf017052ac6b1f0ff67465c7511301756accc27e3f6d022bd08c5ab90cf19e5f"
+}

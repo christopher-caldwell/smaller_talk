@@ -727,6 +727,19 @@ impl ChatsView {
                 },
             )
             .child(send);
+        let composer = composer.when_some(
+            self.usage
+                .summary(id, settings.provider, chrono::Utc::now().timestamp()),
+            |composer, summary| {
+                composer.child(
+                    div()
+                        .w_full()
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED))
+                        .child(summary),
+                )
+            },
+        );
         self.picker_control(Some(id), "skills-picker", composer.child(controls), cx)
             .w_full()
             .max_w(px(800.))

@@ -37,6 +37,14 @@ Refresh runs on folder/chat changes, window activation, turn completion, and exp
 
 Git runs with argument arrays and NUL-delimited status parsing and literal pathspecs, optional locks and filesystem monitors disabled, and external diff/text conversion disabled. The panel has no stage, revert, commit, push, branch, worktree, or PR-creation actions. It does not claim to identify changes made by an individual agent turn.
 
+## Reading a reply
+
+The desktop composer shows how much of the current chat’s context window is full when the provider reports both the token count and the window size. Codex and Claude can also report how much usage remains in each account window. For example, **5h · 60% left** means 60% of the five-hour allowance remains. OpenCode can report context through ACP. These readings come from the current app session and appear only when the provider supplies the data.
+
+A successful reply shows its local completion time beside **Shorten** or the other reply controls. Older replies without a recorded completion time stay undated.
+
+A Codex file citation with an absolute local path appears as a link with the file type and name. Select the link to check the full path, then choose **Quick Look** to preview supported files, **Open File**, or **Copy Path**. The app leaves code examples unchanged.
+
 ## Answer shortening
 
 **Settings → Response Display** offers **Automatically shorten long answers**, off by default. Shorten appears on newly completed, successful Chat answers with verifiable final-answer metadata. Legacy answers, plans, failed/interrupted output, questions, approvals, and tool details are excluded.

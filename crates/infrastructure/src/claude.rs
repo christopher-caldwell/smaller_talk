@@ -410,6 +410,7 @@ impl ClaudeAdapter {
             inputs.wrote(initial_id.as_str());
         }
         let _ = events.send(ExecutionEvent::Activity(Activity::Working));
+        let mut usage = crate::usage::ClaudeUsage::default();
         let mut streamed_ids = HashSet::new();
         let mut pending_steer: Option<SteerCommand> = None;
         let mut controls_open = true;
@@ -503,6 +504,7 @@ impl ClaudeAdapter {
             for change in plan::plan_changes(&value) {
                 let _ = events.send(ExecutionEvent::PlanChanged(change));
             }
+            usage.observe(&value, &events);
             inputs.observe(&value);
             for change in runs.observe(&value, delegation::delegation_changes(&value)) {
                 let _ = events.send(ExecutionEvent::DelegationChanged(change));

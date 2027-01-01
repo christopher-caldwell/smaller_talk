@@ -147,7 +147,7 @@ impl ChatsView {
             return false;
         };
         found.role == MessageRole::Assistant
-            && self.rewriting.completed.contains(&message)
+            && self.rewriting.completed.contains_key(&message)
             && !self.displayed_response(found).0.trim().is_empty()
     }
 

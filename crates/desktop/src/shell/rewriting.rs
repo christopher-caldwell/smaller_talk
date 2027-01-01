@@ -1,7 +1,11 @@
 use super::*;
 use smaller_talk_application::readable_reply;
 
-pub(super) type DisplayData = (Vec<FinalAnswer>, Vec<ResponseVariant>, Vec<Uuid>);
+pub(super) type DisplayData = (
+    Vec<FinalAnswer>,
+    Vec<ResponseVariant>,
+    HashMap<Uuid, Option<i64>>,
+);
 
 #[derive(Default)]
 struct Shortened {
@@ -13,7 +17,7 @@ struct Shortened {
 pub(super) struct RewriteUi {
     pub sources: HashMap<Uuid, String>,
     /// Assistant messages that ended a successful turn, the only replies Read aloud accepts.
-    pub completed: std::collections::HashSet<Uuid>,
+    pub completed: HashMap<Uuid, Option<i64>>,
     variants: HashMap<Uuid, Shortened>,
     pending: std::collections::HashSet<Uuid>,
     errors: HashMap<Uuid, String>,
@@ -258,8 +262,22 @@ impl ChatsView {
         message: Uuid,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let time = self
+            .rewriting
+            .completed
+            .get(&message)
+            .copied()
+            .flatten()
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map(|at| {
+                div().text_size(px(12.)).text_color(rgb(MUTED)).child(
+                    at.with_timezone(&chrono::Local)
+                        .format("%b %-d, %Y · %-I:%M %p")
+                        .to_string(),
+                )
+            });
         if self.chat_archived(chat) || !self.rewriting.sources.contains_key(&message) {
-            return div().into_any_element();
+            return div().children(time).into_any_element();
         }
         let pending = self.rewriting.pending.contains(&message);
         let variant = self.rewriting.variants.get(&message);
@@ -293,6 +311,7 @@ impl ChatsView {
                     }
                 })),
         );
+        controls = controls.children(time);
         if let Some(error) = self.rewriting.errors.get(&message) {
             controls = controls.child(
                 div()

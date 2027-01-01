@@ -131,6 +131,7 @@ async fn archive_rechecks_queue_and_running_turn_and_failed_write_does_not_archi
         status: "running".into(),
         error: None,
         completed_message_id: None,
+        completed_at_ms: None,
         instructions: Default::default(),
     };
     db.save_turn(&turn).await.unwrap();

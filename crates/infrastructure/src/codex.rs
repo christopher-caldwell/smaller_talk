@@ -520,6 +520,7 @@ impl CodexAdapter {
             for change in routed.changes {
                 let _ = events.send(ExecutionEvent::DelegationChanged(change));
             }
+            crate::usage::codex(&value, &events);
             if let Some(method) = value["method"].as_str()
                 && !method.ends_with("/delta")
             {

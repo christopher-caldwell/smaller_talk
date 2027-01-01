@@ -485,6 +485,7 @@ pub struct TurnRecord {
     pub error: Option<String>,
     /// The last assistant message of a successful turn; set only when the turn completes.
     pub completed_message_id: Option<Uuid>,
+    pub completed_at_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug)]

@@ -11,6 +11,7 @@ mod instructions;
 mod linked;
 mod logs;
 mod manage_extensions;
+mod usage;
 pub(crate) use manage_extensions::ExtensionAdmin;
 mod menus;
 mod mobile;
@@ -149,6 +150,7 @@ fn conversation_chat(event: &ConversationEvent) -> Uuid {
         | ConversationEvent::CatalogUpdated { chat_id, .. }
         | ConversationEvent::SteeringAvailable { chat_id, .. }
         | ConversationEvent::Permissions { chat_id, .. }
+        | ConversationEvent::Usage { chat_id, .. }
         | ConversationEvent::Activity { chat_id, .. }
         | ConversationEvent::FinalAnswer { chat_id, .. }
         | ConversationEvent::ReplyCompleted { chat_id, .. }
@@ -471,6 +473,7 @@ enum UiEvent {
 }
 
 pub struct ChatsView {
+    usage: usage::Usage,
     management: Option<ManagementView>,
     management_search: Entity<Composer>,
     management_query: String,
@@ -833,6 +836,7 @@ impl ChatsView {
             projects,
             states: HashMap::new(),
             offers: HashMap::new(),
+            usage: usage::Usage::default(),
             background: HashMap::new(),
             parents: HashMap::new(),
             origins: HashMap::new(),
@@ -1439,6 +1443,7 @@ impl ChatsView {
                         state.activity = None;
                         match result {
                             Ok(CompactionOutcome::Compacted) => {
+                                self.usage.clear_context(id);
                                 self.command_notices.insert(id, "Context compacted".into());
                             }
                             Ok(CompactionOutcome::NothingToCompact(reason)) => {
@@ -1452,6 +1457,7 @@ impl ChatsView {
                     self.queues.insert(id, queue);
                 }
                 QueueEvent::Started(id) => {
+                    self.usage.clear_context(id);
                     self.command_notices.remove(&id);
                     if let Some(state) = self.states.get_mut(&id) {
                         state.activity = Some(Activity::Starting);
@@ -1943,6 +1949,12 @@ impl ChatsView {
             turn.observe(&event);
         }
         match event {
+            ConversationEvent::Usage {
+                provider, update, ..
+            } => {
+                self.usage.apply(id, provider, update);
+                return;
+            }
             ConversationEvent::SkillsChanged { .. } => return self.skill_catalog_changed(id, cx),
             ConversationEvent::SteeringAvailable { .. } => return,
             ConversationEvent::CatalogUpdated {
@@ -1981,11 +1993,19 @@ impl ChatsView {
         let draft_changed = matches!(&event, ConversationEvent::UserMessage(_));
         let snapshot = matches!(&event, ConversationEvent::AssistantSnapshot { .. });
         let changed = match event {
-            ConversationEvent::SkillsChanged { .. }
+            ConversationEvent::Usage { .. }
+            | ConversationEvent::SkillsChanged { .. }
             | ConversationEvent::CatalogUpdated { .. }
             | ConversationEvent::SteeringAvailable { .. } => return,
-            ConversationEvent::ReplyCompleted { message_id, .. } => {
-                self.rewriting.completed.insert(message_id);
+            ConversationEvent::ReplyCompleted {
+                message_id,
+                completed_at_ms,
+                ..
+            } => {
+                self.rewriting
+                    .completed
+                    .insert(message_id, Some(completed_at_ms));
+                self.remeasure_message(id, message_id);
                 return;
             }
             ConversationEvent::FinalAnswer { answer, .. } => {
@@ -2661,6 +2681,9 @@ impl ChatsView {
                 && old.execution.permission_mode() != PermissionMode::ProviderDefault)
         {
             prefs.new_session = true;
+        }
+        if prefs.new_session || old.execution.model != prefs.execution.model {
+            self.usage.clear_context(id);
         }
         self.metadata.insert(id, prefs.clone());
         let new_chat = self.is_new_chat(id);

@@ -109,6 +109,7 @@ fn complete(view: &Entity<ChatsView>, chat: Uuid, message: Uuid, cx: &mut gpui::
     view.update(cx, |v, cx| {
         v.apply_conversation(
             ConversationEvent::ReplyCompleted {
+                completed_at_ms: 123,
                 chat_id: chat,
                 message_id: message,
             },

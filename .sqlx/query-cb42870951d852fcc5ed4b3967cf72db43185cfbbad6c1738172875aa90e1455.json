@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO turns (id, chat_id, user_message_id, settings, workspace, status, error, instructions, completed_message_id, completed_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status = excluded.status, error = excluded.error, completed_message_id = excluded.completed_message_id, completed_at_ms = excluded.completed_at_ms;\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 10
+    },
+    "nullable": []
+  },
+  "hash": "cb42870951d852fcc5ed4b3967cf72db43185cfbbad6c1738172875aa90e1455"
+}

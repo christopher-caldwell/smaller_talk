@@ -480,7 +480,8 @@ pub(crate) async fn save_turn_record<'e>(
         turn.status,
         turn.error,
         instructions,
-        completed
+        completed,
+        turn.completed_at_ms
     )
     .execute(executor)
     .await

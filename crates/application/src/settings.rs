@@ -82,11 +82,12 @@ pub trait DisplayQueries: Send + Sync {
     async fn final_answers(&self, chat: uuid::Uuid) -> Result<Vec<FinalAnswer>, PersistenceError>;
     async fn variants(&self, chat: uuid::Uuid) -> Result<Vec<ResponseVariant>, PersistenceError>;
     /// Assistant messages known to have ended a successful turn. Older replies without a
-    /// record are absent unless they have a saved final answer.
+    /// record are absent unless they have a saved final answer. Values are Unix milliseconds
+    /// at completion, or None for replies saved before completion times were recorded.
     async fn completed_replies(
         &self,
         chat: uuid::Uuid,
-    ) -> Result<Vec<uuid::Uuid>, PersistenceError>;
+    ) -> Result<std::collections::HashMap<uuid::Uuid, Option<i64>>, PersistenceError>;
 }
 
 #[async_trait]

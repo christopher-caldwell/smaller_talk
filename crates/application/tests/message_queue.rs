@@ -137,6 +137,7 @@ async fn retry_after_restart_finds_original_input_before_accepted_steering() {
         status: "running".into(),
         error: None,
         completed_message_id: None,
+        completed_at_ms: None,
     })
     .await
     .unwrap();

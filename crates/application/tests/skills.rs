@@ -85,6 +85,7 @@ async fn initial_and_steered_metadata_are_atomic_durable_and_chat_scoped() {
         status: "running".into(),
         error: None,
         completed_message_id: None,
+        completed_at_ms: None,
     };
     db.record_turn_start(RecordTurnStart {
         user: Message {

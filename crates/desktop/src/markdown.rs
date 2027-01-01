@@ -384,6 +384,18 @@ mod tests {
     }
 
     #[test]
+    fn inline_file_citation_opens_the_original_path_as_one_link() {
+        let raw = r#"From :codex-file-citation{path="/Library/Application Support/SmallerTalk/attachments/report (1).pdf" purpose="source"}."#;
+        let blocks = parse_markdown(&smaller_talk_application::readable_reply(raw));
+        assert_eq!(blocks[0].text, "From PDF: report (1).pdf.");
+        assert_eq!(blocks[0].links.len(), 1);
+        assert_eq!(
+            blocks[0].links[0].1,
+            "file:///Library/Application%20Support/SmallerTalk/attachments/report%20(1).pdf"
+        );
+    }
+
+    #[test]
     fn visualization_references_become_file_links_without_touching_the_payload() {
         let raw = format!(
             "Done.\n\n{}\n\nMore.",

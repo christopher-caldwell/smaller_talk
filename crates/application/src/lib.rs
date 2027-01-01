@@ -200,7 +200,21 @@ impl ExecutionRequest {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UsageUpdate {
+    Context {
+        used: u64,
+        capacity: u64,
+    },
+    Remaining {
+        window_minutes: u64,
+        percent: u8,
+        resets_at: Option<i64>,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExecutionEvent {
+    Usage(UsageUpdate),
     Permissions(PermissionMode),
     SkillsChanged,
     CatalogUpdated {
@@ -312,6 +326,11 @@ pub trait ExecutionAdapter: Send + Sync {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConversationEvent {
+    Usage {
+        chat_id: Uuid,
+        provider: Provider,
+        update: UsageUpdate,
+    },
     Permissions {
         chat_id: Uuid,
         mode: PermissionMode,
@@ -342,6 +361,7 @@ pub enum ConversationEvent {
     },
     /// A successful turn ended with this assistant message, and the fact is saved.
     ReplyCompleted {
+        completed_at_ms: i64,
         chat_id: Uuid,
         message_id: Uuid,
     },
@@ -1090,6 +1110,7 @@ impl ConversationService {
             status: "running".into(),
             error: None,
             completed_message_id: None,
+            completed_at_ms: None,
         };
         let user_message = if let Some((_, starts)) = &self.instructions {
             starts
@@ -1407,6 +1428,13 @@ impl ConversationService {
                         delta,
                     });
                 }
+                ExecutionEvent::Usage(update) => {
+                    let _ = output.send(ConversationEvent::Usage {
+                        chat_id,
+                        provider: turn.settings.provider,
+                        update,
+                    });
+                }
                 ExecutionEvent::FinalAnswerText(text) => final_text = Some(text),
                 ExecutionEvent::TextSnapshot(text) => {
                     had_output |= !text.is_empty();
@@ -1590,6 +1618,8 @@ impl ConversationService {
                 .map_err(SendMessageError::Storage)?;
         }
         turn.completed_message_id = completed_reply;
+        let completed_at_ms = Utc::now().timestamp_millis();
+        turn.completed_at_ms = completed_reply.map(|_| completed_at_ms);
         if let Some((_, writes)) = &self.workspace_data {
             writes
                 .save_turn(&turn)
@@ -1599,6 +1629,7 @@ impl ConversationService {
         // Announce it only once it would survive a restart.
         if let Some(message_id) = completed_reply {
             let _ = output.send(ConversationEvent::ReplyCompleted {
+                completed_at_ms,
                 chat_id,
                 message_id,
             });

@@ -4,6 +4,7 @@ mod claude;
 mod codex;
 mod elicitation;
 mod extension;
+mod usage;
 pub use extension::{Backoff, ExtensionConfig, ExtensionSupervisor, Failure};
 mod packages;
 mod provider;

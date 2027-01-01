@@ -166,6 +166,8 @@ impl RichText {
             &[
                 PromptButton::ok("Copy Path"),
                 PromptButton::ok("Open File"),
+                #[cfg(target_os = "macos")]
+                PromptButton::ok("Quick Look"),
                 PromptButton::cancel("Close"),
             ],
             cx,
@@ -178,6 +180,17 @@ impl RichText {
                         if let Ok(url) = Url::from_file_path(path) {
                             cx.open_url(url.as_str());
                         }
+                    }
+                    #[cfg(target_os = "macos")]
+                    2 => {
+                        std::thread::spawn(move || {
+                            let _ = std::process::Command::new("/usr/bin/qlmanage")
+                                .arg("-p")
+                                .arg(path)
+                                .stdout(std::process::Stdio::null())
+                                .stderr(std::process::Stdio::null())
+                                .status();
+                        });
                     }
                     _ => {}
                 });

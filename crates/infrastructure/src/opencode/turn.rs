@@ -164,6 +164,9 @@ pub(super) async fn run(
         // A subagent's words are not part of the reply.
         let child = !update["_meta"]["opencode/child-session"].is_null();
         match update["sessionUpdate"].as_str() {
+            Some("usage_update") if !child => {
+                crate::usage::context(events, update["used"].as_u64(), update["size"].as_u64());
+            }
             Some("agent_message_chunk") if !child => {
                 if let Some(text) = update["content"]["text"].as_str() {
                     let _ = events.send(ExecutionEvent::Activity(Activity::Responding));

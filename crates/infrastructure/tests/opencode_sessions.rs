@@ -70,6 +70,8 @@ for line in sys.stdin:
             say(json.dumps(answer['content'], sort_keys=True))
         else:
             update({'sessionUpdate': 'plan', 'entries': [{'content': 'Look', 'status': 'in_progress'}]})
+            update({'sessionUpdate': 'usage_update', 'used': 12, 'size': 100})
+            update({'sessionUpdate': 'usage_update', 'used': 99, 'size': 100, '_meta': {'opencode/child-session': 'child'}})
             say('hello '); say('there')
         result = {'stopReason': 'end_turn'}
     send({'id': request['id'], 'result': result})
@@ -195,6 +197,20 @@ async fn a_new_session_and_its_resume_apply_exactly_the_chosen_settings() {
     let (result, events) = fixture.turn(request.clone(), true, "").await;
     result.unwrap();
     assert_eq!(reply(&events), "hello there");
+    let usage: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            ExecutionEvent::Usage(update) => Some(update.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        usage,
+        [UsageUpdate::Context {
+            used: 12,
+            capacity: 100
+        }]
+    );
     assert!(
         events
             .iter()

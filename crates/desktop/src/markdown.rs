@@ -384,17 +384,18 @@ mod tests {
     }
 
     #[test]
-    fn unknown_annotations_keep_their_fields_in_a_local_details_link() {
-        use smaller_talk_application::{annotation_details, readable_reply};
-        let raw = r#"::future-event{count=3 info="x & } + é" payload={"nested":true}}"#;
+    fn annotations_are_quiet_and_authored_links_remain_clickable() {
+        use smaller_talk_application::readable_reply;
+        let raw = r#"::browser-action{title="Opened issues" url="https://github.com"}
+
+::future-event{count=3 info="x & } + é" payload={"nested":true}}
+
+[Open the issue](https://example.org)"#;
         let blocks = parse_markdown(&readable_reply(raw));
-        assert_eq!(blocks[0].text, "future event · Details");
-        let details = annotation_details(&blocks[0].links[0].1).unwrap();
-        assert_eq!(
-            details,
-            "count: 3\ninfo: x & } + é\npayload: {\"nested\":true}"
-        );
-        assert!(annotation_details("https://example.org").is_none());
+        assert_eq!(blocks[0].text, "Opened issues");
+        assert_eq!(blocks[1].text, "Future event");
+        assert!(blocks[..2].iter().all(|block| block.links.is_empty()));
+        assert_eq!(blocks[2].links[0].1, "https://example.org");
         let hostile = r#":event{title="[click](https://example.org)"}"#;
         let blocks = parse_markdown(&readable_reply(hostile));
         assert!(blocks[0].links.is_empty());
@@ -413,14 +414,14 @@ mod tests {
     }
 
     #[test]
-    fn visualization_references_become_file_links_without_touching_the_payload() {
+    fn visualization_references_are_labels_without_touching_the_payload() {
         let raw = format!(
             "Done.\n\n{}\n\nMore.",
             marker(r#"{"path":"/work/a b/load_(1).html","mode":"wide"}"#)
         );
         let blocks = parse_markdown(&raw);
-        assert_eq!(blocks[1].text, "Visualization: load_(1).html");
-        assert_eq!(blocks[1].links[0].1, "file:///work/a%20b/load_(1).html");
+        assert_eq!(blocks[1].text, "Visualization · load_(1).html");
+        assert!(blocks[1].links.is_empty());
         assert_eq!(blocks[2].text, "More.");
         let mut cache = MarkdownCache::default();
         let id = uuid::Uuid::new_v4();

@@ -1,7 +1,6 @@
 //! What the views show for text the app or a provider wrote for someone else to read. Only the
 //! display changes: the stored message and what is sent to an agent stay as written.
 mod annotation;
-pub use annotation::annotation_details;
 
 use std::{
     borrow::Cow,
@@ -22,15 +21,14 @@ const BROWSER_COMPLETE: &str = "::browser-complete{title=\"";
 /// shorter start, such as `::b` or `::browser`, as its own words.
 const BROWSER_PARTIAL: &str = "::browser-c";
 
-/// Turn visualization references, which this app cannot draw, into something readable. Only
+/// Turn embedded media references into readable labels. Only
 /// the displayed text changes; the stored message keeps the agent's payload. Code and raw
 /// HTML are left as written.
 pub fn readable_artifacts(source: &str) -> Cow<'_, str> {
     clean(source, false)
 }
 
-/// Project provider annotations into Markdown for assistant replies. Single-colon directives
-/// may appear in prose, double-colon directives occupy a line. Keep examples literal.
+/// Show assistant annotations as brief updates, leaving quoted examples and code literal.
 pub fn readable_reply(source: &str) -> Cow<'_, str> {
     clean(source, true)
 }
@@ -55,10 +53,11 @@ fn clean(source: &str, directives: bool) -> Cow<'_, str> {
         let indent = line.len() - content.len();
         // Only the last line of a text can still be arriving.
         let open = !line.ends_with('\n');
-        if directives && !is_literal(start + indent) && browser_directive(content.trim_end(), open)
+        if directives
+            && open
+            && !is_literal(start + indent)
+            && annotation::incomplete(content.trim_end())
         {
-            // The line stays, empty, so what surrounds it does not join into one block.
-            out.push_str(if open { "" } else { "\n" });
             removed = true;
             continue;
         }
@@ -68,30 +67,36 @@ fn clean(source: &str, directives: bool) -> Cow<'_, str> {
                 continue;
             }
             if marker == ":" {
-                if directives
-                    // Keep malformed completion records rejected by the existing parser literal.
-                    && !line[found..].starts_with(BROWSER_COMPLETE)
-                    && let Some((length, preview)) = annotation::render(line, found)
-                {
+                if directives && let Some((length, preview)) = annotation::render(line, found) {
                     out.push_str(&line[done..found]);
                     out.push_str(&preview);
                     done = found + length;
                 }
                 continue;
             }
-            if !line[found..].starts_with(VISUALIZE) {
+            let Some((kind, after)) = line[found + marker.len()..].split_once('\u{e202}') else {
+                continue;
+            };
+            if kind.is_empty()
+                || !kind
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            {
                 continue;
             }
             out.push_str(&line[done..found]);
-            let after = &line[found + VISUALIZE.len()..];
             match after.find(MARKER_END) {
                 Some(end) => {
-                    out.push_str(&visualization(&after[..end]));
-                    done = found + VISUALIZE.len() + end + MARKER_END.len_utf8();
+                    out.push_str(&annotation::artifact(kind, &after[..end]));
+                    done = line.len() - after.len() + end + MARKER_END.len_utf8();
                 }
                 // Still streaming, or cut off.
                 None => {
-                    out.push_str("_Visualization…_");
+                    out.push_str(if kind == "visualize" {
+                        "_Visualization…_"
+                    } else {
+                        "_Loading…_"
+                    });
                     done = if open { line.len() } else { line.len() - 1 };
                 }
             }
@@ -132,44 +137,6 @@ fn literal_ranges(source: &str) -> Vec<Range<usize>> {
             .then_some(range)
         })
         .collect()
-}
-
-/// `::browser-complete{title="…"}`, or with `open` the start of one.
-fn browser_directive(line: &str, open: bool) -> bool {
-    // Whether `title` has a quote that would end it.
-    let quoted = |title: &str| {
-        let mut escaped = false;
-        title.chars().any(|c| {
-            let ends = c == '"' && !escaped;
-            escaped = c == '\\' && !escaped;
-            ends
-        })
-    };
-    if let Some(rest) = line.strip_prefix(BROWSER_COMPLETE) {
-        if let Some(title) = rest.strip_suffix("\"}") {
-            return !quoted(title);
-        }
-        // A note's excerpt is cut with an ellipsis.
-        let rest = rest.strip_suffix('…').unwrap_or(rest);
-        return open && !quoted(rest.strip_suffix('"').unwrap_or(rest));
-    }
-    let line = line.strip_suffix('…').unwrap_or(line);
-    open && line.starts_with(BROWSER_PARTIAL) && BROWSER_COMPLETE.starts_with(line)
-}
-
-/// A file link for an absolute HTML path. Following it goes through the file link prompt, which
-/// shows the whole path and opens nothing unless asked.
-fn visualization(payload: &str) -> String {
-    let link = || {
-        let value: serde_json::Value = serde_json::from_str(payload).ok()?;
-        let path = Path::new(value.get("path")?.as_str()?);
-
-        let html = path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("html"));
-        html.then(|| file_link(path, "Visualization")).flatten()
-    };
-    link().unwrap_or_else(|| "_Visualization unavailable here._".into())
 }
 
 fn file_link(path: &Path, label: &str) -> Option<String> {
@@ -336,26 +303,29 @@ mod tests {
     }
 
     #[test]
-    fn standalone_browser_directives_are_hidden_and_the_reply_stays() {
+    fn browser_actions_show_their_titles_without_links() {
         let raw = format!(
             "{}\n\n{}\n{}\n\nThe page is ready.",
             done("Opened the page"),
             done("Searched \\\"docs\\\""),
             done("Checked results")
         );
-        assert_eq!(readable_reply(&raw), "The page is ready.");
+        assert_eq!(
+            readable_reply(&raw),
+            "_Opened the page_\n\n_Searched \"docs\"_\n_Checked results_\n\nThe page is ready."
+        );
         assert_eq!(
             readable_reply(&format!("Before\n{}\nAfter", done("Did it"))),
-            "Before\n\nAfter"
+            "Before\n_Did it_\nAfter"
         );
-        assert_eq!(readable_reply(&done("Did it")), "");
+        assert_eq!(readable_reply(&done("Did it")), "_Did it_");
     }
 
     #[test]
     fn a_directive_still_arriving_never_shows() {
         let whole = format!("Checking.\n\n{}", done("Opened \\\"the\\\" page"));
         let start = "Checking.\n\n::browser-c".len();
-        for end in (start..=whole.len()).filter(|i| whole.is_char_boundary(*i)) {
+        for end in (start..whole.len()).filter(|i| whole.is_char_boundary(*i)) {
             assert_eq!(
                 readable_reply(&whole[..end]),
                 "Checking.",
@@ -363,6 +333,10 @@ mod tests {
                 &whole[..end]
             );
         }
+        assert_eq!(
+            readable_reply("Checking.\n\n::unfamiliar{caption=\"Still"),
+            "Checking."
+        );
         // As a finish note's excerpt cuts it.
         assert_eq!(readable_reply("A\n\n::browser-complete{title=\"Ope…"), "A");
     }
@@ -380,10 +354,7 @@ mod tests {
             format!("`a\n{d}\nb`"),
             format!("<pre>\n{d}\n</pre>"),
             format!("> {d}"),
-            format!("Write {d} on its own line."),
-            format!("{d} and more"),
             "::browser-complete{title=Done}".into(),
-            "::browser-complete{title=\"a\" run=\"rm -rf\"}".into(),
             "::browser-complete{title=\"unfinished\n\nLater text.".into(),
             "std::mem and ::".into(),
             "The pseudo-element is\n::b".into(),
@@ -405,13 +376,10 @@ mod tests {
         let inline = r#"See :new{path='/work/example.pdf'} and :different{"status":"Ready"}."#;
         assert_eq!(
             readable_reply(inline),
-            "See [PDF: example.pdf](<file:///work/example.pdf>) and _Ready_."
+            "See _New · example.pdf_ and _Ready_."
         );
         let raw = r#"::new-kind{url="https://example.org/docs" title="Docs"}"#;
-        assert_eq!(
-            readable_reply(raw),
-            "[Docs · example.org](<https://example.org/docs>)"
-        );
+        assert_eq!(readable_reply(raw), "_Docs_");
     }
 
     #[test]
@@ -422,14 +390,37 @@ mod tests {
 ~~~"#,
             r#"[:example{title="Example"}](https://example.org)"#,
             r#"foo::Bar{title="Example"}"#,
-            r#":a{url="javascript:alert(1)"}"#,
-            r#":a{url="https://hidden@example.org"}"#,
             r#":a{title="one" title="two"}"#,
             r#":a{title="unclosed"#,
-            r#":a{path="/work/../secret"}"#,
         ] {
             assert_eq!(readable_reply(raw), raw);
         }
+    }
+
+    #[test]
+    fn actions_in_prose_and_media_references_are_noninteractive() {
+        assert_eq!(
+            readable_reply(
+                r#"Next ::browser-result{title="Opened issues" url="https://github.com"} here."#
+            ),
+            "Next _Opened issues_ here."
+        );
+        assert_eq!(
+            readable_reply(r#":visit{url="https://example.org/path?private=1"}"#),
+            "_Visit · example.org_"
+        );
+        for raw in [
+            r#":a{url="javascript:alert(1)"}"#,
+            r#":a{url="https://hidden@example.org"}"#,
+            r#":a{path="/work/../secret" purpose="source"}"#,
+        ] {
+            let shown = readable_reply(raw);
+            assert!(!shown.contains("](") && !shown.contains("://") && !shown.contains("::"));
+        }
+        let image = "\u{e200}image\u{e202}{\"alt\":\"City skyline\"}\u{e201}";
+        assert_eq!(readable_reply(image), "_City skyline_");
+        let vis = marker(r#"{"title":"Monthly sales","path":"/tmp/chart.html"}"#);
+        assert_eq!(readable_reply(&vis), "_Monthly sales_");
     }
 
     #[test]
@@ -458,14 +449,12 @@ mod tests {
         let shown = readable_reply(&format!("See {pdf} and {image}.")).into_owned();
         assert_eq!(
             shown,
-            r"See [PDF: a\[1\].pdf](<file:///Library/Application%20Support/a[1].pdf>) and [PNG: x.png](<file:///tmp/x.png>)."
+            r"See [PDF: a\[1\].pdf](<file:///Library/Application%20Support/a[1].pdf>) and _a } b_."
         );
         assert_eq!(readable_artifacts(pdf), pdf);
         for raw in [
             format!("`{pdf}`"),
             format!("~~~\n{pdf}\n~~~"),
-            pdf.replace("/Library", "../Library"),
-            pdf.replace("/Library", "/../Library"),
             pdf.trim_end_matches('}').into(),
         ] {
             assert_eq!(readable_reply(&raw), raw);
@@ -484,7 +473,10 @@ mod tests {
             "not json",
         ] {
             let shown = readable_artifacts(&marker(payload)).into_owned();
-            assert_eq!(shown, "_Visualization unavailable here._", "{payload}");
+            assert!(
+                !shown.contains("](") && !shown.contains("/work/"),
+                "{payload}"
+            );
         }
         let partial = format!("A\n{VISUALIZE}{{\"path\":\"/wor");
         assert_eq!(readable_artifacts(&partial), "A\n_Visualization…_");
@@ -529,7 +521,7 @@ mod tests {
         );
         assert_eq!(
             queued_preview(OriginKind::Note, &merged),
-            "One completed: Done. · Two failed"
+            "One completed: _Did it_ Done. · Two failed"
         );
     }
 

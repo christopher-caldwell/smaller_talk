@@ -32,16 +32,10 @@ fn render_markdown(source: &str, keep_line_breaks: bool) -> String {
         Event::End(TagEnd::Image) => Some(Event::Text("]".into())),
         Event::Start(Tag::Link { ref dest_url, .. }) => {
             let keep = safe(dest_url);
-            let details = smaller_talk_application::annotation_details(dest_url);
-            links.push((keep, details));
+            links.push(keep);
             keep.then_some(event)
         }
-        Event::End(TagEnd::Link) => match links.pop() {
-            Some((true, _)) => Some(event),
-            // The phone has no native details dialog. Render inert, HTML-escaped text.
-            Some((false, Some(details))) => Some(Event::Text(format!(" ({details})").into())),
-            _ => None,
-        },
+        Event::End(TagEnd::Link) => links.pop().unwrap_or(false).then_some(event),
         other => Some(other),
     });
     let mut out = String::new();
@@ -52,14 +46,6 @@ fn render_markdown(source: &str, keep_line_breaks: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::{render, render_sent};
-
-    #[test]
-    fn annotation_details_stay_readable_and_inert() {
-        let raw = r#"::future{note="<script>alert(1)</script>"}"#;
-        let html = render(&smaller_talk_application::readable_reply(raw));
-        assert!(html.contains("note: &lt;script&gt;"));
-        assert!(!html.contains("<script") && !html.contains("href="));
-    }
 
     #[test]
     fn hostile_markdown_stays_inert() {

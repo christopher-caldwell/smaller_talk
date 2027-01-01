@@ -43,9 +43,9 @@ The desktop composer shows how much of the current chat’s context window is fu
 
 A successful reply shows its local completion time beside **Shorten** or the other reply controls. Older replies without a recorded completion time stay undated.
 
-Smaller Talk reads the fields in an assistant’s annotations, including ones from unfamiliar providers. A web link shows its destination host. A title or status appears as a short italic label. If the fields have no recognized presentation, choose **Details** to inspect them. On the phone, those fields appear as plain text.
+Assistant activity appears in italics. For example, a browser action can say *Opened the GitHub issues page* without adding another link. An image or visualization can show a caption. If the provider supplies no description, you’ll see a short label. Links written in the answer still work.
 
-A file citation with an absolute local path appears as a link with the file type and name. Select the link to check the full path, then choose **Quick Look** to preview supported files, **Open File**, or **Copy Path**. The app leaves code examples unchanged.
+An explicit source citation with an absolute local path appears as a link with the file type and name. Select the link to check the full path, then choose **Quick Look** to preview supported files, **Open File**, or **Copy Path**. The app leaves code examples unchanged.
 
 ## Answer shortening
 

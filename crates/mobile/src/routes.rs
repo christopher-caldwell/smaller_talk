@@ -371,10 +371,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_saved_reply_loses_browser_directives_and_a_sent_message_keeps_them() {
+    fn a_saved_reply_shows_the_action_and_a_sent_message_keeps_the_directive() {
         let raw = "::browser-complete{title=\"Opened the page\"}\n\nReady.";
         let html = |role| saved_message_json(Uuid::nil(), role, 0, raw, None);
-        assert_eq!(html(MessageRole::Assistant)["html"], "<p>Ready.</p>\n");
+        assert_eq!(
+            html(MessageRole::Assistant)["html"],
+            "<p><em>Opened the page</em></p>\n<p>Ready.</p>\n"
+        );
         let sent = html(MessageRole::User);
         assert!(
             sent["html"]

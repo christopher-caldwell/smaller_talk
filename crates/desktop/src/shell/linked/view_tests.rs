@@ -412,9 +412,7 @@ fn closing_a_tab_discards_its_pending_load(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn browser_directives_are_hidden_from_replies_but_not_from_what_the_user_typed(
-    cx: &mut TestAppContext,
-) {
+fn browser_directives_show_only_the_action_in_assistant_replies(cx: &mut TestAppContext) {
     let mut harness = Harness::new();
     let chat = harness.chat;
     let (view, cx) = harness.open("Answer", cx);
@@ -430,7 +428,10 @@ fn browser_directives_are_hidden_from_replies_but_not_from_what_the_user_typed(
     let reply = message(MessageRole::Assistant, &format!("{directive}\n\nReady."));
     let typed = message(MessageRole::User, &format!("{header}\n\n{directive}"));
     view.read_with(cx, |v, _| {
-        assert_eq!(v.displayed_response(&reply).0, "Ready.");
+        assert_eq!(
+            v.displayed_response(&reply).0,
+            "_Opened the page_\n\nReady."
+        );
         // No stored origin: the same header and directive are the user's own words.
         assert_eq!(v.displayed_response(&typed).0, typed.body);
     });
@@ -438,6 +439,9 @@ fn browser_directives_are_hidden_from_replies_but_not_from_what_the_user_typed(
     view.update(cx, |v, _| {
         v.show_shortened_for_test(&reply, "Short.");
         v.rewriting.sources.insert(reply.id, "Ready.".into());
-        assert_eq!(v.displayed_response(&reply).0, "Short.");
+        assert_eq!(
+            v.displayed_response(&reply).0,
+            "_Opened the page_\n\nShort."
+        );
     });
 }

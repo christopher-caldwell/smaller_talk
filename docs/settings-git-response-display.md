@@ -43,7 +43,9 @@ The desktop composer shows how much of the current chat’s context window is fu
 
 A successful reply shows its local completion time beside **Shorten** or the other reply controls. Older replies without a recorded completion time stay undated.
 
-A Codex file citation with an absolute local path appears as a link with the file type and name. Select the link to check the full path, then choose **Quick Look** to preview supported files, **Open File**, or **Copy Path**. The app leaves code examples unchanged.
+Smaller Talk reads the fields in an assistant’s annotations, including ones from unfamiliar providers. A web link shows its destination host. A title or status appears as a short italic label. If the fields have no recognized presentation, choose **Details** to inspect them. On the phone, those fields appear as plain text.
+
+A file citation with an absolute local path appears as a link with the file type and name. Select the link to check the full path, then choose **Quick Look** to preview supported files, **Open File**, or **Copy Path**. The app leaves code examples unchanged.
 
 ## Answer shortening
 

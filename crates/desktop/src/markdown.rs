@@ -384,6 +384,23 @@ mod tests {
     }
 
     #[test]
+    fn unknown_annotations_keep_their_fields_in_a_local_details_link() {
+        use smaller_talk_application::{annotation_details, readable_reply};
+        let raw = r#"::future-event{count=3 info="x & } + é" payload={"nested":true}}"#;
+        let blocks = parse_markdown(&readable_reply(raw));
+        assert_eq!(blocks[0].text, "future event · Details");
+        let details = annotation_details(&blocks[0].links[0].1).unwrap();
+        assert_eq!(
+            details,
+            "count: 3\ninfo: x & } + é\npayload: {\"nested\":true}"
+        );
+        assert!(annotation_details("https://example.org").is_none());
+        let hostile = r#":event{title="[click](https://example.org)"}"#;
+        let blocks = parse_markdown(&readable_reply(hostile));
+        assert!(blocks[0].links.is_empty());
+    }
+
+    #[test]
     fn inline_file_citation_opens_the_original_path_as_one_link() {
         let raw = r#"From :codex-file-citation{path="/Library/Application Support/SmallerTalk/attachments/report (1).pdf" purpose="source"}."#;
         let blocks = parse_markdown(&smaller_talk_application::readable_reply(raw));

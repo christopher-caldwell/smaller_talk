@@ -1,5 +1,8 @@
 //! What the views show for text the app or a provider wrote for someone else to read. Only the
 //! display changes: the stored message and what is sent to an agent stay as written.
+mod annotation;
+pub use annotation::annotation_details;
+
 use std::{
     borrow::Cow,
     ops::Range,
@@ -26,16 +29,17 @@ pub fn readable_artifacts(source: &str) -> Cow<'_, str> {
     clean(source, false)
 }
 
-/// An agent's reply with links for visualizations and file citations, and without the
-/// browser directives Codex writes for its own app. Only the browser directives must occupy
-/// a whole line. Code examples and text the user typed stay literal.
+/// Project provider annotations into Markdown for assistant replies. Single-colon directives
+/// may appear in prose, double-colon directives occupy a line. Keep examples literal.
 pub fn readable_reply(source: &str) -> Cow<'_, str> {
     clean(source, true)
 }
 
 fn clean(source: &str, directives: bool) -> Cow<'_, str> {
     if !source.contains('\u{e200}')
-        && !(directives && (source.contains("::") || source.contains(":codex-")))
+        && !(directives
+            && source.contains(':')
+            && (source.contains('{') || source.contains(BROWSER_PARTIAL)))
     {
         return source.into();
     }
@@ -65,8 +69,9 @@ fn clean(source: &str, directives: bool) -> Cow<'_, str> {
             }
             if marker == ":" {
                 if directives
-                    && line[found..].starts_with(":codex-")
-                    && let Some((length, preview)) = file_directive(&line[found..])
+                    // Keep malformed completion records rejected by the existing parser literal.
+                    && !line[found..].starts_with(BROWSER_COMPLETE)
+                    && let Some((length, preview)) = annotation::render(line, found)
                 {
                     out.push_str(&line[done..found]);
                     out.push_str(&preview);
@@ -119,8 +124,9 @@ fn literal_ranges(source: &str) -> Vec<Range<usize>> {
         .filter_map(|(event, range)| {
             matches!(
                 event,
-                Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock)
-                    | Event::Code(_)
+                Event::Start(
+                    Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::Link { .. } | Tag::Image { .. }
+                ) | Event::Code(_)
                     | Event::InlineHtml(_)
             )
             .then_some(range)
@@ -166,43 +172,6 @@ fn visualization(payload: &str) -> String {
     link().unwrap_or_else(|| "_Visualization unavailable here._".into())
 }
 
-// Providers add attributes and directive names over time. Only interpret a quoted path,
-// never an action, URL or markup from the directive.
-fn file_directive(line: &str) -> Option<(usize, String)> {
-    let (kind, mut rest) = line.strip_prefix(":codex-")?.split_once('{')?;
-    if kind.is_empty() || !kind.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
-        return None;
-    }
-    let mut path = None;
-    loop {
-        rest = rest.trim_start();
-        if let Some(tail) = rest.strip_prefix('}') {
-            let path = Path::new(path.as_deref()?);
-            let label = path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .filter(|ext| ext.len() <= 8 && ext.bytes().all(|b| b.is_ascii_alphanumeric()))
-                .map(|ext| ext.to_ascii_uppercase())
-                .unwrap_or_else(|| "File".into());
-            return Some((line.len() - tail.len(), file_link(path, &label)?));
-        }
-        let (key, value) = rest.split_once('=')?;
-        if key.is_empty()
-            || !key
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        {
-            return None;
-        }
-        let mut values = serde_json::Deserializer::from_str(value).into_iter::<String>();
-        let attr = values.next()?.ok()?;
-        rest = &value[values.byte_offset()..];
-        if key == "path" && path.replace(attr).is_some() {
-            return None;
-        }
-    }
-}
-
 fn file_link(path: &Path, label: &str) -> Option<String> {
     let name = path.file_name()?.to_str()?;
     let plain = path.is_absolute()
@@ -212,14 +181,17 @@ fn file_link(path: &Path, label: &str) -> Option<String> {
         return None;
     }
     let url = url::Url::from_file_path(path).ok()?;
-    let name: String = name
-        .chars()
+    let name = escape_label(name);
+    Some(format!("[{label}: {name}](<{url}>)"))
+}
+
+fn escape_label(name: &str) -> String {
+    name.chars()
         .flat_map(|c| {
             let escape = "\\*_~`[]<>#|!&".contains(c).then_some('\\');
             escape.into_iter().chain([c])
         })
-        .collect();
-    Some(format!("[{label}: {name}](<{url}>)"))
+        .collect()
 }
 
 /// One part of a note: several children's notes can wait together in one message.
@@ -413,7 +385,6 @@ mod tests {
             "::browser-complete{title=Done}".into(),
             "::browser-complete{title=\"a\" run=\"rm -rf\"}".into(),
             "::browser-complete{title=\"unfinished\n\nLater text.".into(),
-            "::browser-other{title=\"x\"}".into(),
             "std::mem and ::".into(),
             "The pseudo-element is\n::b".into(),
             "Type this:\n\n::browser".into(),
@@ -421,6 +392,43 @@ mod tests {
             "::browser…".into(),
         ] {
             assert_eq!(readable_reply(&text), text);
+        }
+    }
+
+    #[test]
+    fn annotations_use_fields_across_unfamiliar_names_and_syntax() {
+        for name in ["browser-other", "browser-", "future_v3", "event"] {
+            let raw = format!("::{name}{{title:“Completed action”}}");
+            assert_eq!(readable_reply(&raw), "_Completed action_");
+            assert_eq!(readable_artifacts(&raw), raw);
+        }
+        let inline = r#"See :new{path='/work/example.pdf'} and :different{"status":"Ready"}."#;
+        assert_eq!(
+            readable_reply(inline),
+            "See [PDF: example.pdf](<file:///work/example.pdf>) and _Ready_."
+        );
+        let raw = r#"::new-kind{url="https://example.org/docs" title="Docs"}"#;
+        assert_eq!(
+            readable_reply(raw),
+            "[Docs · example.org](<https://example.org/docs>)"
+        );
+    }
+
+    #[test]
+    fn annotations_preserve_examples_and_reject_ambiguous_or_unsafe_input() {
+        for raw in [
+            r#"~~~
+:example{title="Example"}
+~~~"#,
+            r#"[:example{title="Example"}](https://example.org)"#,
+            r#"foo::Bar{title="Example"}"#,
+            r#":a{url="javascript:alert(1)"}"#,
+            r#":a{url="https://hidden@example.org"}"#,
+            r#":a{title="one" title="two"}"#,
+            r#":a{title="unclosed"#,
+            r#":a{path="/work/../secret"}"#,
+        ] {
+            assert_eq!(readable_reply(raw), raw);
         }
     }
 

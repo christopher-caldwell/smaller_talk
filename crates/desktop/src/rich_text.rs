@@ -397,7 +397,16 @@ impl Render for RichText {
                         && let Some((_, target)) =
                             this.links.iter().find(|(r, _)| r.contains(&byte))
                     {
-                        if target.starts_with("https://")
+                        if let Some(details) = smaller_talk_application::annotation_details(target)
+                        {
+                            let _closed = window.prompt(
+                                PromptLevel::Info,
+                                "Annotation details",
+                                Some(&details),
+                                &[PromptButton::ok("Close")],
+                                cx,
+                            );
+                        } else if target.starts_with("https://")
                             || target.starts_with("http://")
                             || target.starts_with("mailto:")
                         {

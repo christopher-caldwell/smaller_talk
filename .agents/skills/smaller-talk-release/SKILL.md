@@ -22,7 +22,7 @@ For a preparation-only request, run `just release-prepare <version>` even if the
 
 Leave key retrieval, signing, tagging, draft uploads, publication and public verification to the recipe. Do not run those steps separately, write a one-off wrapper, or dispatch GitHub Actions. If a recipe is missing or broken, identify the checkout or automation issue and fix it at the source when authorized.
 
-If 1Password approval times out, preserve the build and give the maintainer the exact command and working directory to resume when present. Never ask them to paste a key. Leave conflicting tags and assets untouched.
+The publish recipe uses the `smaller-talk` alias in `op-handoff` for both the DMG and speech helper. If signing access fails, preserve the build, run `op-handoff check`, and use `op-handoff guide signing with-file` for recovery. Once access is restored, rerun the same recipe in the same worktree. Keep signing keys and private lookups out of the release handoff. Leave conflicting tags and assets untouched.
 
 Use `just benchmark --only scroll navigation resize` or other [scenario filters](../../../docs/memory-benchmark.md) for development checks only. Release preparation must complete every offline scenario on the same build.
 

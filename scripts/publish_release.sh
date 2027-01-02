@@ -48,6 +48,14 @@ elif [[ "$tag" == v0.10.3 ]]; then
   notes="$notes
 
 OpenCode now retries a temporary model mismatch during refresh. If another model fails, queued follow-ups can still run on your chosen model. If OpenCode cannot confirm your selection, the message stays queued for retry."
+elif [[ "$tag" == v0.11.0 ]]; then
+  notes="$notes
+
+### What’s new
+
+- Connect [Gemini through the Antigravity CLI](https://github.com/$repo/blob/$tag/docs/gemini.md) in Settings → Providers & Models. Once connected, select Gemini models from the chat composer.
+- Open or preview local files from source citations. Routine provider activity appears as captions in the transcript.
+- Run /usage to see provider account usage. Newly completed replies show when they finished."
 fi
 gh release create "$tag" --repo "$repo" --draft --verify-tag \
   --title "Smaller Talk $version" --generate-notes \

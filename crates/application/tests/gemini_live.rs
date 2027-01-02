@@ -165,7 +165,7 @@ fn require_review(workspace: &std::path::Path) {
 import json, sys
 args = json.dumps(json.load(sys.stdin).get('toolCall', {}).get('args', {}))
 print(json.dumps({'decision': 'force_ask'} if
-                 any(name in args for name in ('approval-yes.txt', 'approval-no.txt', 'stop-probe.txt')) else {}))
+                 any(name in args for name in ('approval-yes.txt', 'approval-no.txt', 'stop-probe.txt', 'shell-allow.txt')) else {}))
 "#,
     )
     .unwrap();
@@ -175,6 +175,7 @@ print(json.dumps({'decision': 'force_ask'} if
 struct Transcript {
     reply: String,
     approvals: usize,
+    questions: usize,
 }
 
 async fn turn(
@@ -192,6 +193,18 @@ async fn turn_result(
     input: SendTurnInput,
     approve: impl Fn(&ApprovalPresentation) -> bool,
 ) -> (Transcript, Result<(), SendMessageError>) {
+    turn_interactive(service, input, |kind| InteractionResponse {
+        approved: matches!(kind, InteractionKind::Approval(card) if approve(card)),
+        ..Default::default()
+    })
+    .await
+}
+
+async fn turn_interactive(
+    service: Arc<ConversationService>,
+    input: SendTurnInput,
+    respond: impl Fn(&InteractionKind) -> InteractionResponse,
+) -> (Transcript, Result<(), SendMessageError>) {
     let (output, mut events) = mpsc::unbounded_channel();
     let (responses, receiver) = mpsc::unbounded_channel();
     let task = tokio::spawn(async move { service.send_turn(input, output, receiver).await });
@@ -205,18 +218,14 @@ async fn turn_result(
                 }
                 ConversationEvent::AssistantSnapshot { text, .. } => transcript.reply = text,
                 ConversationEvent::Interaction { interaction, .. } => {
-                    let approved =
-                        if let InteractionKind::Approval(presentation) = &interaction.kind {
-                            transcript.approvals += 1;
-                            approve(presentation)
-                        } else {
-                            false
-                        };
-                    let _ = responses.send(InteractionResponse {
-                        id: interaction.id,
-                        approved,
-                        ..Default::default()
-                    });
+                    match &interaction.kind {
+                        InteractionKind::Approval(_) => transcript.approvals += 1,
+                        InteractionKind::Questions(_) => transcript.questions += 1,
+                        _ => {}
+                    }
+                    let mut response = respond(&interaction.kind);
+                    response.id = interaction.id;
+                    let _ = responses.send(response);
                 }
                 _ => {}
             }
@@ -443,13 +452,7 @@ async fn one_time_approvals_respect_disposable_file_boundaries() {
         "ALLOW_72"
     );
     assert!(!world.workspace.join("approval-no.txt").exists());
-    match denial_result {
-        Ok(()) => {}
-        Err(SendMessageError::EmptyResponse) => {
-            eprintln!("The edit was denied; Antigravity ended the turn without assistant text.");
-        }
-        Err(error) => panic!("denied edit produced an unexpected error: {error}"),
-    }
+    denial_result.expect("a denied edit should complete without an empty-response error");
 }
 
 #[tokio::test]
@@ -513,6 +516,68 @@ async fn stop_at_a_shell_approval_leaves_the_scratch_file_untouched() {
     }
     completed.expect("the stopped turn should settle");
     assert!(!world.workspace.join("stop-probe.txt").exists());
+}
+
+#[tokio::test]
+#[ignore = "approves a synthetic shell command through live Helium"]
+async fn shell_approval_runs_only_the_expected_command() {
+    let world = World::new().await;
+    require_review(&world.workspace);
+    let chat = world.chat(false).await;
+    let (transcript, result) = turn_result(Arc::new(world.conversation(world.db.clone())),
+        input(chat, "Run this exact shell command in the workspace, using the terminal tool: printf SHELL_ALLOW_72 > shell-allow.txt. After approval, report the outcome in a short sentence."),
+        |card| {
+            if card.raw_arguments.contains("shell-allow.txt") {
+                assert_eq!(card.action, ApprovalAction::Command);
+                assert!(card.fields.iter().any(|field| field.label == "Command" && field.value.contains("shell-allow.txt")));
+                true
+            } else {
+                false
+            }
+        },
+    ).await;
+    assert!(transcript.approvals > 0);
+    assert_eq!(
+        std::fs::read_to_string(world.workspace.join("shell-allow.txt")).unwrap(),
+        "SHELL_ALLOW_72"
+    );
+    result.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "answers one synthetic native Gemini question"]
+async fn native_question_persists_its_selected_answer() {
+    let world = World::new().await;
+    let chat = world.chat(false).await;
+    let (transcript, result) = turn_interactive(
+        Arc::new(world.conversation(world.db.clone())),
+        input(chat, "Use your native ask_question tool to ask which synthetic label to select, with exactly two options: COPPER_Q_61 or SILVER_Q_39. Do not ask in plain text. After receiving the answer, repeat only the selected label."),
+        |kind| {
+            let InteractionKind::Questions(questions) = kind else {
+                return InteractionResponse::default();
+            };
+            let Some(question) = questions.iter().find(|q| q.options.iter().any(|o| o.contains("SILVER_Q_39"))) else {
+                eprintln!("Gemini emitted a question without the requested option.");
+                return InteractionResponse::default();
+            };
+            let picked = question.options.iter().find(|o| o.contains("SILVER_Q_39")).unwrap();
+            InteractionResponse { approved: true, answers: [(question.id.clone(), vec![picked.clone()])].into(), ..Default::default() }
+        },
+    ).await;
+    assert_eq!(transcript.questions, 1);
+    result.unwrap();
+    assert!(transcript.reply.contains("SILVER_Q_39"));
+    assert!(
+        world
+            .db
+            .list_messages(chat)
+            .await
+            .unwrap()
+            .iter()
+            .any(|message| message.role == MessageRole::User
+                && message.body.contains("SILVER_Q_39")
+                && !message.body.contains("COPPER_Q_61"))
+    );
 }
 
 #[tokio::test]

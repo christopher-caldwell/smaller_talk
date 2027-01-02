@@ -1,4 +1,5 @@
-//! Google Antigravity through its installed ACP server. The CLI owns credentials and sessions.
+//! Google Antigravity through its installed CLI. The CLI owns credentials and sessions.
+mod compact;
 use crate::{
     acp::{Acp, turn},
     live_processes::LiveProcesses,
@@ -480,7 +481,25 @@ impl NativeCli for GeminiCli {
         )
         .await?;
         apply_settings(&mut acp, &mut state, &session, &request.settings).await?;
-        turn::compact(&mut acp, &session).await
+        let model = current(&state, "model").ok_or_else(|| {
+            ExecutionError::new("Antigravity did not confirm the model for compaction.")
+        })?;
+        let effort = current(&state, "thought_level");
+        if acp.capabilities["sessionCapabilities"]["close"].is_object() {
+            acp.call("session/close", json!({"sessionId": session}))
+                .await?;
+        }
+        acp.shutdown().await?;
+        compact::run(
+            &launch.executable,
+            &request.workspace,
+            request.chat_id,
+            &session,
+            model,
+            effort,
+            &self.live,
+        )
+        .await
     }
 
     async fn discover_skills(

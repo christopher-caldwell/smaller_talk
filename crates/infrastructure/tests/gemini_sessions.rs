@@ -13,10 +13,24 @@ root = os.path.dirname(os.path.abspath(__file__))
 if sys.argv[1:] == ['--version']:
     print('1.6.7')
     sys.exit(0)
-assert sys.argv[1:] == ['acp']
 def record(frame):
     with open(os.path.join(root, 'rpc.log'), 'a') as log:
         log.write(json.dumps(frame) + '\n')
+if sys.argv[1:2] == ['--conversation']:
+    args = sys.argv[1:]
+    session = args[1]
+    model = args[args.index('--model') + 1]
+    record({'method': 'headless/compact', 'params': {'session': session, 'model': model, 'args':args}})
+    assert args[args.index('--print') + 1] == '/compact'
+    print(json.dumps({'event':'init','conversation_id':session,'init':{
+        'model':model, 'expanded_commands':[{'name':'compact','type':'system'}]}}))
+    if not os.path.exists(os.path.join(root, 'omit-checkpoint')):
+        print(json.dumps({'event':'step_update','step_update':{
+            'conversation_id':'another-session' if os.path.exists(os.path.join(root, 'wrong-checkpoint-session')) else session,
+            'step_type':'checkpoint','state':'DONE'}}))
+    print(json.dumps({'event':'result','result':{'conversation_id':session,'status':'SUCCESS'}}))
+    sys.exit(0)
+assert sys.argv[1:] == ['acp']
 def send(**frame):
     print(json.dumps({'jsonrpc': '2.0', **frame}), flush=True)
 def update(kind, **data):
@@ -85,9 +99,7 @@ for line in sys.stdin:
         result = {}
     elif method == 'session/prompt':
         text = params['prompt'][-1]['text']
-        if text == '/compact':
-            update('compaction_update', compactionId='checkpoint', status='completed')
-        elif text == 'permission':
+        if text in ('permission', 'deny silently'):
             send(id='permission', method='session/request_permission',
                  params={'sessionId': 'native-gemini', 'toolCall': {'title': 'Edit fixture'},
                          'options': [{'kind': 'allow_always', 'optionId': 'persist-rule'},
@@ -95,7 +107,8 @@ for line in sys.stdin:
                                      {'kind': 'reject_once', 'optionId': 'deny-this-request'}]})
             answer = json.loads(sys.stdin.readline())
             record(answer)
-            say(answer['result']['outcome']['optionId'])
+            if text == 'permission':
+                say(answer['result']['outcome']['optionId'])
         elif text == 'cancel':
             say('partial')
             continue
@@ -336,18 +349,46 @@ async fn native_session_resumes_and_applies_plan_effort_instructions_and_mcp() {
             .any(|p| p["value"] == "high")
     );
 
-    let outcome = fixture
-        .router
-        .compact(CompactionRequest {
-            chat_id: request.chat_id,
-            workspace: request.workspace,
-            settings: request.settings,
-            binding,
-            instructions: request.instructions,
-        })
-        .await
-        .unwrap();
+    let compaction = CompactionRequest {
+        chat_id: request.chat_id,
+        workspace: request.workspace,
+        settings: request.settings,
+        binding,
+        instructions: request.instructions,
+    };
+    let outcome = fixture.router.compact(compaction.clone()).await.unwrap();
     assert_eq!(outcome, CompactionOutcome::Compacted);
+    let native = fixture.method("headless/compact");
+    assert_eq!(native[0]["session"], "native-gemini");
+    assert_eq!(native[0]["model"], "gemini-helium");
+    assert!(
+        native[0]["args"]
+            .as_array()
+            .unwrap()
+            .windows(2)
+            .any(|pair| pair == ["--effort", "high"])
+    );
+    assert_eq!(
+        fixture.method("session/prompt").len(),
+        2,
+        "no second ACP compaction"
+    );
+
+    fixture.flag("omit-checkpoint");
+    let error = fixture
+        .router
+        .compact(compaction.clone())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("did not confirm"));
+    std::fs::remove_file(fixture.directory.path().join("omit-checkpoint")).unwrap();
+    fixture.flag("wrong-checkpoint-session");
+    let error = fixture.router.compact(compaction).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("checkpoint for a different session")
+    );
 }
 
 #[tokio::test]
@@ -387,6 +428,41 @@ async fn permission_uses_the_id_of_the_offered_one_time_choice() {
         .unwrap();
         task.await.unwrap().unwrap();
     }
+}
+
+#[tokio::test]
+async fn silent_denial_completes_as_a_permission_outcome() {
+    let fixture = Fixture::new();
+    let (events, mut updates) = mpsc::unbounded_channel();
+    let (respond, responses) = mpsc::unbounded_channel();
+    let router = fixture.router.clone();
+    let request = fixture.request("gemini-helium", "deny silently");
+    let task =
+        tokio::spawn(async move { router.execute_interactive(request, events, responses).await });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut declined = false;
+        while let Some(event) = updates.recv().await {
+            match event {
+                ExecutionEvent::Interaction(interaction) => {
+                    respond
+                        .send(InteractionResponse {
+                            id: interaction.id,
+                            ..Default::default()
+                        })
+                        .unwrap();
+                }
+                ExecutionEvent::PermissionDeclined => declined = true,
+                ExecutionEvent::TextDelta(_) | ExecutionEvent::FinalAnswerText(_) => {
+                    panic!("a provider denial must not fabricate assistant text");
+                }
+                _ => {}
+            }
+        }
+        assert!(declined);
+    })
+    .await
+    .unwrap();
+    task.await.unwrap().unwrap();
 }
 
 #[tokio::test]

@@ -228,6 +228,8 @@ pub enum ExecutionEvent {
     TextDelta(String),
     TextSnapshot(String),
     FinalAnswerText(String),
+    /// The provider ended normally after honoring the user's denial, with no assistant reply.
+    PermissionDeclined,
     Activity(Activity),
     Interaction(Interaction),
     InteractionResolved(String),
@@ -1277,6 +1279,7 @@ impl ConversationService {
         let mut final_text = None;
         let mut storage_error = None;
         let mut had_output = false;
+        let mut permission_declined = false;
         let mut task_result = None;
         loop {
             let next = if task_result.is_some() {
@@ -1436,6 +1439,7 @@ impl ConversationService {
                     });
                 }
                 ExecutionEvent::FinalAnswerText(text) => final_text = Some(text),
+                ExecutionEvent::PermissionDeclined => permission_declined = true,
                 ExecutionEvent::TextSnapshot(text) => {
                     had_output |= !text.is_empty();
                     response = text.clone();
@@ -1522,7 +1526,12 @@ impl ConversationService {
             (None, Ok(result)) => result.map_err(SendMessageError::Execution),
         };
         // A follow-up whose process is gone has nothing to show, which is not a failure.
-        if result.is_ok() && response.is_empty() && !had_output && !input.follow_up {
+        if result.is_ok()
+            && response.is_empty()
+            && !had_output
+            && !input.follow_up
+            && !permission_declined
+        {
             result = Err(SendMessageError::EmptyResponse);
         }
         if plan.has_pending() {

@@ -77,6 +77,7 @@ pub(crate) async fn run(
     }
     let _ = events.send(ExecutionEvent::Activity(Activity::Working));
     let mut reply = Reply::default();
+    let mut permission_declined = false;
     let mut waiting: VecDeque<(Interaction, Value, Pending)> = VecDeque::new();
     let mut last_progress = Instant::now();
     loop {
@@ -89,7 +90,10 @@ pub(crate) async fn run(
                 if waiting.front().is_some_and(|(i, _, _)| i.id == response.id) {
                     let (interaction, id, pending) = waiting.pop_front().expect("matched");
                     let result = match pending {
-                        Pending::Permission(options) => permission(provider, &options, response.approved),
+                        Pending::Permission(options) => {
+                            permission_declined |= provider == Provider::Gemini && !response.approved;
+                            permission(provider, &options, response.approved)
+                        }
                         Pending::Questions(fields) => answer(&fields, &response),
                     };
                     acp.respond(&id, result).await?;
@@ -158,7 +162,7 @@ pub(crate) async fn run(
                         crate::linked_chats::start_chat_preview(server, tool, &call["rawInput"])
                     });
                     (
-                        approval(label, id, call, linked),
+                        approval(provider, id, call, linked),
                         Pending::Permission(params["options"].clone()),
                     )
                 }
@@ -229,6 +233,8 @@ pub(crate) async fn run(
     }
     if let Some((_, text)) = reply.messages.pop() {
         let _ = events.send(ExecutionEvent::FinalAnswerText(text));
+    } else if permission_declined {
+        let _ = events.send(ExecutionEvent::PermissionDeclined);
     }
     Ok(())
 }
@@ -257,7 +263,7 @@ fn permission(provider: Provider, options: &Value, approved: bool) -> Value {
 }
 
 fn approval(
-    label: &str,
+    provider: Provider,
     id: &Value,
     call: &Value,
     linked: Option<LinkedChatPreview>,
@@ -280,11 +286,34 @@ fn approval(
     if input.is_empty() {
         input.insert("request".into(), call["title"].clone());
     }
-    let mut presentation = crate::approvals::present(name, &Value::Object(input), false);
+    let mut presentation = if provider == Provider::Gemini {
+        let raw_arguments = serde_json::to_string_pretty(&input).unwrap_or_default();
+        for (native, field) in [
+            ("CommandLine", "command"),
+            ("commandLine", "command"),
+            ("Cwd", "cwd"),
+            ("WorkingDirectory", "cwd"),
+            ("workingDirectory", "cwd"),
+        ] {
+            if let Some(value) = input.remove(native) {
+                input.entry(field).or_insert(value);
+            }
+        }
+        let tool = if call["kind"] == "execute" {
+            "execCommandApproval"
+        } else {
+            name
+        };
+        let mut presentation = crate::approvals::present(tool, &Value::Object(input), false);
+        presentation.raw_arguments = raw_arguments;
+        presentation
+    } else {
+        crate::approvals::present(name, &Value::Object(input), false)
+    };
     presentation.linked_chat = linked.map(Box::new);
     Interaction {
         id: id.to_string(),
-        title: format!("{label} needs approval"),
+        title: format!("{} needs approval", provider.label()),
         kind: InteractionKind::Approval(presentation),
         deferred: false,
     }
@@ -463,9 +492,6 @@ pub(crate) async fn compact(
                 json!({"sessionId": session, "prompt": [{"type": "text", "text": "/compact"}]}),
             )
             .await?;
-        if acp.provider == Provider::Gemini {
-            acp.active_prompt = Some(session.into());
-        }
         let mut completed = false;
         loop {
             let frame = acp.next().await?;
@@ -513,4 +539,40 @@ pub(crate) async fn compact(
             "{label} compaction timed out. Review the session before trying again."
         ))
     })?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gemini_shell_approval_has_a_command_and_keeps_the_native_arguments() {
+        let interaction = approval(
+            Provider::Gemini,
+            &json!("request"),
+            &json!({
+                "title":"Run a command", "kind":"execute",
+                "rawInput":{"CommandLine":"printf fixture", "Cwd":"/tmp/fixture"}
+            }),
+            None,
+        );
+        let InteractionKind::Approval(card) = interaction.kind else {
+            panic!("expected approval")
+        };
+        assert_eq!(card.action, ApprovalAction::Command);
+        assert!(
+            card.fields
+                .iter()
+                .any(|field| field.label == "Command" && field.value == "printf fixture")
+        );
+        assert!(
+            card.fields
+                .iter()
+                .any(|field| field.label == "Working folder" && field.value == "/tmp/fixture")
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&card.raw_arguments).unwrap(),
+            json!({"CommandLine":"printf fixture", "Cwd":"/tmp/fixture"})
+        );
+    }
 }

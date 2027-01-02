@@ -213,6 +213,25 @@ impl Acp {
         .map_err(|_| ExecutionError::new(format!("{label} did not answer {method} in time")))?
     }
 
+    pub async fn shutdown(mut self) -> Result<(), ExecutionError> {
+        self.stdin = None;
+        let Some(mut child) = self.child.take() else {
+            return Ok(());
+        };
+        let status = timeout(CLOSE_GRACE, child.wait())
+            .await
+            .map_err(|_| {
+                ExecutionError::new("The ACP session did not exit before the next operation.")
+            })?
+            .map_err(|e| ExecutionError::with_source("Could not close the ACP session", e))?;
+        if !status.success() {
+            return Err(ExecutionError::new(format!(
+                "The ACP session exited with {status}."
+            )));
+        }
+        Ok(())
+    }
+
     pub fn rpc_error(&self, frame: &Value) -> ExecutionError {
         if self.provider == Provider::Gemini && frame["error"]["code"] == -32000 {
             return ExecutionError::new(

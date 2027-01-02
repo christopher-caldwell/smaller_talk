@@ -128,6 +128,7 @@ pub(crate) fn frontmatter(text: &str) -> Option<Yaml> {
 }
 
 fn scan(
+    provider: Provider,
     root: &Path,
     source: &str,
     prefix: &str,
@@ -167,7 +168,7 @@ fn scan(
         let command = format!("{prefix}{name}");
         result.push(SkillDescriptor {
             reference: SkillReference {
-                provider: Provider::Claude,
+                provider,
                 name: command.clone(),
                 path: path
                     .canonicalize()
@@ -281,8 +282,14 @@ pub(crate) fn claude_skills(
                             folders.sort();
                             folders.dedup();
                             for folder in folders {
-                                entries
-                                    .extend(scan(&folder, "Plugin", &prefix, workspace, commands)?);
+                                entries.extend(scan(
+                                    Provider::Claude,
+                                    &folder,
+                                    "Plugin",
+                                    &prefix,
+                                    workspace,
+                                    commands,
+                                )?);
                             }
                         }
                     }
@@ -292,6 +299,7 @@ pub(crate) fn claude_skills(
     }
     for (root, source, prefix) in roots {
         entries.extend(scan(
+            Provider::Claude,
             &root.join("commands"),
             &source,
             &prefix,
@@ -299,6 +307,7 @@ pub(crate) fn claude_skills(
             true,
         )?);
         entries.extend(scan(
+            Provider::Claude,
             &root.join("skills"),
             &source,
             &prefix,
@@ -330,6 +339,33 @@ pub(crate) fn claude_skills(
             .then(a.reference.path.cmp(&b.reference.path))
     });
     Ok(entries)
+}
+
+pub(crate) fn gemini_skills(
+    locations: &SkillLocations,
+    workspace: &Path,
+) -> Result<Vec<SkillDescriptor>, ExecutionError> {
+    let mut entries = BTreeMap::new();
+    let roots = locations
+        .home
+        .iter()
+        .map(|home| (home.join(".gemini/config/skills"), "Personal"))
+        .chain(std::iter::once((
+            workspace.join(".agents/skills"),
+            "Project",
+        )));
+    for (root, source) in roots {
+        for mut skill in scan(Provider::Gemini, &root, source, "", workspace, false)? {
+            if matches!(
+                skill.command.as_str(),
+                "compact" | "model" | "plan" | "usage" | "skills"
+            ) {
+                skill.unavailable = Some("This name is reserved by Antigravity.".into());
+            }
+            entries.insert(skill.command.clone(), skill);
+        }
+    }
+    Ok(entries.into_values().collect())
 }
 
 pub(crate) fn validate_selected(

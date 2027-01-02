@@ -911,6 +911,7 @@ mod tests {
                         id: format!("shared-{index}"),
                         label: "Shared".into(),
                         efforts: vec![],
+                        efforts_known: true,
                         default_effort: None,
                         images: false,
                         is_default: index == 0,

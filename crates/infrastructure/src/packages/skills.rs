@@ -46,6 +46,7 @@ impl Packages {
                 .clone()
                 .or_else(|| Some(locations.home.as_ref()?.join(".claude")))?,
             Provider::OpenCode => crate::opencode::config_dir(locations.home.as_ref()?),
+            Provider::Gemini => locations.home.as_ref()?.join(".gemini/config"),
         };
         root.is_absolute().then(|| root.join("skills").join(id))
     }

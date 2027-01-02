@@ -14,10 +14,12 @@ export const manage = queryOptions({
 })
 
 export type Submission = { operation: string; text: string; attachments: string[] }
-export const startChat = (body: Submission & { chat: string; project: string | null; choice: Choice }) =>
-  request('/api/control/chats', post(body))
+type SubmissionReply = { ok: true; usage?: { provider: Choice['provider']; label: string; report: string } }
+export const startChat = (
+  body: Submission & { chat: string; project: string | null; choice?: Choice; usage_provider?: string },
+) => request<SubmissionReply>('/api/control/chats', post(body))
 export const sendMessage = (chat: string, body: Submission) =>
-  request(`/api/control/chats/${chat}/messages`, post(body))
+  request<SubmissionReply>(`/api/control/chats/${chat}/messages`, post(body))
 
 export type ChatAction =
   | { action: 'rename'; title: string }

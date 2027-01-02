@@ -91,9 +91,18 @@ pub struct StartRemoteChat {
     /// Names this send, so a repeat is recognized.
     pub operation: Uuid,
     pub project: Option<Uuid>,
-    pub choice: ModelChoice,
+    pub choice: Option<ModelChoice>,
+    pub usage_provider: Option<Provider>,
     pub text: String,
     pub attachments: Vec<Attachment>,
+}
+
+pub enum RemoteSubmission {
+    Submitted,
+    Usage {
+        provider: Provider,
+        report: ProviderUsage,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -194,6 +203,9 @@ fn check_text(text: &str, attachments: &[Attachment]) -> Result<ComposerCommand,
     match command {
         ComposerCommand::Invalid(reason) => Err(invalid(reason)),
         ComposerCommand::Extension(_) => Err(invalid("Manage extensions on your Mac.")),
+        ComposerCommand::Usage if !attachments.is_empty() => {
+            Err(invalid("Use /usage alone, without attachments."))
+        }
         ComposerCommand::Compact if !attachments.is_empty() => {
             Err(invalid("Use /compact alone, without attachments."))
         }
@@ -295,6 +307,21 @@ impl RemoteControl {
         (!caps.models.is_empty()).then_some(caps)
     }
 
+    async fn provider_usage(&self, provider: Provider) -> Result<RemoteSubmission, RemoteError> {
+        if !self.app_settings().await?.provider(provider).enabled {
+            return Err(invalid(format!(
+                "Enable {} on your Mac first.",
+                provider.label()
+            )));
+        }
+        self.ports
+            .conversation
+            .provider_usage(provider)
+            .await
+            .map(|report| RemoteSubmission::Usage { provider, report })
+            .map_err(|error| conflict(error.to_string()))
+    }
+
     pub async fn models(&self) -> Result<RemoteModels, RemoteError> {
         let settings = self.app_settings().await?;
         let mut providers = Vec::new();
@@ -326,7 +353,7 @@ impl RemoteControl {
                     model: model.id.clone(),
                     effort: preferred
                         .and_then(|d| d.effort.clone())
-                        .filter(|e| model.efforts.contains(e))
+                        .filter(|e| model.allows_effort(e))
                         .or_else(|| model.default_effort.clone()),
                     plan: caps.provider.supports_plan_mode()
                         && preferred.is_some_and(|d| d.plan_mode),
@@ -366,7 +393,7 @@ impl RemoteControl {
             .find(|m| m.id == choice.model)
             .ok_or_else(|| conflict("That model is not available. Choose another."))?;
         if let Some(effort) = &choice.effort
-            && !model.efforts.contains(effort)
+            && !model.allows_effort(effort)
         {
             return Err(invalid("That effort is not available for this model."));
         }
@@ -608,12 +635,42 @@ impl RemoteControl {
 
     /// Create a chat with its first message. Everything is checked before anything is saved,
     /// and a repeat of the same send changes nothing.
-    pub async fn start(&self, input: StartRemoteChat) -> Result<(), RemoteError> {
-        if check_text(&input.text, &input.attachments)? == ComposerCommand::Compact {
-            return Err(invalid(
-                "Send a normal message first to establish the current provider session.",
-            ));
+    pub async fn start(&self, input: StartRemoteChat) -> Result<RemoteSubmission, RemoteError> {
+        match check_text(&input.text, &input.attachments)? {
+            ComposerCommand::Usage => {
+                let provider = match input
+                    .usage_provider
+                    .or(input.choice.as_ref().map(|choice| choice.provider))
+                {
+                    Some(provider) => provider,
+                    None => {
+                        let settings = self.app_settings().await?;
+                        settings
+                            .default_execution
+                            .as_ref()
+                            .map(|default| default.provider)
+                            .filter(|&provider| settings.provider(provider).enabled)
+                            .or_else(|| {
+                                PROVIDERS
+                                    .into_iter()
+                                    .find(|&provider| settings.provider(provider).enabled)
+                            })
+                            .ok_or_else(|| invalid("Enable a provider on your Mac first."))?
+                    }
+                };
+                return self.provider_usage(provider).await;
+            }
+            ComposerCommand::Compact => {
+                return Err(invalid(
+                    "Send a normal message first to establish the current provider session.",
+                ));
+            }
+            _ => {}
         }
+        let choice = input
+            .choice
+            .as_ref()
+            .ok_or_else(|| invalid("Choose a model before sending a message."))?;
         let _write = self.write.lock().await;
         let exists = self
             .ports
@@ -624,7 +681,7 @@ impl RemoteControl {
             .is_some();
         if exists {
             if self.submitted(input.chat_id, input.operation).await? {
-                return Ok(());
+                return Ok(RemoteSubmission::Submitted);
             }
             return Err(conflict("This chat already exists. Open it to continue."));
         }
@@ -635,7 +692,7 @@ impl RemoteControl {
         let permissions = settings.new_permissions();
         let execution = self
             .execution(
-                &input.choice,
+                choice,
                 ExecutionSettings {
                     permissions,
                     ..Default::default()
@@ -666,7 +723,7 @@ impl RemoteControl {
             Box::new(preferences),
         ));
         self.ports.queue.resume(input.chat_id);
-        Ok(())
+        Ok(RemoteSubmission::Submitted)
     }
 
     /// Send a reply or queue a follow-up. A repeat of the same operation changes nothing.
@@ -676,8 +733,14 @@ impl RemoteControl {
         operation: Uuid,
         text: String,
         attachments: Vec<Attachment>,
-    ) -> Result<(), RemoteError> {
+    ) -> Result<RemoteSubmission, RemoteError> {
         let command = check_text(&text, &attachments)?;
+        if command == ComposerCommand::Usage {
+            self.open_chat(chat).await?;
+            return self
+                .provider_usage(self.preferences(chat).await?.execution.provider)
+                .await;
+        }
         let _write = self.write.lock().await;
         let record = self.open_chat(chat).await?;
         if command == ComposerCommand::Compact {
@@ -696,13 +759,14 @@ impl RemoteControl {
                 .queue
                 .compact(chat)
                 .await
+                .map(|()| RemoteSubmission::Submitted)
                 .map_err(|error| match error {
                     CompactError::Busy => conflict(error.to_string()),
                     other => RemoteError::failed(other),
                 });
         }
         if self.submitted(chat, operation).await? {
-            return Ok(());
+            return Ok(RemoteSubmission::Submitted);
         }
         let cards = self.ports.live.cards(chat);
         let question = cards
@@ -713,6 +777,7 @@ impl RemoteControl {
             .map(|(_, card)| card.id.clone());
         self.enqueue(chat, operation, draft(text, attachments), question)
             .await
+            .map(|()| RemoteSubmission::Submitted)
     }
 
     pub async fn stop(&self, chat: Uuid, attempt: Uuid) -> Result<(), RemoteError> {

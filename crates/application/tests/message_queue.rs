@@ -56,6 +56,107 @@ async fn setup_with_skills(catalog: Option<Arc<dyn SkillCatalog>>) -> Setup {
 }
 
 #[tokio::test]
+async fn declined_tool_completes_without_inventing_a_reply_or_resetting_the_session() {
+    let mut s = setup().await;
+    let chat = s.chats.create_empty_chat().await.unwrap().id;
+    s.enqueue(chat, "request a tool").await;
+    let first = next_run(&mut s).await;
+    let binding = ExecutionBinding {
+        adapter_key: first.request.settings.provider.key().into(),
+        native_session_id: "before-denial".into(),
+        instructions_fingerprint: first.request.instructions.fingerprint.clone(),
+    };
+    first
+        .events
+        .send(ExecutionEvent::BindingEstablished(binding.clone()))
+        .unwrap();
+    first
+        .events
+        .send(ExecutionEvent::PermissionDeclined)
+        .unwrap();
+    first.finish.send(Ok(())).unwrap();
+    drop(first.events);
+    event(
+        &mut s,
+        |e| matches!(e, QueueEvent::Finished(id, Ok(())) if *id == chat),
+    )
+    .await;
+    let messages = s.db.list_messages(chat).await.unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].role, MessageRole::User);
+
+    s.enqueue(chat, "continue").await;
+    let next = next_run(&mut s).await;
+    assert_eq!(next.request.binding.as_ref(), Some(&binding));
+    next.answer("continued");
+}
+
+#[tokio::test]
+async fn switching_between_gemini_claude_and_codex_transfers_history_and_restarts_native_sessions()
+{
+    let mut s = setup().await;
+    let mut app = AppSettings::default();
+    app.provider_mut(Provider::Gemini).enabled = true;
+    s.db.save_app_settings(&app).await.unwrap();
+    let chat = s.chats.create_empty_chat().await.unwrap().id;
+    let mut previous = None;
+    for (index, provider) in [
+        Provider::Gemini,
+        Provider::Claude,
+        Provider::Codex,
+        Provider::Gemini,
+        Provider::Gemini,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut preferences = s.db.preferences(chat).await.unwrap();
+        preferences.execution = ExecutionSettings {
+            provider,
+            model: Some("test-model".into()),
+            ..Default::default()
+        };
+        WorkspaceService::new(s.db.clone(), s.db.clone())
+            .save_preferences(chat, preferences)
+            .await
+            .unwrap();
+        s.enqueue(chat, &format!("question {index}")).await;
+        let run = next_run(&mut s).await;
+        assert_eq!(run.request.settings.provider, provider);
+        if index < 4 {
+            assert!(run.request.binding.is_none());
+            if index > 0 {
+                assert!(
+                    run.request
+                        .prior_context
+                        .as_deref()
+                        .unwrap()
+                        .contains(&format!("answer {}", index - 1))
+                );
+            }
+        } else {
+            assert_eq!(run.request.binding.as_ref(), previous.as_ref());
+            assert!(run.request.prior_context.is_none());
+        }
+        let binding = ExecutionBinding {
+            adapter_key: provider.key().into(),
+            native_session_id: format!("native-session-{index}"),
+            instructions_fingerprint: run.request.instructions.fingerprint.clone(),
+        };
+        run.events
+            .send(ExecutionEvent::BindingEstablished(binding.clone()))
+            .unwrap();
+        run.answer(&format!("answer {index}"));
+        event(
+            &mut s,
+            |e| matches!(e, QueueEvent::Finished(id, Ok(())) if *id == chat),
+        )
+        .await;
+        previous = Some(binding);
+    }
+}
+
+#[tokio::test]
 async fn accepted_steering_persistence_rolls_back_when_turn_link_fails() {
     let mut s = setup().await;
     let chat = s.chats.create_empty_chat().await.unwrap().id;

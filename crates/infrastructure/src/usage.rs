@@ -1,9 +1,45 @@
 //! Only display measurements supplied by the provider. Turn totals can span many requests.
 use serde_json::Value;
-use smaller_talk_application::{ExecutionEvent, UsageUpdate};
+use smaller_talk_application::{ExecutionError, ExecutionEvent, UsageUpdate};
+use std::{path::Path, time::Duration};
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::{process::Command, time::timeout};
 
 type Events = UnboundedSender<ExecutionEvent>;
+
+pub(crate) async fn read_cli_report(
+    executable: &Path,
+    args: &[&str],
+    operation: &str,
+) -> Result<Value, ExecutionError> {
+    let folder = tempfile::tempdir().map_err(|error| {
+        ExecutionError::with_source(
+            "Could not create a temporary folder for the usage query.",
+            error,
+        )
+    })?;
+    let output = timeout(
+        Duration::from_secs(25),
+        Command::new(executable)
+            .args(args)
+            .current_dir(folder.path())
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .map_err(|_| ExecutionError::new(format!("{operation} timed out.")))?
+    .map_err(|error| ExecutionError::with_source(format!("Could not run {operation}."), error))?;
+    if !output.status.success() {
+        return Err(ExecutionError::new(format!(
+            "{operation} failed ({}). Check the CLI installation and sign-in.",
+            output.status
+        )));
+    }
+    serde_json::from_slice(&output.stdout).map_err(|error| {
+        ExecutionError::with_source(format!("{operation} did not return a usage report."), error)
+    })
+}
 
 pub fn context(events: &Events, used: Option<u64>, capacity: Option<u64>) {
     if let (Some(used), Some(capacity)) = (used, capacity.filter(|c| *c > 0)) {
@@ -14,17 +50,41 @@ pub fn context(events: &Events, used: Option<u64>, capacity: Option<u64>) {
     }
 }
 
-fn window(events: &Events, minutes: Option<u64>, used: Option<f64>, resets_at: &Value) {
-    if let (Some(window_minutes), Some(used)) = (
-        minutes.filter(|m| *m > 0),
-        used.filter(|u| (0.0..=100.0).contains(u)),
-    ) {
-        let _ = events.send(ExecutionEvent::Usage(UsageUpdate::Remaining {
-            window_minutes,
-            percent: (100.0 - used).round() as u8,
-            resets_at: resets_at.as_i64(),
-        }));
+pub(crate) fn window_label(minutes: u64) -> String {
+    if minutes % 1440 == 0 {
+        format!("{}d", minutes / 1440)
+    } else if minutes % 60 == 0 {
+        format!("{}h", minutes / 60)
+    } else {
+        format!("{minutes}m")
     }
+}
+
+fn remaining(minutes: Option<u64>, used: Option<f64>, resets_at: &Value) -> Option<UsageUpdate> {
+    let window_minutes = minutes.filter(|m| *m > 0)?;
+    let used = used.filter(|u| (0.0..=100.0).contains(u))?;
+    Some(UsageUpdate::Remaining {
+        window_minutes,
+        percent: (100.0 - used).round() as u8,
+        resets_at: resets_at.as_i64(),
+    })
+}
+
+fn window(events: &Events, minutes: Option<u64>, used: Option<f64>, resets_at: &Value) {
+    if let Some(update) = remaining(minutes, used, resets_at) {
+        let _ = events.send(ExecutionEvent::Usage(update));
+    }
+}
+
+pub(crate) fn codex_windows(limits: &Value) -> impl Iterator<Item = UsageUpdate> {
+    ["primary", "secondary"].into_iter().filter_map(|key| {
+        let limit = &limits[key];
+        remaining(
+            limit["windowDurationMins"].as_u64(),
+            limit["usedPercent"].as_f64(),
+            &limit["resetsAt"],
+        )
+    })
 }
 
 pub fn codex(frame: &Value, events: &Events) {
@@ -43,14 +103,8 @@ pub fn codex(frame: &Value, events: &Events) {
             if limits["limitId"].as_str().is_some_and(|id| id != "codex") {
                 return;
             }
-            for key in ["primary", "secondary"] {
-                let limit = &limits[key];
-                window(
-                    events,
-                    limit["windowDurationMins"].as_u64(),
-                    limit["usedPercent"].as_f64(),
-                    &limit["resetsAt"],
-                );
+            for update in codex_windows(limits) {
+                let _ = events.send(ExecutionEvent::Usage(update));
             }
         }
         _ => {}

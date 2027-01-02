@@ -2,7 +2,8 @@ use super::{ClaudeAdapter, ClaudeSessions};
 use crate::provider::{Launch, NativeCli, Turn};
 use async_trait::async_trait;
 use smaller_talk_application::{
-    CompactionOutcome, CompactionRequest, ExecutionAdapter, ExecutionError, TextGenerationInput,
+    CompactionOutcome, CompactionRequest, ExecutionAdapter, ExecutionError, ProviderUsage,
+    TextGenerationInput,
 };
 use smaller_talk_domain::*;
 use std::{
@@ -67,6 +68,10 @@ impl NativeCli for ClaudeCli {
             )
             .await
     }
+    async fn usage(&self, launch: Launch) -> Result<ProviderUsage, ExecutionError> {
+        self.adapter(launch).account_usage().await
+    }
+
     async fn compact(
         &self,
         launch: Launch,

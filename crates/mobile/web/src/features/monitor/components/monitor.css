@@ -1174,6 +1174,13 @@ html:has(.reader-home) {
   background: var(--panel);
   color: var(--text);
 }
+.composer-notice {
+  max-height: 7rem;
+  overflow-y: auto;
+  margin: 4px 12px;
+  font-size: 14px;
+  white-space: pre-line;
+}
 .composer-error {
   margin: 4px 12px;
   color: var(--attention);

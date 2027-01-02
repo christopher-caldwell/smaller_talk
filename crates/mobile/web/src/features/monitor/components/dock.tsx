@@ -29,17 +29,18 @@ export const Dock: FC<Props> = ({ chat, unsent, onUnsent, onStarted, control }) 
   const send = useMutation({
     mutationFn: (request: { body: Omit<Submission, 'operation'>; signature: string; operation: string }) => {
       const submission = { ...request.body, operation: request.operation }
-      return unsent
-        ? startChat({ ...submission, chat, project: unsent.project, choice: choice! })
-        : sendMessage(chat, submission)
+      if (!unsent) return sendMessage(chat, submission)
+      const selection =
+        submission.text === '/usage' ? { usage_provider: choice?.provider } : { choice: choice ?? undefined }
+      return startChat({ ...submission, chat, project: unsent.project, ...selection })
     },
-    onSuccess: (_, { body }) => {
+    onSuccess: (result, { body }) => {
       // Keep anything typed or attached after this was sent.
       change((old) => ({
         text: old.text.trim() === body.text ? '' : old.text,
         files: old.files.filter(({ id }) => !body.attachments.includes(id)),
       }))
-      if (unsent) onStarted()
+      if (unsent && !result.usage) onStarted()
     },
     onError: (error) => {
       // A definite refusal saved nothing. Otherwise keep the identity for the retry.
@@ -50,6 +51,10 @@ export const Dock: FC<Props> = ({ chat, unsent, onUnsent, onStarted, control }) 
   const submit = () => {
     const current = readDraft(chat)
     const body = { text: current.text.trim(), attachments: current.files.map(({ id }) => id) }
+    if (unsent && !choice && body.text !== '/usage') {
+      setPicking(true)
+      return
+    }
     const signature = JSON.stringify(unsent ? [body, unsent.project, choice] : body)
     const operation = current.pending?.signature === signature ? current.pending.operation : crypto.randomUUID()
     change((old) => ({ ...old, pending: { operation, signature } }))
@@ -70,6 +75,7 @@ export const Dock: FC<Props> = ({ chat, unsent, onUnsent, onStarted, control }) 
   const effort = [choice?.effort, choice?.plan ? 'Plan' : null].filter(Boolean).join(' · ') || 'Default'
   const attempt = control?.attempt
   const unconfirmed = send.error instanceof RequestError && send.error.status === 0
+  const usage = send.data?.usage
 
   return (
     <>
@@ -79,9 +85,10 @@ export const Dock: FC<Props> = ({ chat, unsent, onUnsent, onStarted, control }) 
         hasContent={hasDraft}
         onChange={change}
         onTextChange={changeText}
-        onSend={() => (choice || !unsent ? submit() : setPicking(true))}
+        onSend={submit}
         onStop={attempt && !control.stopping ? () => stop.mutate(attempt) : undefined}
         sending={send.isPending}
+        notice={usage ? `${usage.label} usage\n${usage.report}` : undefined}
         error={
           unconfirmed
             ? 'Not confirmed. Send again to check; it will not be sent twice.'
@@ -89,7 +96,7 @@ export const Dock: FC<Props> = ({ chat, unsent, onUnsent, onStarted, control }) 
         }
         model={label}
         effort={effort}
-        onModel={control?.busy ? undefined : () => setPicking(true)}
+        onModel={control?.busy || send.isPending ? undefined : () => setPicking(true)}
       />
       {picking ? (
         <ModelPicker
@@ -98,6 +105,7 @@ export const Dock: FC<Props> = ({ chat, unsent, onUnsent, onStarted, control }) 
           error={save.error?.message}
           onClose={() => setPicking(false)}
           onSave={(next) => {
+            send.reset()
             if (!unsent) return save.mutate(next)
             onUnsent({ ...unsent, choice: next })
             setPicking(false)

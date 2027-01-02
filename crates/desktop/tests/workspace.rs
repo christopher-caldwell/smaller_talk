@@ -241,6 +241,7 @@ impl ExecutionAdapter for RecordingAgent {
                 id: format!("{}-model", provider.key()),
                 label: "Fixture".into(),
                 efforts: vec!["low".into()],
+                efforts_known: true,
                 default_effort: Some("low".into()),
                 images: true,
                 is_default: true,

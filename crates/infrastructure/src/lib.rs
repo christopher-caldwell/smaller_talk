@@ -18,6 +18,8 @@ pub use panel::{
     PanelConversation, PanelEvent, PanelIcon, PanelManifest, PanelProcess, discover_panels,
     loopback_url,
 };
+mod acp;
+mod gemini;
 mod live_processes;
 mod opencode;
 
@@ -33,7 +35,7 @@ pub fn installed_executable(
 ) -> Option<std::path::PathBuf> {
     match provider {
         smaller_talk_domain::Provider::Codex => codex::installed_executable(home),
-        smaller_talk_domain::Provider::Claude => None,
+        smaller_talk_domain::Provider::Claude | smaller_talk_domain::Provider::Gemini => None,
         smaller_talk_domain::Provider::OpenCode => opencode::installed_executable(home),
     }
 }

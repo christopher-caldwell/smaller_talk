@@ -15,6 +15,7 @@ type Props = {
   onSend: () => void
   onStop?: () => void
   sending: boolean
+  notice?: string
   error?: string
   model: string
   effort?: string
@@ -54,6 +55,7 @@ export const Composer: FC<Props> = (props) => {
     onSend,
     onStop,
     sending,
+    notice,
     error,
     model,
     effort = 'Default',
@@ -95,6 +97,11 @@ export const Composer: FC<Props> = (props) => {
         textarea.current?.focus()
       }}
     >
+      {notice ? (
+        <p className="composer-notice" role="status">
+          {notice}
+        </p>
+      ) : null}
       {draft.files.length || upload.isPending ? (
         <ul className="composer-files" aria-label="Attachments">
           {draft.files.map((file) => (

@@ -4,7 +4,7 @@ use crate::SkillLocations;
 use async_trait::async_trait;
 use smaller_talk_application::{
     CompactionOutcome, CompactionRequest, ExecutionError, ExecutionEvent, ExecutionRequest,
-    SteerCommand, TextGenerationInput,
+    ProviderUsage, SteerCommand, TextGenerationInput,
 };
 use smaller_talk_domain::*;
 use std::{
@@ -37,6 +37,23 @@ pub(crate) trait NativeCli: Send + Sync {
     /// How long a model list stays fresh, or `None` until a refresh or configuration change.
     fn catalog_lifetime(&self) -> Option<Duration>;
     async fn capabilities(&self, launch: Launch) -> Result<ProviderCapabilities, ExecutionError>;
+    /// Keep session-scoped information that a fresh account catalog cannot supply.
+    fn merge_discovered_catalog(
+        &self,
+        _cached: Option<&ProviderCapabilities>,
+        reported: ProviderCapabilities,
+    ) -> ProviderCapabilities {
+        reported
+    }
+
+    /// Reconcile discovered account defaults with what an established native turn reports.
+    fn merge_turn_catalog(
+        &self,
+        _cached: Option<&ProviderCapabilities>,
+        reported: ProviderCapabilities,
+    ) -> ProviderCapabilities {
+        reported
+    }
     /// `catalog_updated` takes a model list the CLI reports while a turn starts.
     async fn execute(
         &self,
@@ -44,6 +61,7 @@ pub(crate) trait NativeCli: Send + Sync {
         turn: Turn,
         catalog_updated: &(dyn Fn(ProviderCapabilities) + Send + Sync),
     ) -> Result<(), ExecutionError>;
+    async fn usage(&self, launch: Launch) -> Result<ProviderUsage, ExecutionError>;
     async fn compact(
         &self,
         launch: Launch,

@@ -222,6 +222,7 @@ fn completion_offers_commands_and_leaves_finished_ones_to_enter(cx: &mut TestApp
             })
         })
     };
+    assert_eq!(offered("/us"), Some(vec!["/usage".into()]));
     assert_eq!(offered("/ext"), Some(vec!["/extension ".into()]));
     assert_eq!(
         offered("/extension un"),

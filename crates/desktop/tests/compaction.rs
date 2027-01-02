@@ -32,6 +32,7 @@ impl ExecutionAdapter for Agent {
                 id: "test".into(),
                 label: "Test".into(),
                 efforts: vec![],
+                efforts_known: true,
                 default_effort: None,
                 images: false,
                 is_default: true,

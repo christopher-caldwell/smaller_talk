@@ -37,12 +37,13 @@ pub(crate) const TOKEN_VARIABLE: &str = "SMALLER_TALK_CHATS_TOKEN";
 /// schedule tools that change anything ask the user themselves, in every mode, so the
 /// provider's prompt would only be a second card.
 pub(crate) fn auto_approves(tool: &str, settings: &ExecutionSettings) -> bool {
-    tool != "start_chat"
-        || settings.plan_mode
-        || matches!(
-            settings.permission_mode(),
-            PermissionMode::Auto | PermissionMode::FullAccess
-        )
+    tools::is_app_tool(tool)
+        && (tool != "start_chat"
+            || settings.plan_mode
+            || matches!(
+                settings.permission_mode(),
+                PermissionMode::Auto | PermissionMode::FullAccess
+            ))
 }
 
 /// The first of `smaller_talk_chats`, `smaller_talk_chats_2`, … that the user's own Claude and
@@ -295,6 +296,7 @@ mod tests {
         settings.permissions.clear();
         settings.plan_mode = true;
         assert!(auto_approves("start_chat", &settings));
+        assert!(!auto_approves("unrecognized_tool", &settings));
     }
 
     #[tokio::test]

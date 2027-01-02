@@ -27,6 +27,7 @@ mod inputs;
 mod plan;
 mod provider;
 mod session;
+mod usage;
 pub(crate) use provider::ClaudeCli;
 pub(crate) use session::ClaudeSessions;
 use session::{ClaudeProcess, ProcessWatch, Startup};
@@ -932,6 +933,7 @@ fn model_catalog(data: &Value) -> Result<ProviderCapabilities, ExecutionError> {
                 .flatten()
                 .filter_map(|v| v.as_str().map(str::to_owned))
                 .collect(),
+            efforts_known: true,
             default_effort: None,
             images: true,
             is_default: model["value"] == "default",

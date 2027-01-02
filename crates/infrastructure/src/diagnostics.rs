@@ -176,8 +176,8 @@ impl DiagnosticSources for LocalDiagnostics {
                 .codex_home
                 .as_ref()
                 .and_then(|home| find_codex_session(home, &id)),
-            // Its sessions live in the CLI's database, which is not read.
-            Some(Provider::OpenCode) | None => None,
+            // These ACP adapters keep native session storage private to their CLI.
+            Some(Provider::OpenCode | Provider::Gemini) | None => None,
         };
         let Some(file) = file else {
             return Ok(None);

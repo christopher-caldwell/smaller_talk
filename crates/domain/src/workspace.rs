@@ -14,6 +14,7 @@ pub enum Provider {
     Claude,
     #[serde(rename = "opencode")]
     OpenCode,
+    Gemini,
 }
 
 /// What the app needs to know about a provider without talking to its CLI. Its native
@@ -21,6 +22,7 @@ pub enum Provider {
 struct ProviderInfo {
     key: &'static str,
     label: &'static str,
+    executable: &'static str,
     permissions: &'static [PermissionMode],
     skill_limit: Option<usize>,
     plan_mode: bool,
@@ -35,6 +37,7 @@ struct ProviderInfo {
 const CODEX: ProviderInfo = ProviderInfo {
     key: "codex",
     label: "Codex",
+    executable: "codex",
     permissions: &PermissionMode::ALL,
     skill_limit: None,
     plan_mode: true,
@@ -47,6 +50,7 @@ const CODEX: ProviderInfo = ProviderInfo {
 const CLAUDE: ProviderInfo = ProviderInfo {
     key: "claude",
     label: "Claude",
+    executable: "claude",
     permissions: &PermissionMode::ALL,
     skill_limit: Some(1),
     plan_mode: true,
@@ -59,6 +63,7 @@ const CLAUDE: ProviderInfo = ProviderInfo {
 const OPENCODE: ProviderInfo = ProviderInfo {
     key: "opencode",
     label: "OpenCode",
+    executable: "opencode",
     permissions: &[
         PermissionMode::ProviderDefault,
         PermissionMode::Supervised,
@@ -72,18 +77,34 @@ const OPENCODE: ProviderInfo = ProviderInfo {
     sign_in_command: "opencode auth login",
 };
 
+const GEMINI: ProviderInfo = ProviderInfo {
+    key: "gemini",
+    label: "Gemini",
+    executable: "agy",
+    permissions: &[PermissionMode::ProviderDefault],
+    skill_limit: Some(1),
+    plan_mode: true,
+    enabled_by_default: false,
+    checks_sign_in: false,
+    executable_variable: "SMALLER_TALK_GEMINI_BIN",
+    sign_in_command: "agy",
+};
+
 impl Provider {
     const fn info(self) -> &'static ProviderInfo {
         match self {
             Self::Codex => &CODEX,
             Self::Claude => &CLAUDE,
             Self::OpenCode => &OPENCODE,
+            Self::Gemini => &GEMINI,
         }
     }
-    /// The stable name in saved data, tool schemas and remote requests. It is also the name of
-    /// the CLI's executable.
+    /// The stable name in saved data, tool schemas and remote requests.
     pub fn key(self) -> &'static str {
         self.info().key
+    }
+    pub fn executable_name(self) -> &'static str {
+        self.info().executable
     }
     pub fn from_key(key: &str) -> Option<Self> {
         crate::PROVIDERS.into_iter().find(|p| p.key() == key)
@@ -95,12 +116,17 @@ impl Provider {
     pub fn supported_permissions(self) -> &'static [PermissionMode] {
         self.info().permissions
     }
-    /// `mode` if this provider has it, and otherwise Supervised, which cannot allow more.
+    /// An unsupported mode falls back to the strictest selectable app mode, or provider policy.
     pub fn nearest_permission(self, mode: PermissionMode) -> PermissionMode {
         if self.supported_permissions().contains(&mode) {
             mode
-        } else {
+        } else if self
+            .supported_permissions()
+            .contains(&PermissionMode::Supervised)
+        {
             PermissionMode::Supervised
+        } else {
+            PermissionMode::ProviderDefault
         }
     }
     /// How many different skills one message may name, if the provider limits it.

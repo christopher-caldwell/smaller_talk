@@ -833,7 +833,7 @@ mod tests {
 
     #[test]
     fn provider_arguments_follow_the_registered_keys() {
-        assert_eq!(provider_keys(), ["claude", "codex", "opencode"]);
+        assert_eq!(provider_keys(), ["claude", "codex", "gemini", "opencode"]);
         for registered in smaller_talk_domain::PROVIDERS {
             assert_eq!(
                 provider(&json!({ "provider": registered.key() })),
@@ -843,7 +843,7 @@ mod tests {
         assert_eq!(provider(&json!({})), Ok(None));
         assert_eq!(
             provider(&json!({ "provider": "other" })),
-            Err("Unknown provider \"other\": use claude or codex or opencode.".into())
+            Err("Unknown provider \"other\": use claude or codex or gemini or opencode.".into())
         );
     }
 

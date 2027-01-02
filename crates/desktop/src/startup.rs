@@ -47,7 +47,7 @@ fn resolve_executable(
     if let Some(path) = explicit {
         return path;
     }
-    let name = provider.key();
+    let name = provider.executable_name();
     if let Some(path) = path
         && let Some(found) = std::env::split_paths(&path)
             .map(|p| p.join(name))

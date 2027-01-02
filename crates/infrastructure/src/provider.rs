@@ -37,6 +37,14 @@ pub(crate) trait NativeCli: Send + Sync {
     /// How long a model list stays fresh, or `None` until a refresh or configuration change.
     fn catalog_lifetime(&self) -> Option<Duration>;
     async fn capabilities(&self, launch: Launch) -> Result<ProviderCapabilities, ExecutionError>;
+    /// Reconcile discovered account defaults with what an established native turn reports.
+    fn merge_turn_catalog(
+        &self,
+        _cached: Option<&ProviderCapabilities>,
+        reported: ProviderCapabilities,
+    ) -> ProviderCapabilities {
+        reported
+    }
     /// `catalog_updated` takes a model list the CLI reports while a turn starts.
     async fn execute(
         &self,

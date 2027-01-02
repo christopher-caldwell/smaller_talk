@@ -6,7 +6,12 @@ use std::{
     sync::LazyLock,
 };
 
-pub const PROVIDERS: [Provider; 3] = [Provider::Codex, Provider::Claude, Provider::OpenCode];
+pub const PROVIDERS: [Provider; 4] = [
+    Provider::Codex,
+    Provider::Claude,
+    Provider::OpenCode,
+    Provider::Gemini,
+];
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

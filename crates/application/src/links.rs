@@ -770,6 +770,19 @@ pub(crate) async fn derived_settings(
         ));
     }
     let same = provider == parent.provider;
+    if !same
+        && !provider
+            .supported_permissions()
+            .contains(&parent.permission_mode())
+        && !provider
+            .supported_permissions()
+            .contains(&PermissionMode::Supervised)
+    {
+        return Err(format!(
+            "{} cannot inherit the caller's permission mode. Start the chat with that provider's permissions explicitly.",
+            provider.label()
+        ));
+    }
     let mut model = input
         .model
         .clone()

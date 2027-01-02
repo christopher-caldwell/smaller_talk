@@ -1,10 +1,10 @@
 # Smaller Talk
 
-Smaller Talk is a native macOS chat app for Codex, Claude Code and OpenCode. Organize chats by project, work in split panes, and switch providers while keeping your conversation history on your Mac.
+Smaller Talk is a native macOS chat app for Codex, Claude Code, OpenCode and Gemini. Organize chats by project, work in split panes, and switch providers while keeping your conversation history on your Mac.
 
 ## Install on Mac
 
-1. Set up Codex CLI, Claude Code or [OpenCode](docs/opencode.md).
+1. Set up Codex CLI, Claude Code, [OpenCode](docs/opencode.md), or [Gemini](docs/gemini.md).
 2. [Download the latest Apple Silicon DMG](https://github.com/christopher-caldwell/smaller_talk/releases/latest). Open it, drag **Smaller Talk** to **Applications**, then eject the disk image.
 3. Open **Smaller Talk** and choose **Set Up**. If the app can’t find your CLI, [set its path in Settings](docs/settings-git-response-display.md#settings-and-models).
 

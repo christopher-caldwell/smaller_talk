@@ -2,6 +2,7 @@ use crate::{
     ClaudeAdapter, CodexAdapter,
     claude::ClaudeCli,
     codex::CodexCli,
+    gemini::GeminiCli,
     opencode::OpenCodeCli,
     provider::{Launch, NativeCli, Turn},
 };
@@ -36,6 +37,7 @@ pub struct AgentRouter {
     codex: CodexCli,
     claude: ClaudeCli,
     opencode: OpenCodeCli,
+    gemini: GeminiCli,
 }
 impl AgentRouter {
     /// Each chat whose parked Claude process started a reply by itself when background work
@@ -58,7 +60,7 @@ impl AgentRouter {
             Provider::Codex => (codex.executable().into(), true),
             Provider::Claude => (claude.executable().into(), true),
             // Off until configured, as for a new installation.
-            Provider::OpenCode => (provider.key().into(), false),
+            Provider::OpenCode | Provider::Gemini => (provider.executable_name().into(), false),
         })
     }
 
@@ -80,6 +82,7 @@ impl AgentRouter {
             codex: CodexCli::default(),
             claude: ClaudeCli::default(),
             opencode: OpenCodeCli::default(),
+            gemini: GeminiCli::default(),
             connections: Mutex::new(connections.into()),
         })
     }
@@ -89,6 +92,7 @@ impl AgentRouter {
             Provider::Codex => &self.codex,
             Provider::Claude => &self.claude,
             Provider::OpenCode => &self.opencode,
+            Provider::Gemini => &self.gemini,
         }
     }
     pub(crate) fn launch(&self, provider: Provider) -> Result<Launch, ExecutionError> {
@@ -154,7 +158,7 @@ impl AgentRouter {
         let launch = self.launch_for(connection);
         let revision = launch.revision;
         let catalog = cli.capabilities(launch).await?;
-        self.save_catalog(provider, revision, catalog.clone())?;
+        self.save_catalog(provider, revision, catalog.clone(), false)?;
         Ok(catalog)
     }
 
@@ -163,7 +167,8 @@ impl AgentRouter {
         provider: Provider,
         revision: u64,
         catalog: ProviderCapabilities,
-    ) -> Result<(), ExecutionError> {
+        from_turn: bool,
+    ) -> Result<ProviderCapabilities, ExecutionError> {
         let mut connections = self
             .connections
             .lock()
@@ -174,8 +179,14 @@ impl AgentRouter {
                 "Provider configuration changed during discovery. Refresh to try again.",
             ));
         }
-        current.catalog = Some((Instant::now(), catalog));
-        Ok(())
+        let catalog = if from_turn {
+            self.cli(provider)
+                .merge_turn_catalog(current.catalog.as_ref().map(|(_, cached)| cached), catalog)
+        } else {
+            catalog
+        };
+        current.catalog = Some((Instant::now(), catalog.clone()));
+        Ok(catalog)
     }
 }
 #[async_trait]
@@ -262,10 +273,7 @@ impl ExecutionAdapter for AgentRouter {
         let revision = launch.revision;
         let updates = events.clone();
         let catalog_updated = |catalog: ProviderCapabilities| {
-            if self
-                .save_catalog(provider, revision, catalog.clone())
-                .is_ok()
-            {
+            if let Ok(catalog) = self.save_catalog(provider, revision, catalog, true) {
                 let _ = updates.send(ExecutionEvent::CatalogUpdated { catalog, revision });
             }
         };

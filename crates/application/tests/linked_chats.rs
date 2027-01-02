@@ -330,8 +330,12 @@ async fn start_chat_follows_plan_mode_limits_and_named_models() {
         ),
         (json!({"brief":"b","title":"t","effort":"max"}), "Effort"),
         (
-            json!({"brief":"b","title":"t","provider":"gemini"}),
+            json!({"brief":"b","title":"t","provider":"fixture-unknown"}),
             "Unknown provider",
+        ),
+        (
+            json!({"brief":"b","title":"t","provider":"gemini"}),
+            "Gemini is turned off",
         ),
     ] {
         let (text, error) = call(&run, "start_chat", arguments).await;

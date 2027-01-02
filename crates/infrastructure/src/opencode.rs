@@ -1,22 +1,19 @@
 //! OpenCode through its Agent Client Protocol server. The CLI keeps its own accounts,
 //! settings, instruction files and models; a process here lasts for one operation.
-mod acp;
 mod config;
 mod skills;
 pub(crate) use skills::config_dir;
-mod turn;
 
 use crate::{
+    acp::{Acp, turn},
     live_processes::LiveProcesses,
     provider::{Launch, NativeCli, Turn},
 };
-use acp::Acp;
 use async_trait::async_trait;
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use smaller_talk_application::{
     CompactionOutcome, CompactionRequest, DiagnosticEvent, ExecutionError, ExecutionEvent,
-    ExecutionRequest, TextGenerationInput,
+    TextGenerationInput,
 };
 use smaller_talk_domain::*;
 use std::{
@@ -24,10 +21,7 @@ use std::{
     process::Output,
     time::Duration,
 };
-use tokio::{process::Command, time::timeout};
-
-/// A summary is a model call over the whole session.
-const COMPACTION_LIMIT: Duration = Duration::from_secs(600);
+use tokio::process::Command;
 
 #[derive(Default)]
 pub(crate) struct OpenCodeCli {
@@ -136,7 +130,7 @@ async fn select(
         failed("request_rejected");
         return Err(SelectionFailure::Option(ExecutionError::new(format!(
             "OpenCode rejected {what} {value:?}: {}",
-            acp::rpc_error(&frame)
+            acp.rpc_error(&frame)
         ))));
     }
     let next = frame["result"].take();
@@ -234,7 +228,16 @@ impl OpenCodeCli {
         if supervised {
             config::verify_supervised(check, workspace).await?;
         }
-        Acp::start(command, workspace, &self.live, Some(chat), config_file).await
+        command.arg("acp");
+        Acp::start(
+            command,
+            Provider::OpenCode,
+            workspace,
+            &self.live,
+            Some(chat),
+            config_file,
+        )
+        .await
     }
 
     async fn run(&self, turn: Turn, launch: Launch) -> Result<(), ExecutionError> {
@@ -263,7 +266,7 @@ impl OpenCodeCli {
                 .into_iter()
                 .find(|d| d.reference == request.skills[0].reference)
         };
-        let prompt = prompt(&request).await?;
+        let prompt = turn::prompt(&request).await?;
         let instructions = Instructions::write(&request.instructions)?;
         let mut acp = self
             .open(
@@ -294,7 +297,7 @@ impl OpenCodeCli {
         let ready = async {
             apply_settings(&mut acp, &session, state, &request.settings).await?;
             if let Some(skill) = &selected {
-                advertised(&mut acp, skill).await?;
+                turn::require_skill(&mut acp, skill).await?;
             }
             Ok::<_, ExecutionError>(())
         }
@@ -341,59 +344,7 @@ impl OpenCodeCli {
             )
             .await?;
         apply_settings(&mut acp, session, state, &request.settings).await?;
-        timeout(COMPACTION_LIMIT, async {
-            let turn = acp
-                .send(
-                    "session/prompt",
-                    json!({"sessionId": session, "prompt": [{"type": "text", "text": "/compact"}]}),
-                )
-                .await?;
-            let mut completed = false;
-            loop {
-                let frame = acp.next().await?;
-                if frame.get("method").is_some() {
-                    if let Some(id) = frame.get("id") {
-                        acp.refuse(id).await?;
-                    }
-                    let update = &frame["params"]["update"];
-                    if frame["params"]["sessionId"] == session
-                        && update["sessionUpdate"] == "compaction_update"
-                        && update["_meta"]["opencode/child-session"].is_null()
-                    {
-                        match update["status"].as_str() {
-                            Some("completed") => completed = true,
-                            Some("failed" | "cancelled") => {
-                                return Err(ExecutionError::new(format!(
-                                    "OpenCode could not compact this session: {}",
-                                    update["error"]["message"]
-                                        .as_str()
-                                        .or_else(|| update["error"].as_str())
-                                        .unwrap_or("compaction did not finish")
-                                )));
-                            }
-                            _ => {}
-                        }
-                    }
-                } else if frame["id"] == turn {
-                    if frame.get("error").is_some() {
-                        return Err(acp::rpc_error(&frame));
-                    }
-                    return if completed && frame["result"]["stopReason"] == "end_turn" {
-                        Ok(CompactionOutcome::Compacted)
-                    } else {
-                        Err(ExecutionError::new(
-                            "OpenCode finished without confirming context compaction.",
-                        ))
-                    };
-                }
-            }
-        })
-        .await
-        .map_err(|_| {
-            ExecutionError::new(
-                "OpenCode compaction timed out; its outcome is uncertain. Review the session before trying again.",
-            )
-        })?
+        turn::compact(&mut acp, session).await
     }
 
     /// The models of the global configuration, from a session that is deleted afterwards.
@@ -401,7 +352,12 @@ impl OpenCodeCli {
         let folder = tempfile::tempdir()
             .map_err(|e| ExecutionError::with_source("Could not prepare model discovery", e))?;
         let mut acp = Acp::start(
-            Command::new(executable),
+            {
+                let mut command = Command::new(executable);
+                command.arg("acp");
+                command
+            },
+            Provider::OpenCode,
             folder.path(),
             &self.live,
             None,
@@ -481,73 +437,6 @@ impl OpenCodeCli {
             models,
         })
     }
-}
-
-/// The CLI runs `/name` as a skill only if this session lists that skill under the name.
-async fn advertised(acp: &mut Acp, skill: &SkillDescriptor) -> Result<(), ExecutionError> {
-    // The list follows the session's reply.
-    let _ = timeout(Duration::from_secs(5), async {
-        while acp.commands.is_empty() {
-            acp.next().await?;
-        }
-        Ok::<_, ExecutionError>(())
-    })
-    .await;
-    if acp.commands.iter().any(|(name, description)| {
-        *name == skill.reference.name
-            && (skill.description.is_empty() || description.trim() == skill.description)
-    }) {
-        Ok(())
-    } else {
-        Err(ExecutionError::new(format!(
-            "OpenCode did not advertise the selected ${} skill. Refresh Skills or remove the selection.",
-            skill.reference.name
-        )))
-    }
-}
-
-/// Earlier context is for the model only, so that the message itself still starts the text the
-/// CLI checks for a command.
-async fn prompt(request: &ExecutionRequest) -> Result<Vec<Value>, ExecutionError> {
-    let mut blocks = Vec::new();
-    if let Some(prior) = &request.prior_context {
-        blocks.push(
-            json!({"type": "text", "text": prior, "annotations": {"audience": ["assistant"]}}),
-        );
-    }
-    for image in request.attachments.iter().filter(|a| a.is_image()) {
-        let bytes = tokio::fs::read(&image.path)
-            .await
-            .map_err(|e| ExecutionError::with_source("Could not read image", e))?;
-        if bytes.len() > 10 * 1024 * 1024 {
-            return Err(ExecutionError::new("Image exceeds 10 MiB"));
-        }
-        blocks.push(
-            json!({"type": "image", "mimeType": image.mime_type, "data": STANDARD.encode(bytes)}),
-        );
-    }
-    let mut text = match request.skills.first() {
-        Some(mention) => format!(
-            "/{} {}{}",
-            mention.reference.name,
-            &request.prompt[..mention.range.start],
-            &request.prompt[mention.range.end..]
-        ),
-        None => request.prompt.clone(),
-    };
-    for file in &request.attachments {
-        text.push_str(&format!(
-            "\n\n[Attached file {:?}, saved at {}]",
-            file.name,
-            file.path.display()
-        ));
-    }
-    for input in &request.retry_inputs {
-        text.push_str("\n\n");
-        text.push_str(&input.text_with_files());
-    }
-    blocks.push(json!({"type": "text", "text": text}));
-    Ok(blocks)
 }
 
 #[async_trait]

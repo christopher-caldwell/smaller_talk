@@ -4,6 +4,7 @@ mod questions;
 
 fn send_button(id: &'static str, can_send: bool, queued_action: bool) -> gpui::Stateful<gpui::Div> {
     compact_button_with_hover(id, "", if can_send { ACCENT } else { PANEL_HOVER })
+        .debug_selector(|| id.into())
         .aria_label(if queued_action {
             "Queue message"
         } else {
@@ -88,7 +89,10 @@ impl ChatsView {
                     .unwrap_or_else(|| "Default".into())
             });
         let answering = state.pending.as_ref().is_some_and(|p| p.request.deferred);
-        let queued_action = !answering
+        let usage_command =
+            composer_command(state.composer.read(cx).text()) == ComposerCommand::Usage;
+        let queued_action = !usage_command
+            && !answering
             && (working
                 || self
                     .queues
@@ -115,11 +119,10 @@ impl ChatsView {
                         .iter()
                         .any(|e| e.reference == m.reference && e.unavailable.is_none()))
         });
-        let can_send = selected_skills_valid
+        let can_send = (usage_command
+            || selected_skills_valid && provider_ready && model_available)
             && state.loaded
             && provider_enabled
-            && provider_ready
-            && model_available
             && !self.global_settings_save.is_saving()
             && !self.command_pending.contains(&id)
             && !self.navigation_pending.contains(&id)
@@ -134,13 +137,13 @@ impl ChatsView {
                 || !state.attachments.is_empty()
                 || !state.annotations.is_empty());
         let send = send_button("send-message", can_send, queued_action)
-            .tooltip(hint(if !selected_skills_valid {
+            .tooltip(hint(if !usage_command && !selected_skills_valid {
                 "Replace or remove unresolved skills before sending"
             } else if !provider_enabled {
                 "Enable this provider in Settings or choose another model"
-            } else if !provider_ready {
+            } else if !usage_command && !provider_ready {
                 "Check provider installation and sign-in in Settings, then Refresh"
-            } else if !model_available {
+            } else if !usage_command && !model_available {
                 "Choose an available model before sending"
             } else if self.global_settings_save.is_saving() {
                 "Saving global settings…"
@@ -152,6 +155,8 @@ impl ChatsView {
                 "Saving chat settings…"
             } else if state.settings_error {
                 "Resolve the settings error before sending"
+            } else if usage_command {
+                "Show provider usage"
             } else if queued_action {
                 "Queue message"
             } else {

@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use smaller_talk_application::{
     CompactionOutcome, CompactionRequest, DiagnosticEvent, ExecutionError, ExecutionEvent,
-    TextGenerationInput,
+    ProviderUsage, TextGenerationInput,
 };
 use smaller_talk_domain::*;
 use std::{
@@ -439,6 +439,22 @@ impl OpenCodeCli {
     }
 }
 
+fn opencode_usage(report: &Value) -> Result<ProviderUsage, ExecutionError> {
+    let (Some(sessions), Some(input), Some(output), Some(cost)) = (
+        report["sessions"].as_u64(),
+        report["tokens"]["input"].as_u64(),
+        report["tokens"]["output"].as_u64(),
+        report["cost"].as_f64(),
+    ) else {
+        return Err(ExecutionError::new(
+            "OpenCode returned an unreadable stats report.",
+        ));
+    };
+    Ok(ProviderUsage::Report(format!(
+        "OpenCode local stats, last 7 days\n{sessions} sessions · {input} input tokens · {output} output tokens · ${cost:.2} recorded cost"
+    )))
+}
+
 #[async_trait]
 impl NativeCli for OpenCodeCli {
     fn readiness_args(&self) -> &'static [&'static str] {
@@ -464,6 +480,16 @@ impl NativeCli for OpenCodeCli {
     async fn capabilities(&self, launch: Launch) -> Result<ProviderCapabilities, ExecutionError> {
         self.models(&launch.executable).await
     }
+    async fn usage(&self, launch: Launch) -> Result<ProviderUsage, ExecutionError> {
+        let report = crate::usage::read_cli_report(
+            &launch.executable,
+            &["stats", "--days", "7", "--json"],
+            "OpenCode stats",
+        )
+        .await?;
+        opencode_usage(&report)
+    }
+
     async fn execute(
         &self,
         launch: Launch,

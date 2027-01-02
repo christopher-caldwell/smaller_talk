@@ -33,13 +33,13 @@ export const Dock: FC<Props> = ({ chat, unsent, onUnsent, onStarted, control }) 
         ? startChat({ ...submission, chat, project: unsent.project, choice: choice! })
         : sendMessage(chat, submission)
     },
-    onSuccess: (_, { body }) => {
+    onSuccess: (result, { body }) => {
       // Keep anything typed or attached after this was sent.
       change((old) => ({
         text: old.text.trim() === body.text ? '' : old.text,
         files: old.files.filter(({ id }) => !body.attachments.includes(id)),
       }))
-      if (unsent) onStarted()
+      if (unsent && !result.usage) onStarted()
     },
     onError: (error) => {
       // A definite refusal saved nothing. Otherwise keep the identity for the retry.
@@ -82,6 +82,7 @@ export const Dock: FC<Props> = ({ chat, unsent, onUnsent, onStarted, control }) 
         onSend={() => (choice || !unsent ? submit() : setPicking(true))}
         onStop={attempt && !control.stopping ? () => stop.mutate(attempt) : undefined}
         sending={send.isPending}
+        notice={send.data?.usage?.provider === choice?.provider ? send.data?.usage?.report : undefined}
         error={
           unconfirmed
             ? 'Not confirmed. Send again to check; it will not be sent twice.'

@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use smaller_talk_application::{
     DiagnosticEvent, ExecutionAdapter, ExecutionError, ExecutionEvent, ExecutionRequest,
-    SteerCommand, SteerOutcome,
+    ProviderUsage, SteerCommand, SteerOutcome, UsageUpdate,
 };
 use smaller_talk_domain::*;
 use tokio::{
@@ -13,6 +13,36 @@ use tokio::{
     sync::mpsc,
     time::{Instant, sleep_until, timeout, timeout_at},
 };
+
+fn codex_account_usage(response: &Value) -> ProviderUsage {
+    let mut lines = Vec::new();
+    let limits = response["rateLimitsByLimitId"]
+        .as_object()
+        .filter(|map| !map.is_empty());
+    let primary = &response["rateLimits"];
+    for (id, bucket) in limits
+        .into_iter()
+        .flat_map(|map| map.iter().map(|(id, bucket)| (id.as_str(), bucket)))
+        .chain(limits.is_none().then_some(("codex", primary)))
+    {
+        let label = bucket["limitName"].as_str().unwrap_or(id);
+        for update in crate::usage::codex_windows(bucket) {
+            if let UsageUpdate::Remaining {
+                window_minutes,
+                percent,
+                ..
+            } = update
+            {
+                let window = crate::usage::window_label(window_minutes);
+                lines.push(format!("{label} · {window} · {percent}% left"));
+            }
+        }
+    }
+    if lines.is_empty() {
+        lines.push("Codex reported no usage limits for this account.".into());
+    }
+    ProviderUsage::Report(lines.join("\n"))
+}
 
 const ADAPTER_KEY: &str = "codex";
 const CLIENT_NAME: &str = "smaller_talk";
@@ -232,6 +262,51 @@ impl CodexAdapter {
             if timeout(Duration::from_secs(2), child.wait()).await.is_err() { let _ = child.kill().await; let _ = child.wait().await; }
             Ok(entries)
         }).await.map_err(|_| ExecutionError::new("Codex skill discovery timed out"))?
+    }
+
+    async fn account_usage(&self) -> Result<ProviderUsage, ExecutionError> {
+        timeout(Duration::from_secs(25), async {
+            let mut child = Command::new(&self.executable)
+                .args(["app-server", "--stdio"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .map_err(|error| {
+                    ExecutionError::with_source("Could not start Codex usage", error)
+                })?;
+            let mut stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| ExecutionError::new("Codex stdin is unavailable"))?;
+            let mut stdout = BufReader::new(
+                child
+                    .stdout
+                    .take()
+                    .ok_or_else(|| ExecutionError::new("Codex stdout is unavailable"))?,
+            );
+            send_request(
+                &mut stdin,
+                1,
+                "initialize",
+                json!({
+                    "clientInfo": {"name": CLIENT_NAME, "version": CLIENT_VERSION},
+                }),
+            )
+            .await?;
+            read_response(&mut stdout, &mut stdin, 1).await?;
+            send_notification(&mut stdin, "initialized", json!({})).await?;
+            send_request(&mut stdin, 2, "account/rateLimits/read", Value::Null).await?;
+            let response = read_response(&mut stdout, &mut stdin, 2).await?;
+            drop(stdin);
+            if timeout(Duration::from_secs(2), child.wait()).await.is_err() {
+                let _ = child.kill().await;
+            }
+            Ok(codex_account_usage(&response))
+        })
+        .await
+        .map_err(|_| ExecutionError::new("Codex usage timed out."))?
     }
 
     async fn discover_models(&self) -> Result<ProviderCapabilities, ExecutionError> {

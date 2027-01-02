@@ -199,6 +199,13 @@ impl ExecutionRequest {
     }
 }
 
+/// Usage information obtained without starting a conversation turn.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProviderUsage {
+    Report(String),
+    LastReported { refresh_hint: &'static str },
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum UsageUpdate {
     Context {
@@ -276,6 +283,12 @@ pub struct SendMessageInput {
 
 #[async_trait]
 pub trait ExecutionAdapter: Send + Sync {
+    async fn usage(&self, _provider: Provider) -> Result<ProviderUsage, ExecutionError> {
+        Err(ExecutionError::new(
+            "Usage is unavailable for this provider.",
+        ))
+    }
+
     async fn compact(
         &self,
         _request: CompactionRequest,
@@ -544,6 +557,14 @@ impl Drop for ActiveTurnGuard<'_> {
 }
 
 impl ConversationService {
+    /// Read provider usage independently of chat, model, queue, or session state.
+    pub async fn provider_usage(
+        &self,
+        provider: Provider,
+    ) -> Result<ProviderUsage, ExecutionError> {
+        self.executor.usage(provider).await
+    }
+
     /// A busy chat returns None. A poisoned lock means turn state is unavailable.
     fn try_reserve_chat(&self, id: Uuid) -> Result<Option<ActiveTurnGuard<'_>>, ()> {
         let mut active = self.active.lock().map_err(|_| ())?;

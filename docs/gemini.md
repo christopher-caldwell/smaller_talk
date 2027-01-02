@@ -11,3 +11,5 @@ Smaller Talk connects to Google's installed Antigravity CLI through `agy acp`.
 Gemini uses Antigravity's permissions. Plan mode, images, and linked-chat tools depend on the capabilities advertised by the installed CLI. Thinking levels appear when Antigravity reports them for a model. Gemini keeps its own native session, and Smaller Talk reopens it when you return to the chat. In-flight steering and response shortening are unavailable.
 
 Smaller Talk runs `/compact` through Antigravity’s headless CLI and reports success only after it confirms a checkpoint for the same session and selected model. Declining an approval can finish a Gemini turn without adding an assistant message.
+
+Submit `/usage` on your Mac or phone to see account quota for the signed-in Antigravity account. Smaller Talk runs `agy usage --json` without opening a chat session or sending a model prompt.

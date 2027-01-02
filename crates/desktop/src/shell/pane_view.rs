@@ -407,7 +407,15 @@ impl ChatsView {
                     .py_1()
                     .flex()
                     .justify_center()
-                    .child(div().w_full().max_w(px(800.)).child(muted(notice.clone()))),
+                    .child(
+                        div()
+                            .id("command-notice")
+                            .w_full()
+                            .max_w(px(800.))
+                            .max_h(px(108.))
+                            .overflow_y_scroll()
+                            .child(muted(notice.clone())),
+                    ),
             );
         }
         if let Some(error) = error {

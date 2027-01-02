@@ -17,10 +17,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use smaller_talk_application::{
-    CardAnswer, ModelChoice, RemoteCard, RemoteChat, RemoteControl, RemoteError, StartRemoteChat,
-    phone_permission_allowed,
+    CardAnswer, ModelChoice, ProviderUsage, RemoteCard, RemoteChat, RemoteControl, RemoteError,
+    RemoteSubmission, StartRemoteChat, phone_permission_allowed,
 };
-use smaller_talk_domain::{Attachment, InteractionKind, PermissionMode, Provider};
+use smaller_talk_domain::{
+    Attachment, ComposerCommand, InteractionKind, PermissionMode, Provider, composer_command,
+};
 use std::{
     collections::{BTreeMap, HashMap},
     path::PathBuf,
@@ -259,16 +261,38 @@ struct Start {
     attachments: Vec<String>,
 }
 
+fn submission_reply(result: RemoteSubmission) -> Reply {
+    match result {
+        RemoteSubmission::Submitted => done(),
+        RemoteSubmission::Usage { provider, report } => {
+            let report = match report {
+                ProviderUsage::Report(report) => report,
+                ProviderUsage::LastReported { refresh_hint } => refresh_hint.into(),
+            };
+            Ok(Json(
+                json!({ "ok": true, "usage": { "provider": provider.key(), "report": report } }),
+            ))
+        }
+    }
+}
+
 async fn start(State(app): State<App>, headers: HeaderMap, Json(input): Json<Start>) -> Reply {
     let (control, device) = context(&app, &headers)?;
-    let digest = digest(&(device, &input));
-    let mut receipts = control.receipts.lock().await;
+    let query = composer_command(&input.text) == ComposerCommand::Usage;
+    // Usage has no write to deduplicate and can run while other devices submit messages.
+    let receipt = if query {
+        None
+    } else {
+        Some((control.receipts.lock().await, digest(&(device, &input))))
+    };
     context(&app, &headers)?;
-    if repeated(&receipts, input.operation, &digest)? {
+    if let Some((receipts, digest)) = &receipt
+        && repeated(receipts, input.operation, digest)?
+    {
         return done();
     }
     let attachments = control.held(device, &input.attachments)?;
-    control
+    let result = control
         .remote
         .start(StartRemoteChat {
             chat_id: input.chat,
@@ -279,8 +303,10 @@ async fn start(State(app): State<App>, headers: HeaderMap, Json(input): Json<Sta
             attachments,
         })
         .await?;
-    control.record(&mut receipts, input.operation, digest);
-    done()
+    if let Some((mut receipts, digest)) = receipt {
+        control.record(&mut receipts, input.operation, digest);
+    }
+    submission_reply(result)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -299,19 +325,30 @@ async fn send(
     Json(input): Json<Send>,
 ) -> Reply {
     let (control, device) = context(&app, &headers)?;
-    let digest = digest(&(device, chat, &input));
-    let mut receipts = control.receipts.lock().await;
+    let query = composer_command(&input.text) == ComposerCommand::Usage;
+    let receipt = if query {
+        None
+    } else {
+        Some((
+            control.receipts.lock().await,
+            digest(&(device, chat, &input)),
+        ))
+    };
     context(&app, &headers)?;
-    if repeated(&receipts, input.operation, &digest)? {
+    if let Some((receipts, digest)) = &receipt
+        && repeated(receipts, input.operation, digest)?
+    {
         return done();
     }
     let attachments = control.held(device, &input.attachments)?;
-    control
+    let result = control
         .remote
         .send(chat, input.operation, input.text, attachments)
         .await?;
-    control.record(&mut receipts, input.operation, digest);
-    done()
+    if let Some((mut receipts, digest)) = receipt {
+        control.record(&mut receipts, input.operation, digest);
+    }
+    submission_reply(result)
 }
 
 #[derive(Deserialize)]

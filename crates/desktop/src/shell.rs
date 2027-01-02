@@ -405,6 +405,7 @@ enum UiEvent {
     ArchiveChanged(Uuid, Result<Chat, String>),
     ArchiveSearch(u64, Result<Vec<SearchHit>, String>),
     CompactionAccepted(Uuid, Draft, Result<(), String>),
+    UsageReported(Uuid, Provider, Draft, Result<ProviderUsage, String>),
     QueueEdited(Uuid, Result<Draft, String>),
     Skills(
         u64,
@@ -1351,6 +1352,38 @@ impl ChatsView {
                     }
                     Err(e) => self.banner = Some(e),
                 }
+            }
+            UiEvent::UsageReported(id, provider, draft, result) => {
+                self.command_pending.remove(&id);
+                if let Some(state) = self.states.get_mut(&id)
+                    && state.preferences.execution.provider == provider
+                {
+                    match result {
+                        Ok(report) => {
+                            let notice = match report {
+                                ProviderUsage::Report(report) => report,
+                                ProviderUsage::LastReported { refresh_hint } => {
+                                    match self.usage.summary(
+                                        id,
+                                        provider,
+                                        chrono::Utc::now().timestamp(),
+                                    ) {
+                                        Some(summary) => format!(
+                                            "Last reported usage · {summary}\n{refresh_hint}"
+                                        ),
+                                        None => format!("No usage reported yet. {refresh_hint}"),
+                                    }
+                                }
+                            };
+                            self.command_notices.insert(id, notice);
+                            if state.composer.read(cx).draft(state.attachments.clone()) == draft {
+                                state.composer.update(cx, |e, cx| e.reset(cx));
+                            }
+                        }
+                        Err(error) => state.error = Some(error),
+                    }
+                }
+                self.draft_changed(id, cx);
             }
             UiEvent::CompactionAccepted(id, draft, result) => {
                 self.command_pending.remove(&id);
@@ -2429,7 +2462,7 @@ impl ChatsView {
                 return;
             }
         }
-        if self.navigation_pending.contains(&id) {
+        if self.navigation_pending.contains(&id) || self.command_pending.contains(&id) {
             return;
         }
         if self.try_command(id, cx) {

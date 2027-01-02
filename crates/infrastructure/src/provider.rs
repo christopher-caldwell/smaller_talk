@@ -4,7 +4,7 @@ use crate::SkillLocations;
 use async_trait::async_trait;
 use smaller_talk_application::{
     CompactionOutcome, CompactionRequest, ExecutionError, ExecutionEvent, ExecutionRequest,
-    SteerCommand, TextGenerationInput,
+    ProviderUsage, SteerCommand, TextGenerationInput,
 };
 use smaller_talk_domain::*;
 use std::{
@@ -52,6 +52,7 @@ pub(crate) trait NativeCli: Send + Sync {
         turn: Turn,
         catalog_updated: &(dyn Fn(ProviderCapabilities) + Send + Sync),
     ) -> Result<(), ExecutionError>;
+    async fn usage(&self, launch: Launch) -> Result<ProviderUsage, ExecutionError>;
     async fn compact(
         &self,
         launch: Launch,

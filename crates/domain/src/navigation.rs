@@ -53,6 +53,7 @@ pub struct SearchChatsInput {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ComposerCommand {
     Compact,
+    Usage,
     Extension(ExtensionCommand),
     Invalid(String),
     Message,
@@ -111,17 +112,21 @@ pub fn composer_command(text: &str) -> ComposerCommand {
     if token == "/extension" {
         return extension_command(text[token.len()..].trim_start_matches([' ', '\t']));
     }
-    if token != "/compact" {
+    let command = match token {
+        "/compact" => ComposerCommand::Compact,
+        "/usage" => ComposerCommand::Usage,
+        _ => {
+            return ComposerCommand::Invalid(format!(
+                "Unsupported command {token}. Available commands: /usage, /compact, /extension. Use $name for skills."
+            ));
+        }
+    };
+    if text != token {
         return ComposerCommand::Invalid(format!(
-            "Unsupported command {token}. Use /compact or /extension; use $name for skills."
+            "Use {token} alone, without arguments or other content."
         ));
     }
-    if text != token {
-        return ComposerCommand::Invalid(
-            "Use /compact alone, without arguments or other content.".into(),
-        );
-    }
-    ComposerCommand::Compact
+    command
 }
 
 #[cfg(test)]
@@ -173,6 +178,12 @@ mod tests {
             assert_eq!(composer_command(text), ComposerCommand::Message, "{text}");
         }
         assert_eq!(composer_command(" /compact \n"), ComposerCommand::Compact);
+        assert_eq!(composer_command(" /usage \n"), ComposerCommand::Usage);
+        assert_eq!(composer_command("See /usage"), ComposerCommand::Message);
+        assert!(matches!(
+            composer_command("/usage\nextra"),
+            ComposerCommand::Invalid(_)
+        ));
         assert!(matches!(
             composer_command("/compact keep this"),
             ComposerCommand::Invalid(_)

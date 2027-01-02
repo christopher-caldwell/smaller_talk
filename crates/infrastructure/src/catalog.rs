@@ -9,7 +9,7 @@ use crate::{
 use async_trait::async_trait;
 use smaller_talk_application::{
     ExecutionAdapter, ExecutionError, ExecutionEvent, ExecutionRequest, ProviderControl,
-    SteerCommand,
+    ProviderUsage, SteerCommand,
 };
 use smaller_talk_domain::*;
 use std::{
@@ -238,6 +238,10 @@ impl ProviderControl for AgentRouter {
 }
 #[async_trait]
 impl ExecutionAdapter for AgentRouter {
+    async fn usage(&self, provider: Provider) -> Result<ProviderUsage, ExecutionError> {
+        self.cli(provider).usage(self.launch(provider)?).await
+    }
+
     async fn compact(
         &self,
         request: smaller_talk_application::CompactionRequest,
@@ -297,4 +301,107 @@ impl ExecutionAdapter for AgentRouter {
         self.execute_controlled(request, events, responses, controls)
             .await
     }
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn usage_routes_to_a_native_read_without_model_or_thread_selection() {
+    use smaller_talk_application::ProviderUsage;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = |name: &str, script: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    };
+    let gemini = fixture(
+        "agy",
+        r#"#!/bin/sh
+[ "$#" = 2 ] && [ "$1" = usage ] && [ "$2" = --json ] || exit 1
+cat <<'JSON'
+{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"name":"Shared quota","window":"weekly","remaining_fraction":0.65},{"name":"Unrelated model"}]}]}}}
+JSON
+"#,
+    );
+    let opencode = fixture(
+        "opencode",
+        r#"#!/bin/sh
+[ "$#" = 4 ] && [ "$1" = stats ] && [ "$2" = --days ] && [ "$3" = 7 ] && [ "$4" = --json ] || exit 1
+cat <<'JSON'
+{"sessions":2,"tokens":{"input":7,"output":3},"cost":0.04}
+JSON
+"#,
+    );
+    let codex = fixture(
+        "codex",
+        r#"#!/usr/bin/env python3
+import json, sys
+assert sys.argv[1:] == ["app-server", "--stdio"]
+req = json.loads(sys.stdin.readline())
+assert req["method"] == "initialize"
+print(json.dumps({"id": req["id"], "result": {}}), flush=True)
+assert json.loads(sys.stdin.readline())["method"] == "initialized"
+req = json.loads(sys.stdin.readline())
+assert req["method"] == "account/rateLimits/read"
+limits = {"codex": {"limitName": "Codex", "primary": {"windowDurationMins": 300, "usedPercent": 25}}}
+print(json.dumps({"id": req["id"], "result": {"rateLimitsByLimitId": limits}}), flush=True)
+assert sys.stdin.read() == ""
+"#,
+    );
+    let claude = fixture(
+        "claude",
+        r#"#!/usr/bin/env python3
+import json, sys
+assert "--no-session-persistence" in sys.argv
+req = json.loads(sys.stdin.readline())
+assert req["request"]["subtype"] == "initialize"
+supported = not sys.argv[0].endswith("-shadowed")
+print(json.dumps({"type": "control_response", "response": {"subtype": "success", "request_id": req["request_id"], "response": {"commands": [{"name": "usage", "builtin": supported}]}}}), flush=True)
+if supported:
+    req = json.loads(sys.stdin.readline())
+    assert req["message"]["content"] == "/usage"
+    print(json.dumps({"type": "result", "local_command": "usage", "num_turns": 0, "is_error": False, "result": "Claude plan usage fixture"}), flush=True)
+else:
+    assert sys.stdin.read() == ""
+"#,
+    );
+    let shadowed = dir.path().join("claude-shadowed");
+    std::fs::copy(&claude, &shadowed).unwrap();
+    let router = AgentRouter::configured(|provider| {
+        let path = match provider {
+            Provider::Gemini => gemini.clone(),
+            Provider::OpenCode => opencode.clone(),
+            Provider::Codex => codex.clone(),
+            Provider::Claude => claude.clone(),
+        };
+        (path, true)
+    });
+    for (provider, expected) in [
+        (
+            Provider::Gemini,
+            "Gemini Models · Shared quota (weekly) · 65% left",
+        ),
+        (
+            Provider::OpenCode,
+            "OpenCode local stats, last 7 days\n2 sessions · 7 input tokens · 3 output tokens · $0.04 recorded cost",
+        ),
+        (Provider::Codex, "Codex · 5h · 75% left"),
+        (Provider::Claude, "Claude plan usage fixture"),
+    ] {
+        assert_eq!(
+            router.usage(provider).await.unwrap(),
+            ProviderUsage::Report(expected.into())
+        );
+    }
+    router.configure(Provider::Claude, shadowed, true);
+    assert!(matches!(
+        router.usage(Provider::Claude).await.unwrap(),
+        ProviderUsage::LastReported { .. }
+    ));
+
+    router.configure(Provider::Gemini, gemini, false);
+    assert!(router.usage(Provider::Gemini).await.is_err());
+    assert!(router.usage(Provider::OpenCode).await.is_ok());
 }

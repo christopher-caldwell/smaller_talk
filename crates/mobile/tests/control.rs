@@ -100,6 +100,46 @@ fn choice() -> Value {
 }
 
 #[tokio::test]
+async fn usage_is_read_only_and_belongs_to_control_devices() {
+    let mut host = host().await;
+    let url = host.mobile.start().await.unwrap();
+    let (mut client, device) = pair(&host, &url).await;
+    let unsent = Uuid::new_v4();
+    let start = json!({
+        "chat": unsent,
+        "operation": Uuid::new_v4(),
+        "choice": { "provider": "codex", "model": "test-model", "plan": false },
+        "text": "/usage",
+    });
+
+    assert_eq!(
+        post(&mut client, "/api/control/chats", start.clone())
+            .await
+            .status,
+        403
+    );
+    host.mobile.set_control(device, true).unwrap();
+    let expected = json!({"provider": "codex", "report": "Codex usage fixture"});
+    for _ in 0..2 {
+        let result = post(&mut client, "/api/control/chats", start.clone()).await;
+        assert_eq!(result.json()["usage"], expected);
+    }
+    assert!(host.db.find_chat(unsent).await.unwrap().is_none());
+
+    let chat = host.chat().await;
+    let path = format!("/api/control/chats/{chat}/messages");
+    let send = json!({"operation": Uuid::new_v4(), "text": " /usage "});
+    assert_eq!(
+        post(&mut client, &path, send).await.json()["usage"],
+        expected
+    );
+    let invalid = json!({"operation": Uuid::new_v4(), "text": "/usage extra"});
+    assert_eq!(post(&mut client, &path, invalid).await.status, 400);
+    assert!(host.db.list_messages(chat).await.unwrap().is_empty());
+    assert!(host.runs.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn read_only_devices_cannot_change_anything_and_control_is_withdrawn_at_once() {
     let host = host().await;
     let url = host.mobile.start().await.unwrap();

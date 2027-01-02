@@ -35,6 +35,13 @@ pub struct Agent(pub mpsc::UnboundedSender<Run>);
 
 #[async_trait]
 impl ExecutionAdapter for Agent {
+    async fn usage(&self, provider: Provider) -> Result<ProviderUsage, ExecutionError> {
+        Ok(ProviderUsage::Report(format!(
+            "{} usage fixture",
+            provider.label()
+        )))
+    }
+
     async fn capabilities(
         &self,
         provider: Provider,

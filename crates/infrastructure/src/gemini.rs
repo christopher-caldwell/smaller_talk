@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use smaller_talk_application::{
     CompactionOutcome, CompactionRequest, ExecutionError, ExecutionEvent, LinkedChatsEndpoint,
-    TextGenerationInput,
+    ProviderUsage, TextGenerationInput,
 };
 use smaller_talk_domain::*;
 use std::{
@@ -322,6 +322,45 @@ async fn open_session(
     Ok((session.into(), state))
 }
 
+fn gemini_usage(report: &Value) -> Result<ProviderUsage, ExecutionError> {
+    let command = &report["command"];
+    if report["status"] != "SUCCESS" || report["num_turns"] != 0 || command["name"] != "usage" {
+        return Err(ExecutionError::new(
+            "Antigravity did not return a quota report. Check your Antigravity sign-in.",
+        ));
+    }
+    let groups = command["data"]["groups"]
+        .as_array()
+        .ok_or_else(|| ExecutionError::new("Antigravity returned an unreadable quota report."))?;
+    let mut lines = Vec::new();
+    for group in groups {
+        let label = group["name"].as_str().unwrap_or("Gemini");
+        for bucket in group["buckets"].as_array().into_iter().flatten() {
+            let Some(fraction) = bucket["remaining_fraction"]
+                .as_f64()
+                .filter(|fraction| (0.0..=1.0).contains(fraction))
+            else {
+                continue;
+            };
+            let name = bucket["name"].as_str().unwrap_or("Quota");
+            let window = bucket["window"].as_str().unwrap_or_default();
+            let window = if window.is_empty() {
+                String::new()
+            } else {
+                format!(" ({window})")
+            };
+            lines.push(format!(
+                "{label} · {name}{window} · {:.0}% left",
+                fraction * 100.0
+            ));
+        }
+    }
+    if lines.is_empty() {
+        lines.push("Antigravity reported no quota balances for this account.".into());
+    }
+    Ok(ProviderUsage::Report(lines.join("\n")))
+}
+
 #[async_trait]
 impl NativeCli for GeminiCli {
     fn readiness_args(&self) -> &'static [&'static str] {
@@ -365,6 +404,16 @@ impl NativeCli for GeminiCli {
             model.is_default = previous.is_some_and(|entry| entry.is_default);
         }
         reported
+    }
+
+    async fn usage(&self, launch: Launch) -> Result<ProviderUsage, ExecutionError> {
+        let report = crate::usage::read_cli_report(
+            &launch.executable,
+            &["usage", "--json"],
+            "Antigravity usage",
+        )
+        .await?;
+        gemini_usage(&report)
     }
 
     async fn execute(

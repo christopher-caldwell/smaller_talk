@@ -115,13 +115,17 @@ impl ChatsView {
             {
                 all.push(entry("/compact · Reduce conversation context", "/compact"));
             }
+            if "/usage".starts_with(typed) {
+                all.push(entry("/usage · Show provider usage", "/usage"));
+            }
             if "/extension".starts_with(typed) {
                 all.push(entry("/extension · Install and manage", "/extension "));
             }
         }
-        // `/compact` stays listed once typed; other finished commands leave Enter to send.
         all.retain(|(_, text)| {
-            text.starts_with(typed) && (text == "/compact" || text.trim_end() != typed.trim_end())
+            text.starts_with(typed)
+                && (matches!(text.as_str(), "/compact" | "/usage")
+                    || text.trim_end() != typed.trim_end())
         });
         all
     }
@@ -178,7 +182,7 @@ impl ChatsView {
                 .child(muted(reason));
         } else if choices.is_empty() {
             content = content.child(muted(
-                "Unsupported command. Available: /compact, /extension",
+                "Unsupported command. Available commands are /usage, /compact, and /extension.",
             ));
         }
         content
@@ -212,6 +216,35 @@ impl ChatsView {
         let error = match composer_command(&draft.text) {
             ComposerCommand::Message => return false,
             ComposerCommand::Invalid(reason) => Some(reason),
+            ComposerCommand::Usage => {
+                let provider = state.preferences.execution.provider;
+                if !draft.attachments.is_empty()
+                    || !draft.skills.is_empty()
+                    || !state.panel_context.is_empty()
+                    || !state.annotations.is_empty()
+                {
+                    Some(
+                        "Use /usage alone, without attachments, skills, context, or annotations."
+                            .into(),
+                    )
+                } else {
+                    self.popup = None;
+                    self.command_pending.insert(id);
+                    self.command_notices.remove(&id);
+                    self.states.get_mut(&id).unwrap().error = None;
+                    let conversation = self.services.conversation.clone();
+                    let sender = self.sender.clone();
+                    self.services.runtime.spawn(async move {
+                        let result = conversation
+                            .provider_usage(provider)
+                            .await
+                            .map_err(|error| error.to_string());
+                        let _ = sender.send(UiEvent::UsageReported(id, provider, draft, result));
+                    });
+                    cx.notify();
+                    return true;
+                }
+            }
             ComposerCommand::Extension(command) => {
                 if !draft.attachments.is_empty()
                     || !draft.skills.is_empty()
@@ -270,6 +303,53 @@ impl ChatsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn usage_button_works_without_a_model_catalog(cx: &mut gpui::TestAppContext) {
+        use crate::shell::run_blocks::tests::{Harness, click, wait};
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut harness = Harness::new();
+        let chat = harness.chat;
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("agy");
+        std::fs::write(
+            &cli,
+            r#"#!/bin/sh
+[ "$*" = 'usage --json' ] || exit 1
+cat <<'JSON'
+{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"Gemini","buckets":[{"name":"Shared","remaining_fraction":0.5}]}]}}}
+JSON
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (view, cx) = harness.open("Previous reply", cx);
+        view.update_in(cx, |view, window, cx| {
+            view.app_settings.provider_mut(Provider::Gemini).enabled = true;
+            view.services
+                .providers
+                .configure(Provider::Gemini, cli, true);
+            let state = view.states.get_mut(&chat).unwrap();
+            state.preferences.execution.provider = Provider::Gemini;
+            state.composer.update(cx, |editor, cx| {
+                editor.set_content("/usage".into(), window, cx)
+            });
+            view.command_dismissed = Some((chat, "/usage".into()));
+            view.popup = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, _| view.selected_model(chat).is_none()));
+        click("send-message", cx);
+        wait(&view, cx, |view| view.command_notices.contains_key(&chat));
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.command_notices[&chat], "Gemini · Shared · 50% left");
+            assert!(view.states[&chat].composer.read(cx).text().is_empty());
+        });
+        assert!(harness.sent().is_empty());
+    }
 
     fn started_chat() -> Chat {
         // The value `ChatService::start_chat` returns and `started_chat` inserts.

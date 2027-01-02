@@ -23,28 +23,13 @@ struct World {
 
 impl World {
     async fn new() -> Self {
-        assert_eq!(
-            std::env::var("SMALLER_TALK_LIVE_GEMINI").as_deref(),
-            Ok("1")
-        );
-        let executable = std::env::var_os("SMALLER_TALK_GEMINI_BIN")
-            .expect("point at an authenticated Antigravity CLI");
+        let router = live_router();
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let workspace = root.join("project");
         std::fs::create_dir(&workspace).unwrap();
         let database = root.join("chats.sqlite3");
         let db = sqlite::store(&database).await;
-        let router = AgentRouter::configured(|provider| {
-            (
-                if provider == Provider::Gemini {
-                    executable.clone().into()
-                } else {
-                    PathBuf::from("fixture-missing")
-                },
-                provider == Provider::Gemini,
-            )
-        });
         let caps = router.refresh(Provider::Gemini).await.unwrap();
         let helium = caps
             .models
@@ -116,6 +101,22 @@ impl World {
             .unwrap();
         chat
     }
+}
+
+fn live_router() -> Arc<AgentRouter> {
+    assert_eq!(
+        std::env::var("SMALLER_TALK_LIVE_GEMINI").as_deref(),
+        Ok("1")
+    );
+    let executable = std::env::var_os("SMALLER_TALK_GEMINI_BIN")
+        .expect("point at an authenticated Antigravity CLI");
+    AgentRouter::configured(|provider| {
+        if provider == Provider::Gemini {
+            (PathBuf::from(&executable), true)
+        } else {
+            (PathBuf::from("fixture-missing"), false)
+        }
+    })
 }
 
 fn app_settings() -> AppSettings {
@@ -249,6 +250,27 @@ async fn binding(db: &SqliteChatStore, chat: Uuid) -> ExecutionBinding {
 }
 
 #[tokio::test]
+#[ignore = "queries native Antigravity account usage without model inference"]
+async fn usage_queries_quota_without_creating_a_chat_or_binding() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = sqlite::store(&temp.path().join("chats.sqlite3")).await;
+    let service = ConversationService::new(
+        db.clone(),
+        db.clone(),
+        db.clone(),
+        db.clone(),
+        live_router(),
+        temp.path().into(),
+    );
+    let report = tokio::time::timeout(LIMIT, service.provider_usage(Provider::Gemini))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(report, ProviderUsage::Report(text) if text.contains("% left")));
+    assert!(db.list_chats().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 #[ignore = "uses the live account; creates only a temporary project and database"]
 async fn selected_skill_and_image_are_sent_through_the_app_service() {
     let world = World::new().await;
@@ -338,10 +360,7 @@ async fn compact_and_reopen_keep_context_and_instruction_edits_replace_the_sessi
         composer_command("/compact extra"),
         ComposerCommand::Invalid(_)
     ));
-    assert!(matches!(
-        composer_command("/usage"),
-        ComposerCommand::Invalid(_)
-    ));
+    assert_eq!(composer_command("/usage"), ComposerCommand::Usage);
     let compacted = tokio::time::timeout(LIMIT, service.compact_conversation(chat)).await;
     assert_eq!(world.db.list_messages(chat).await.unwrap(), before);
     assert_eq!(binding(&world.db, chat).await, original);

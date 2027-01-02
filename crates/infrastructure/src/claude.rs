@@ -933,6 +933,7 @@ fn model_catalog(data: &Value) -> Result<ProviderCapabilities, ExecutionError> {
                 .flatten()
                 .filter_map(|v| v.as_str().map(str::to_owned))
                 .collect(),
+            efforts_known: true,
             default_effort: None,
             images: true,
             is_default: model["value"] == "default",

@@ -1749,7 +1749,7 @@ fn validate_selection(
         ExecutionError::new("The selected model is unavailable. Choose a model from the picker.")
     })?;
     if let Some(effort) = &settings.effort
-        && !model.efforts.contains(effort)
+        && !model.allows_effort(effort)
     {
         return Err(ExecutionError::new(
             "The selected effort is unavailable for this model.",

@@ -107,6 +107,7 @@ fn catalog(state: &Value, images: bool) -> Result<ProviderCapabilities, Executio
             id: id.into(),
             label: model["name"].as_str().unwrap_or(id).into(),
             efforts,
+            efforts_known: is_default,
             default_effort,
             images,
             is_default,
@@ -255,17 +256,12 @@ async fn open_session(
     binding: Option<&ExecutionBinding>,
     instructions: &InstructionSnapshot,
     model: Option<&str>,
-    links: Option<&LinkedChatsEndpoint>,
+    links: Option<(&LinkedChatsEndpoint, &str)>,
 ) -> Result<(String, Value), ExecutionError> {
     let mut servers = Vec::new();
-    if let Some(endpoint) = links {
-        if acp.capabilities["mcpCapabilities"]["http"] != true {
-            return Err(ExecutionError::new(
-                "This Antigravity version cannot connect linked chats over HTTP.",
-            ));
-        }
+    if let Some((endpoint, server)) = links {
         servers.push(json!({
-            "type":"http", "name": crate::linked_chats::server_name(workspace), "url": endpoint.url,
+            "type":"http", "name": server, "url": endpoint.url,
             "headers":[{"name":"Authorization","value":format!("Bearer {}", endpoint.token)}]
         }));
     }
@@ -383,24 +379,46 @@ impl NativeCli for GeminiCli {
         self.models(&launch.executable).await
     }
 
+    fn merge_discovered_catalog(
+        &self,
+        cached: Option<&ProviderCapabilities>,
+        mut reported: ProviderCapabilities,
+    ) -> ProviderCapabilities {
+        if let Some(cached) = cached {
+            for model in reported
+                .models
+                .iter_mut()
+                .filter(|model| !model.efforts_known)
+            {
+                if let Some(previous) = cached.models.iter().find(|entry| entry.id == model.id) {
+                    // Keep suggestions visible, but let the native session validate them.
+                    model.efforts.clone_from(&previous.efforts);
+                }
+            }
+        }
+        reported
+    }
+
     fn merge_turn_catalog(
         &self,
         cached: Option<&ProviderCapabilities>,
         mut reported: ProviderCapabilities,
     ) -> ProviderCapabilities {
-        let Some(cached) = cached else {
-            return reported;
-        };
-        // The active session's model is only the scope of its thinking levels.
-        // It does not change the account default or the levels verified for other models.
+        // A turn reports the levels for its selected model. Only account discovery
+        // establishes defaults, because a new or resumed session can have its own overrides.
         for model in &mut reported.models {
-            let previous = cached.models.iter().find(|entry| entry.id == model.id);
-            if !model.is_default
+            let previous =
+                cached.and_then(|catalog| catalog.models.iter().find(|entry| entry.id == model.id));
+            if !model.efforts_known
                 && let Some(previous) = previous
             {
                 model.efforts.clone_from(&previous.efforts);
-                model.default_effort.clone_from(&previous.default_effort);
+                model.efforts_known = previous.efforts_known;
             }
+            model.default_effort = previous
+                .and_then(|entry| entry.default_effort.as_ref())
+                .filter(|effort| model.allows_effort(effort))
+                .cloned();
             model.is_default = previous.is_some_and(|entry| entry.is_default);
         }
         reported
@@ -470,15 +488,31 @@ impl NativeCli for GeminiCli {
                 "This Antigravity session does not accept images.",
             ));
         }
+        let mut app_tool_server = None;
+        if request.linked_chats.is_some() {
+            if acp.capabilities["mcpCapabilities"]["http"] == true {
+                // A chat-scoped server name stays stable across resume and stays distinct
+                // from similarly named servers in the user's standalone CLI configuration.
+                app_tool_server = Some(format!("st_{}", request.chat_id.simple()));
+            } else {
+                let _ = events.send(ExecutionEvent::Notice(
+                    "This Antigravity version cannot connect Smaller Talk’s linked chat and schedule tools.".into(),
+                ));
+            }
+        }
         let (session, mut state) = open_session(
             &mut acp,
             &request.workspace,
             request.binding.as_ref(),
             &request.instructions,
             request.settings.model.as_deref(),
-            request.linked_chats.as_ref(),
+            request
+                .linked_chats
+                .as_ref()
+                .zip(app_tool_server.as_deref()),
         )
         .await?;
+        acp.app_tool_server = app_tool_server;
         let ready = async {
             apply_settings(&mut acp, &mut state, &session, &request.settings).await?;
             if let Some(skill) = &skill {

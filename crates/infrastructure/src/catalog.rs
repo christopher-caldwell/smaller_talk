@@ -144,8 +144,9 @@ impl AgentRouter {
         &self,
         provider: Provider,
         refresh: bool,
+        previous: Option<(u64, ProviderCapabilities)>,
     ) -> Result<ProviderCapabilities, ExecutionError> {
-        let connection = self.connection(provider)?;
+        let mut connection = self.connection(provider)?;
         let cli = self.cli(provider);
         if !refresh
             && let Some((at, catalog)) = &connection.catalog
@@ -155,11 +156,19 @@ impl AgentRouter {
         {
             return Ok(catalog.clone());
         }
+        let connection_catalog = connection.catalog.take().map(|(_, catalog)| catalog);
         let launch = self.launch_for(connection);
         let revision = launch.revision;
         let catalog = cli.capabilities(launch).await?;
-        self.save_catalog(provider, revision, catalog.clone(), false)?;
-        Ok(catalog)
+        let catalog = cli.merge_discovered_catalog(
+            previous
+                .as_ref()
+                .filter(|(previous_revision, _)| *previous_revision == revision)
+                .map(|(_, catalog)| catalog)
+                .or(connection_catalog.as_ref()),
+            catalog,
+        );
+        self.save_catalog(provider, revision, catalog, false)
     }
 
     fn save_catalog(
@@ -224,16 +233,19 @@ impl ProviderControl for AgentRouter {
         }
     }
     async fn refresh(&self, provider: Provider) -> Result<ProviderCapabilities, ExecutionError> {
-        {
+        let previous = {
             let mut connections = self
                 .connections
                 .lock()
                 .map_err(|_| ExecutionError::new("Provider configuration is unavailable"))?;
             let connection = connections.get_mut(&provider).expect("known provider");
             connection.revision += 1;
-            connection.catalog = None;
-        }
-        self.catalog(provider, true).await
+            connection
+                .catalog
+                .take()
+                .map(|(_, catalog)| (connection.revision, catalog))
+        };
+        self.catalog(provider, true, previous).await
     }
 }
 #[async_trait]
@@ -255,7 +267,7 @@ impl ExecutionAdapter for AgentRouter {
         &self,
         provider: Provider,
     ) -> Result<ProviderCapabilities, ExecutionError> {
-        self.catalog(provider, false).await
+        self.catalog(provider, false, None).await
     }
     async fn execute(
         &self,

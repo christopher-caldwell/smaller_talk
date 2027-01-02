@@ -821,7 +821,7 @@ pub(crate) async fn derived_settings(
                 .ok_or_else(|| format!("{} has no available models.", provider.label()))?,
         };
         if let Some(level) = &effort
-            && !chosen.efforts.contains(level)
+            && !chosen.allows_effort(level)
         {
             return Err(format!(
                 "Effort {level:?} is not available for {}. Choose one of: {}.",

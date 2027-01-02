@@ -71,6 +71,10 @@ const SCHEDULE_TOOLS: [&str; 6] = [
     "run_schedule_now",
 ];
 
+pub(super) fn is_app_tool(name: &str) -> bool {
+    LINK_TOOLS.contains(&name) || SCHEDULE_TOOLS.contains(&name)
+}
+
 /// The reply to one JSON-RPC message, or `None` for a notification or a response.
 pub(super) async fn answer(services: &Services, caller: Uuid, message: &Value) -> Option<Value> {
     let id = message.get("id")?;
@@ -118,7 +122,7 @@ pub(super) async fn answer(services: &Services, caller: Uuid, message: &Value) -
             let result = call(services, caller, params).await;
             // Only a name this server offers is recorded: never the arguments or the reply.
             let name = params["name"].as_str().unwrap_or_default();
-            let known = LINK_TOOLS.contains(&name) || SCHEDULE_TOOLS.contains(&name);
+            let known = is_app_tool(name);
             let failed = result["isError"] == true;
             let mut event = DiagnosticEvent::new("app_mcp", "tool_call")
                 .chat(caller)

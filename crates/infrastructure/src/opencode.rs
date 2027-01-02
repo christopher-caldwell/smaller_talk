@@ -206,14 +206,12 @@ impl OpenCodeCli {
             ));
         }
         let supervised = mode == PermissionMode::Supervised;
+        let app_tool_server = linked.map(|_| crate::linked_chats::server_name(workspace));
         let content = config::content(
             supervised,
-            linked.map(|endpoint| {
-                (
-                    crate::linked_chats::server_name(workspace),
-                    endpoint.url.as_str(),
-                )
-            }),
+            linked
+                .zip(app_tool_server.as_ref())
+                .map(|(endpoint, name)| (name.clone(), endpoint.url.as_str())),
             instructions.map(Instructions::path).as_deref(),
         );
         // Leave inherited configuration, which can contain credentials, entirely to the CLI.
@@ -229,7 +227,7 @@ impl OpenCodeCli {
             config::verify_supervised(check, workspace).await?;
         }
         command.arg("acp");
-        Acp::start(
+        let mut acp = Acp::start(
             command,
             Provider::OpenCode,
             workspace,
@@ -237,7 +235,9 @@ impl OpenCodeCli {
             Some(chat),
             config_file,
         )
-        .await
+        .await?;
+        acp.app_tool_server = app_tool_server;
+        Ok(acp)
     }
 
     async fn run(&self, turn: Turn, launch: Launch) -> Result<(), ExecutionError> {
@@ -415,6 +415,7 @@ impl OpenCodeCli {
                     id,
                     label,
                     efforts,
+                    efforts_known: true,
                     default_effort: None,
                     // ACP advertises image input at agent level. The CLI checks the model.
                     images: acp.accepts_images,

@@ -29,6 +29,8 @@ pub(crate) struct Acp {
     stdin: Option<ChildStdin>,
     frames: mpsc::UnboundedReceiver<Result<Value, ExecutionError>>,
     next_id: u64,
+    /// Server name this connection gave to the app's own MCP endpoint.
+    pub app_tool_server: Option<String>,
     pub accepts_images: bool,
     /// The names and descriptions of the last `available_commands_update`.
     pub commands: Vec<(String, String)>,
@@ -96,6 +98,7 @@ impl Acp {
             stdin: Some(stdin),
             frames,
             next_id: 0,
+            app_tool_server: None,
             accepts_images: false,
             commands: Vec::new(),
         };

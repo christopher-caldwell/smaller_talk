@@ -255,7 +255,9 @@ struct Start {
     chat: Uuid,
     operation: Uuid,
     project: Option<Uuid>,
-    choice: Choice,
+    choice: Option<Choice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usage_provider: Option<Provider>,
     text: String,
     #[serde(default)]
     attachments: Vec<String>,
@@ -270,7 +272,7 @@ fn submission_reply(result: RemoteSubmission) -> Reply {
                 ProviderUsage::LastReported { refresh_hint } => refresh_hint.into(),
             };
             Ok(Json(
-                json!({ "ok": true, "usage": { "provider": provider.key(), "report": report } }),
+                json!({ "ok": true, "usage": { "provider": provider.key(), "label": provider.label(), "report": report } }),
             ))
         }
     }
@@ -298,7 +300,8 @@ async fn start(State(app): State<App>, headers: HeaderMap, Json(input): Json<Sta
             chat_id: input.chat,
             operation: input.operation,
             project: input.project,
-            choice: input.choice.into(),
+            choice: input.choice.map(Into::into),
+            usage_provider: input.usage_provider,
             text: input.text,
             attachments,
         })

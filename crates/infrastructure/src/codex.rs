@@ -329,6 +329,7 @@ impl CodexAdapter {
                     models.push(ModelCapability {
                         id: id.into(), label: model["displayName"].as_str().unwrap_or(id).into(),
                         efforts: model["supportedReasoningEfforts"].as_array().into_iter().flatten().filter_map(|e| e["reasoningEffort"].as_str().or_else(|| e.as_str()).map(str::to_owned)).collect(),
+                        efforts_known: true,
                         default_effort: model["defaultReasoningEffort"].as_str().map(str::to_owned),
                         images: model["inputModalities"].as_array().is_none_or(|m| m.iter().any(|m| m.as_str() == Some("image"))),
                         is_default: model["isDefault"].as_bool().unwrap_or(false),

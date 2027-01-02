@@ -368,9 +368,17 @@ pub struct ModelCapability {
     pub id: String,
     pub label: String,
     pub efforts: Vec<String>,
+    /// Whether discovery can rule out a level before opening the selected native session.
+    pub efforts_known: bool,
     pub default_effort: Option<String>,
     pub images: bool,
     pub is_default: bool,
+}
+
+impl ModelCapability {
+    pub fn allows_effort(&self, effort: &str) -> bool {
+        !self.efforts_known || self.efforts.iter().any(|level| level == effort)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

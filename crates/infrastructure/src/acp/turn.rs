@@ -62,10 +62,7 @@ pub(crate) async fn run(
 ) -> Result<(), ExecutionError> {
     let provider = acp.provider;
     let label = provider.label();
-    let server = request
-        .linked_chats
-        .as_ref()
-        .map(|_| crate::linked_chats::server_name(&request.workspace));
+    let server = acp.app_tool_server.clone();
     let turn = acp
         .send(
             "session/prompt",
